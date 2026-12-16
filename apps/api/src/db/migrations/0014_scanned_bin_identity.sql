@@ -1,0 +1,1 @@
+ALTER TABLE `bin_files` ADD `scan_game_role_id` text;

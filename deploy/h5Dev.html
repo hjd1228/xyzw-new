@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>XYZW 游戏客户端</title>
+    <link rel="stylesheet" href="{{style}}" />
+    <style>
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
+        margin: 0;
+        overflow: hidden;
+      }
+      #problem {
+        position: fixed;
+        inset: 10% 6% auto;
+        z-index: 9999;
+        color: #fff;
+        background: #19212bef;
+        border: 1px solid #ffffff38;
+        border-radius: 14px;
+        padding: 16px;
+        font: 15px/1.6 system-ui;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="GameCanvas" tabindex="0"></canvas>
+    <div id="splash" style="display: none">
+      <div class="progress-bar"><span></span></div>
+    </div>
+    <p hidden id="problem" role="alert"></p>
+    <script crossorigin="anonymous" src="bridge.js"></script>
+    <script crossorigin="anonymous" src="{{platform}}"></script>
+    <script crossorigin="anonymous" src="{{settings}}"></script>
+    <script crossorigin="anonymous" src="{{defines}}"></script>
+    <script crossorigin="anonymous" src="{{main}}"></script>
+    <script crossorigin="anonymous" src="{{engine}}"></script>
+    <script crossorigin="anonymous" src="preview.js"></script>
+  </body>
+</html>

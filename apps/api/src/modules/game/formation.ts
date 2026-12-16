@@ -1,0 +1,36 @@
+import { z } from "zod";
+import { TeamIdSchema } from "@xyzw/contracts";
+import type { Send } from "./actions.js";
+
+const team = z.object({
+  presetTeamInfo: z.object({ useTeamId: TeamIdSchema }),
+});
+export class FormationUnconfirmed extends Error {}
+export async function formation<T>(
+  send: Send,
+  target: string | number,
+  work: () => Promise<T>,
+  beforeSwitch?: () => void,
+) {
+  const read = async () =>
+    team.parse(await send("presetteam_getinfo")).presetTeamInfo.useTeamId;
+  const previous = await read(),
+    requested = TeamIdSchema.parse(Number(target));
+  if (previous === requested) return work();
+  async function change(teamId: number) {
+    try {
+      await send("presetteam_saveteam", { teamId });
+      if ((await read()) !== teamId) throw new FormationUnconfirmed();
+    } catch (error) {
+      if (!beforeSwitch) throw error;
+      throw new FormationUnconfirmed();
+    }
+  }
+  beforeSwitch?.();
+  await change(requested);
+  try {
+    return await work();
+  } finally {
+    await change(previous);
+  }
+}

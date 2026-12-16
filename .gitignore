@@ -1,0 +1,60 @@
+# Dependencies
+node_modules/
+
+# Local project instructions and documentation
+AGENTS.md
+/docs/
+
+# Build outputs
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!/apps/api/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.bin
+*.BIN
+*.har
+*.bak
+*.backup
+*.dump
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.sql.gz
+backups/
+backup/
+screenshots/
+
+# Local databases & runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*
+apps/api/data/
+
+# Logs & test artifacts
+logs/
+*.log
+coverage/
+playwright-report/
+test-results/
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

@@ -1,0 +1,857 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { commands } from "@xyzw/protocol";
+import { RoleSettingValuesSchema } from "@xyzw/contracts";
+import { openDatabase } from "../db/client.js";
+import { roles } from "../db/schema/roles.js";
+import { users } from "../db/schema/auth.js";
+import { iso } from "../plugins/auth.js";
+import {
+  paused,
+  readSettings,
+  recordLoginConflict,
+  writeSettings,
+} from "../modules/roles/settings.js";
+import type { Send } from "../modules/game/actions.js";
+import { daily } from "./daily.js";
+import { goods, shopKeys } from "./shops.js";
+import { knockout, runApex } from "./apex.js";
+
+test("knockout gates guesses at fight time and votes at lock time", () => {
+  const slot = (time: string) =>
+    knockout(Date.parse("2026-12-14T" + time + "+08:00"));
+  assert.equal(slot("17:59:59")?.scheduleId, 202);
+  assert.equal(slot("18:00:00")?.vote, false);
+  assert.equal(slot("19:00:00"), undefined);
+  assert.equal(slot("19:45:00")?.scheduleId, 203);
+  assert.equal(slot("21:30:00"), undefined);
+  assert.equal(knockout(Date.parse("2027-03-29T09:00:00+08:00")), undefined);
+});
+
+test("apex skips settled pairs and eliminated candidates, reads the entire board and confirms one vote", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-14T11:00:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse({
+    "event.apexEnable": true,
+    "event.apexAutoBet": true,
+    "event.apexAutoCheer": true,
+  });
+  const info = {
+    resetTime: { day: "261214", season: 1 },
+    voteItemCnt: 2,
+    guessMap: { 202: ["a"] },
+    group: { 202: 2 },
+    voteMap: {} as Record<number, Record<string, { cnt: number }>>,
+  };
+  const team = (teamId: string, cheerCnt: number, isOut = false) => ({
+    teamId,
+    cheerCnt,
+    isOut,
+  });
+  const calls: string[] = [];
+  const send: Send = async (cmd, p) => {
+    commands[cmd].payload.parse(p ?? {});
+    switch (cmd) {
+      case "apex_getroleinfo":
+        return { apexRoleInfo: info };
+      case "apex_getguesslist":
+        return {
+          apexGuessList: [
+            [team("a", 4), team("b", 8)],
+            [team("c", 4), team("d", 5)],
+          ],
+        };
+      case "apex_guess":
+        assert.equal(p?.teamId, "d");
+        calls.push(cmd);
+        info.guessMap[202].push("d");
+        return {};
+      case "apex_getvotelist":
+        return p?.idx === 0
+          ? { last: false, apexVoteList: [team("x", 99, true), team("y", 2)] }
+          : { last: true, apexVoteList: [team("z", 4)] };
+      case "apex_vote":
+        assert.equal(p?.teamId, "z");
+        calls.push(cmd);
+        info.voteMap[8] = { z: { cnt: 1 } };
+        info.voteItemCnt--;
+        return {};
+      default:
+        assert.fail(cmd);
+    }
+  };
+  await runApex(db, id, send, () => v);
+  await runApex(db, id, send, () => v);
+  assert.deepEqual(calls, ["apex_guess", "apex_vote"]);
+});
+
+test("all club shop choices have distinct IDs, require funds and stop on uncertain purchase", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse(
+    Object.fromEntries(shopKeys.map((k) => [k, true])),
+  );
+  const bought: Record<number, number> = {};
+  const calls: number[] = [];
+  const dailyTime = Math.floor(Date.now() / 1000);
+  const items: Record<number, number> = {
+    1019: 1000,
+    2101: 1000,
+    1035: 1000,
+    1038: 1000,
+  };
+  let fail = true;
+  const send: Send = async (cmd, payload) => {
+    commands[cmd].payload.parse(payload ?? {});
+    if (cmd === "role_getroleinfo")
+      return { role: { items, dailyTask: { dailyTime, complete: {} } } };
+    if (cmd === "legion_storegoodslist") return { buyGoods: bought };
+    assert.equal(cmd, "legion_storebuygoods");
+    const n = Number(payload?.id);
+    calls.push(n);
+    if (fail) throw Error("timeout");
+    bought[n] = (bought[n] ?? 0) + 1;
+    return {};
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => v,
+      send,
+      () => {},
+    );
+  await assert.rejects(execute(), /timeout/);
+  fail = false;
+  items[1038] = 0;
+  bought[101] = 1;
+  await execute();
+  assert.ok(!calls.includes(101) && !calls.includes(201));
+  items[1038] = 1000;
+  await execute();
+  await execute();
+  assert.deepEqual(
+    [...calls, 101].sort((a, b) => a - b),
+    [
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 101, 102, 103, 104, 201, 202, 203,
+      204, 205,
+    ],
+  );
+  assert.equal(Object.keys(goods).length, 21);
+});
+
+test("only verified black market goods are eligible for one fallback purchase", async (t) => {
+  for (const [item, expected] of [
+    ["bronze", 1],
+    ["wood", null],
+    ["iron", 5],
+    ["stone", 4],
+  ] as const) {
+    const { db, id } = setup();
+    t.after(() => db.$client.close());
+    const v = RoleSettingValuesSchema.parse({
+      "daily.blackMarket": true,
+      "daily.blackMarketFallbackBuy": true,
+      "daily.blackMarketFallbackItem": item,
+    });
+    let count = 0;
+    const dailyTime = Math.floor(Date.now() / 1000);
+    const send: Send = async (cmd, payload) => {
+      commands[cmd].payload.parse(payload ?? {});
+      if (cmd === "role_getroleinfo")
+        return { role: { dailyTask: { dailyTime, complete: { 12: count } } } };
+      if (cmd === "store_getpurchase")
+        return { purchaseCnt: 0, purchaseItemList: [] };
+      if (cmd === "store_goodslist")
+        return {
+          goodsList: {
+            [String(expected)]: { buy_quantity: count, discount: 0.5 },
+          },
+        };
+      assert.equal(cmd, "store_buy");
+      assert.equal(payload?.goodsId, expected);
+      count++;
+      return {};
+    };
+    for (let i = 0; i < 2; i++)
+      await daily(
+        db,
+        id,
+        () => v,
+        send,
+        () => {},
+      );
+    assert.equal(count, expected === null ? 0 : 1);
+  }
+});
+
+function setup() {
+  const db = openDatabase(":memory:"),
+    id = randomUUID(),
+    userId = randomUUID();
+  db.insert(users)
+    .values({
+      id: userId,
+      username: "tester",
+      usernameKey: "tester",
+      passwordHash: randomUUID(),
+      email: "one@example.org",
+      createdAt: iso(),
+    })
+    .run();
+  db.insert(roles)
+    .values({
+      id,
+      userId,
+      name: "A",
+      server: "1",
+      encrypted: randomUUID(),
+      createdAt: iso(),
+    })
+    .run();
+  return { db, id };
+}
+
+test("club registrations check leadership, time, phase and confirmation before a repeat", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-12T17:30:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const settings = RoleSettingValuesSchema.parse({
+    "club.saltWarSignup": true,
+    "club.peachSignup": true,
+  });
+  const group = {
+    id: 7,
+    members: { 10: { job: 0 } },
+    signUp: {} as Record<string, boolean>,
+    statistics: {} as Record<string, number>,
+  };
+  const writes: string[] = [];
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    const now = Math.floor(Date.now() / 1000);
+    switch (command) {
+      case "role_getroleinfo":
+        return {
+          role: {
+            roleId: 10,
+            legionId: 7,
+            dailyTask: { dailyTime: now, complete: {} },
+          },
+        };
+      case "legion_getinfo":
+        return { info: group };
+      case "legion_getpayloadlegioninfo":
+        return { legion: group };
+      case "legion_getbattlefield":
+        return {
+          info: {
+            phase: "week",
+            signupStartTime: now - 1,
+            signupEndTime: now + 1,
+          },
+        };
+      case "legion_signup":
+        group.signUp.week = true;
+        break;
+      case "legion_payloadsignup":
+        group.statistics["payload:war:sign:up"] = 261213;
+        break;
+      default:
+        throw new Error(command);
+    }
+    writes.push(command);
+    return {};
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => settings,
+      send,
+      () => {},
+    );
+  await execute();
+  assert.equal(writes.length, 0);
+  group.members[10].job = 2;
+  await execute();
+  await execute();
+  t.mock.timers.tick(86400000);
+  await execute();
+  await execute();
+  assert.deepEqual(writes, ["legion_signup", "legion_payloadsignup"]);
+});
+
+test("daily helpers honour expired clocks, purchased passes, study progress and the selected dream hero", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-14T08:00:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const settings = RoleSettingValuesSchema.parse({
+    "living.weeklyQuiz": true,
+    "living.refillJarClock": true,
+    "dungeon.weirdTowerEnable": true,
+    "dungeon.weirdTowerPass": true,
+    "dungeon.dreamEnable": true,
+    "dungeon.dreamAutoClear": true,
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const role = {
+    levelId: 4000,
+    dailyTask: { dailyTime: now, complete: {} },
+    study: { beginTime: now, maxCorrectNum: 0 },
+    bottleHelpers: { helperStopTime: 0 },
+    dungeon: {
+      id: 2,
+      currMerchantId: 0,
+      activeHeroId: 101,
+      battleTeam: { 0: { heroId: 101, hp: 2 } },
+    },
+  };
+  const evoTower = {
+    towerId: 1,
+    orderPassReward: {} as Record<string, boolean>,
+  };
+  const writes: string[] = [];
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    switch (command) {
+      case "role_getroleinfo":
+        return { role };
+      case "evotower_getinfo":
+        return { evoTower };
+      case "activity_get":
+        return {
+          activity: { warOrderActivityInfo: { 1003: { purchased: true } } },
+        };
+      case "evotower_claimorderpassdailyreward":
+        evoTower.orderPassReward["261214"] = true;
+        break;
+      case "bottlehelper_start":
+        role.bottleHelpers.helperStopTime = now + 600;
+        break;
+      case "fight_startdungeon":
+        role.dungeon.id++;
+        role.dungeon.currMerchantId = 1;
+        break;
+      case "study_startgame":
+        return {
+          role: { study: { id: 1 } },
+          questionList: [{ id: 1, question: "Example" }],
+        };
+      case "study_answer":
+        assert.deepEqual(payload?.option, [2]);
+        role.study.maxCorrectNum = 1;
+        break;
+      case "study_claimreward":
+        assert.equal(payload?.rewardId, 1);
+        break;
+      default:
+        throw new Error(command);
+    }
+    writes.push(command);
+    return {};
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => settings,
+      send,
+      () => {},
+      new Map([["example", 2]]),
+    );
+  await execute();
+  await execute();
+  assert.deepEqual(writes, [
+    "bottlehelper_start",
+    "evotower_claimorderpassdailyreward",
+    "fight_startdungeon",
+    "study_answer",
+    "study_claimreward",
+  ]);
+});
+
+test("daily progress and per-day reservations bound consumption", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const settings = RoleSettingValuesSchema.parse({
+    "daily.openBoxes3": true,
+    "daily.recruitEnable": true,
+    "daily.recruitTimes": "5",
+    "daily.arena": true,
+    "daily.friendGold": true,
+    "daily.shareOnce": true,
+    "daily.dailyDeal": true,
+    "treasure.claimWelfare": true,
+    "dungeon.lampSweepFree": true,
+    "event.gachaWorkshop": true,
+  });
+  const calls: string[] = [];
+  const dailyTime = Math.floor(Date.now() / 1000);
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    calls.push(command);
+    if (command === "role_getroleinfo")
+      return {
+        role: {
+          dailyTask: {
+            dailyTime,
+            complete: { 2: -1, 3: 3, 4: 2, 7: 2, 13: 1 },
+          },
+          statistics: { "gacha:free": dailyTime },
+          statisticsTime: { "genie:daily:free:1": dailyTime },
+        },
+      };
+    if (command === "item_openbox") assert.equal(payload?.number, 1);
+    if (command === "hero_recruit")
+      assert.equal(payload?.recruitNumber, payload?.recruitType === 3 ? 1 : 2);
+    if (command === "genie_sweep") assert.notEqual(payload?.genieId, 1);
+    return {};
+  };
+  for (let i = 0; i < 2; i++)
+    await daily(
+      db,
+      id,
+      () => settings,
+      send,
+      () => {},
+    );
+  assert.deepEqual(calls, [
+    "role_getroleinfo",
+    "item_openbox",
+    "hero_recruit",
+    "hero_recruit",
+    "discount_claimreward",
+    "collection_goodslist",
+    "collection_claimfreereward",
+    "genie_sweep",
+    "genie_sweep",
+    "genie_sweep",
+    "role_getroleinfo",
+  ]);
+});
+
+test("server counters reduce boss attempts and restore the original formation on failure", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const values = RoleSettingValuesSchema.parse({
+    "club.bossEnable": true,
+    "club.bossTimes": "4",
+    "club.bossFormation": "2",
+  });
+  let team = 3,
+    fights = 0;
+  const stamp = Math.floor(Date.now() / 1000);
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    if (command === "role_getroleinfo")
+      return {
+        role: {
+          dailyTask: { dailyTime: stamp, complete: {} },
+          statistics: { "legion:boss": 2 },
+          statisticsTime: { "legion:boss": stamp },
+        },
+      };
+    if (command === "presetteam_getinfo")
+      return { presetTeamInfo: { useTeamId: team } };
+    if (command === "presetteam_saveteam") team = Number(payload?.teamId);
+    if (command === "fight_startlegionboss") {
+      assert.equal(team, 2);
+      if (++fights === 2) throw new Error("interrupted");
+    }
+    return {};
+  };
+  await assert.rejects(
+    daily(
+      db,
+      id,
+      () => values,
+      send,
+      () => {},
+    ),
+    /interrupted/,
+  );
+  assert.equal(team, 3);
+  await daily(
+    db,
+    id,
+    () => values,
+    send,
+    () => {},
+  );
+  assert.equal(fights, 2);
+});
+
+test("missing task day and counters cannot trigger daily spending", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse({
+    "daily.recruitEnable": true,
+    "daily.arena": true,
+    "daily.openBoxes3": true,
+  });
+  const calls: string[] = [];
+  await daily(
+    db,
+    id,
+    () => v,
+    async (cmd) => {
+      calls.push(cmd);
+      return { role: {} };
+    },
+    () => {},
+  );
+  assert.deepEqual(calls, ["role_getroleinfo"]);
+});
+
+test("black market checks Friday noon, in-game selections and confirmed daily progress", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-18T11:59:59+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse({
+    "daily.blackMarket": true,
+    "daily.blackMarketFridayNoon": true,
+  });
+  let purchaseCnt = 0,
+    queries = 0,
+    purchases = 0,
+    done = 0;
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    switch (command) {
+      case "role_getroleinfo":
+        return {
+          role: {
+            dailyTask: {
+              dailyTime: Math.floor(Date.now() / 1000),
+              complete: { 12: done },
+            },
+          },
+        };
+      case "store_getpurchase":
+        queries++;
+        return {
+          purchaseCnt,
+          purchaseItemList: purchaseCnt ? [{ itemId: 2002, discount: 7 }] : [],
+        };
+      case "store_purchase":
+        purchases++;
+        if (purchases === 2) done = 1;
+        return {};
+      default:
+        throw new Error("Unexpected command");
+    }
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => v,
+      send,
+      () => {},
+    );
+  await execute();
+  assert.equal(queries, 0);
+  t.mock.timers.tick(1000);
+  await execute();
+  assert.deepEqual([queries, purchases], [1, 0]);
+  purchaseCnt = 1;
+  await assert.rejects(execute(), /purchase not confirmed/);
+  await execute();
+  assert.equal(purchases, 1);
+  t.mock.timers.tick(86400000);
+  await execute();
+  await execute();
+  assert.equal(purchases, 2);
+});
+
+test("monthly fishing supersedes normal fishing, follows the daily target and stops on opt-out", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-02T11:00:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const values = RoleSettingValuesSchema.parse({
+    "living.normalFish": true,
+    "living.normalFishMonthly": true,
+  });
+  const batches: number[] = [];
+  let fish = 5;
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    switch (command) {
+      case "role_getroleinfo":
+        return {
+          role: {
+            dailyTask: {
+              dailyTime: Math.floor(Date.now() / 1000),
+              complete: {},
+            },
+          },
+        };
+      case "activity_get":
+        return {
+          activity: {
+            myMonthInfo: { 2: { num: fish } },
+            myArenaInfo: { num: 0 },
+          },
+        };
+      case "artifact_lottery": {
+        const n = Number(payload?.lotteryNumber);
+        batches.push(n);
+        fish += n;
+        if (batches.length === 3) values["living.normalFishMonthly"] = false;
+        return {};
+      }
+      default:
+        throw new Error("Unexpected command");
+    }
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => values,
+      send,
+      () => {},
+    );
+  await execute();
+  assert.deepEqual(batches, [10, 6]);
+  assert.equal(fish, 21);
+  await execute();
+  assert.equal(batches.length, 2);
+  t.mock.timers.tick(2 * 86400000);
+  await execute();
+  assert.deepEqual(batches, [10, 6, 10]);
+  values["living.normalFishMonthly"] = true;
+  await execute();
+  assert.equal(batches.length, 3);
+});
+
+test("dream shop uses selected indices, descending positions and the Shanghai day", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-13T23:59:00+08:00"),
+  });
+  const v = RoleSettingValuesSchema.parse({
+    "dungeon.dreamEnable": true,
+    "dungeon.dreamBuyGoldItems": true,
+    "dungeon.dream.j.stone": true,
+    "dungeon.dream.m.goldBox": true,
+    "dungeon.dream.s.redShard": true,
+  });
+  const merchant: Record<number, number[]> = {
+    1: [0, 3, 0, 5],
+    2: [3, 1],
+    3: [4, 3, 7],
+  };
+  const orders: number[][] = [];
+  let levelId = 3999,
+    confirmed = true;
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    if (command === "role_getroleinfo")
+      return { role: { levelId, dungeon: { merchant } } };
+    assert.equal(command, "dungeon_buymerchant");
+    const shop = Number(payload?.id),
+      pos = Number(payload?.pos),
+      index = Number(payload?.index);
+    assert.equal(merchant[shop]?.[pos], index);
+    orders.push([shop, index, pos]);
+    if (confirmed) merchant[shop]!.splice(pos, 1);
+    return {};
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => v,
+      send,
+      () => {},
+    );
+  await execute();
+  assert.equal(orders.length, 0);
+  levelId = 4000;
+  await execute();
+  assert.deepEqual(orders, [
+    [1, 5, 3],
+    [1, 0, 2],
+    [1, 0, 0],
+    [2, 3, 0],
+    [3, 7, 2],
+    [3, 4, 0],
+  ]);
+  merchant[1] = [0, 0];
+  await execute();
+  assert.equal(orders.length, 6);
+  t.mock.timers.tick(60000);
+  confirmed = false;
+  await assert.rejects(execute(), /purchase not confirmed/);
+  await execute();
+  assert.equal(orders.length, 7);
+  t.mock.timers.tick(86400000);
+  await execute();
+  assert.equal(orders.length, 7);
+  t.mock.timers.tick(86400000);
+  v["dungeon.dreamEnable"] = false;
+  await execute();
+  assert.equal(orders.length, 7);
+});
+
+test("tower validates progress, collects each chapter once and restores the team", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse({
+    "dungeon.weirdTowerEnable": true,
+    "dungeon.weirdTowerClimb": true,
+    "dungeon.weirdTowerFormation": "4",
+    "dungeon.weirdTowerBox": true,
+  });
+  let active = 1,
+    fights = 0,
+    claims = 0,
+    stale = false;
+  const evoTower = { towerId: 9, energy: 2, rewardTowerId: 0 };
+  const send: Send = async (command, payload) => {
+    commands[command].payload.parse(payload ?? {});
+    switch (command) {
+      case "role_getroleinfo":
+        return { role: {} };
+      case "presetteam_getinfo":
+        return { presetTeamInfo: { useTeamId: active } };
+      case "presetteam_saveteam":
+        active = Number(payload?.teamId);
+        break;
+      case "evotower_getinfo":
+        return { evoTower };
+      case "evotower_readyfight":
+        assert.equal(active, 4);
+        break;
+      case "evotower_fight":
+        assert.equal(active, 4);
+        fights++;
+        if (!stale) {
+          evoTower.energy--;
+          evoTower.towerId++;
+        }
+        break;
+      case "evotower_claimreward":
+        claims++;
+        evoTower.rewardTowerId++;
+        break;
+      default:
+        throw new Error("Unexpected command");
+    }
+    return {};
+  };
+  const execute = () =>
+    daily(
+      db,
+      id,
+      () => v,
+      send,
+      () => {},
+    );
+  await execute();
+  await execute();
+  assert.deepEqual([active, fights, claims], [1, 2, 1]);
+  stale = true;
+  evoTower.energy = 5;
+  await assert.rejects(execute(), /energy not confirmed/);
+  assert.deepEqual([active, fights, claims], [1, 3, 1]);
+  v["dungeon.weirdTowerClimb"] = false;
+  await execute();
+  assert.equal(fights, 3);
+});
+
+test("3h5m hangup waits for 11,100 seconds and the enabled parent switch", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-15T12:00:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const v = RoleSettingValuesSchema.parse({
+    "daily.hangupDuration": "3h5m",
+    "daily.claimHangup": true,
+  });
+  const lastTime = Date.now() / 1000 - 11099;
+  const calls: string[] = [];
+  const send: Send = async (command) => {
+    if (command === "role_getroleinfo")
+      return {
+        role: {
+          hangUp: { lastTime },
+          dailyTask: { dailyTime: lastTime, complete: {} },
+        },
+      };
+    calls.push(command);
+    return {};
+  };
+  const run = () =>
+    daily(
+      db,
+      id,
+      () => v,
+      send,
+      () => {},
+    );
+  await run();
+  assert.deepEqual(calls, []);
+  t.mock.timers.tick(1000);
+  v["daily.claimHangup"] = false;
+  await run();
+  assert.deepEqual(calls, []);
+  v["daily.claimHangup"] = true;
+  await run();
+  assert.deepEqual(calls, ["system_claimhangupreward"]);
+});
+
+test("20 and 60 minute conflict cooldowns expire independently of manual and arena pauses", (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-15T20:45:00+08:00"),
+  });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const role = { id, createdAt: iso() };
+  for (const minutes of ["20", "60"] as const) {
+    writeSettings(db, role, {
+      values: {
+        "login.kickReconnectDelay": minutes,
+        "login.noKickArenaWindow": false,
+      },
+    });
+    const until = Date.now() + Number(minutes) * 60000;
+    assert.equal(recordLoginConflict(db, role), iso(until));
+    const state = readSettings(db, role);
+    assert.equal(paused(state, until - 1), true);
+    assert.equal(paused(state, until), false);
+    assert.equal(
+      paused({ ...state, pausedUntil: iso(until + 1000) }, until),
+      true,
+    );
+    if (minutes === "60") {
+      state.values["login.noKickArenaWindow"] = true;
+      assert.equal(paused(state, until), true);
+      assert.equal(paused(state, until + 15 * 60000), false);
+    }
+  }
+});

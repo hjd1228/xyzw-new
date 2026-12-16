@@ -1,0 +1,538 @@
+import type { ReportListItem } from "@/features/game/api";
+import type { WarReportDetail } from "@/features/game/components/WarStandingsDetail";
+import {
+  aggregateBuildingsByClub,
+  computeSaltMapBounds,
+  parseSaltBuildingCoords,
+  type SaltMapData,
+} from "@/features/game/saltMapUtils";
+
+const SHANGHAI_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Return YYYY-MM-DD in Asia/Shanghai timezone. */
+export function getTodayShanghaiDate(now: Date = new Date()): string {
+  return SHANGHAI_FORMATTER.format(now);
+}
+
+/**
+ * Return the most recent `count` occurrences (inclusive of today) of a weekday
+ * in Asia/Shanghai (0 = Sunday, 6 = Saturday), newest first.
+ */
+export function getRecentShanghaiWeekdays(
+  targetWeekday: number,
+  count = 4,
+  now: Date = new Date()
+): string[] {
+  const todayStr = getTodayShanghaiDate(now);
+  const [y, m, d] = todayStr.split("-").map(Number);
+  const baseUtc = new Date(Date.UTC(y!, (m ?? 1) - 1, d!));
+  const currentDow = baseUtc.getUTCDay();
+  const daysBack = (currentDow - targetWeekday + 7) % 7;
+  const results: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const dt = new Date(baseUtc.getTime() - (daysBack + i * 7) * 86_400_000);
+    const yyyy = dt.getUTCFullYear();
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getUTCDate()).padStart(2, "0");
+    results.push(`${yyyy}-${mm}-${dd}`);
+  }
+  return results;
+}
+
+export interface MonthlyWarSummaryRow {
+  month: string;
+  mode: "club_war" | "peach";
+  matchCount: number;
+  ownKills: number;
+  ownDeaths: number;
+  ownBuildings: number;
+  ownRevives: number;
+  opponentKills: number;
+  opponentMatchedCount: number;
+  dates: string[];
+}
+
+/** Aggregate already-synced standings reports (club_war / peach) by YYYY-MM + mode. */
+export function aggregateMonthlyWarReports(
+  items: readonly ReportListItem[]
+): MonthlyWarSummaryRow[] {
+  const buckets = new Map<string, MonthlyWarSummaryRow>();
+
+  for (const item of items) {
+    if (!("kind" in item) || item.kind !== "standings") continue;
+    const month = item.date.slice(0, 7);
+    const key = `${month}:${item.mode}`;
+    let row = buckets.get(key);
+    if (!row) {
+      row = {
+        month,
+        mode: item.mode,
+        matchCount: 0,
+        ownKills: 0,
+        ownDeaths: 0,
+        ownBuildings: 0,
+        ownRevives: 0,
+        opponentKills: 0,
+        opponentMatchedCount: 0,
+        dates: [],
+      };
+      buckets.set(key, row);
+    }
+    row.matchCount += 1;
+    row.ownKills += item.own.kills;
+    row.ownDeaths += item.own.deaths ?? 0;
+    row.ownBuildings += item.own.buildings ?? 0;
+    row.ownRevives += item.own.revives ?? 0;
+    if (item.opponent) {
+      row.opponentMatchedCount += 1;
+      row.opponentKills += item.opponent.kills;
+    }
+    if (!row.dates.includes(item.date)) {
+      row.dates.push(item.date);
+    }
+  }
+
+  return [...buckets.values()].sort((a, b) => {
+    if (b.month !== a.month) return b.month.localeCompare(a.month);
+    return a.mode.localeCompare(b.mode);
+  });
+}
+
+function triggerCanvasDownload(canvas: HTMLCanvasElement, filename: string) {
+  const url = canvas.toDataURL("image/png");
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function truncateText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let out = text;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/**
+ * Render and download a clean PNG report image (landscape or portrait) for a
+ * Salt War or Peach Garden standings report using native HTML5 Canvas.
+ */
+export function exportWarReportPng(
+  report: WarReportDetail,
+  layout: "landscape" | "portrait"
+): void {
+  const scale = 2;
+  const padding = 32;
+  const headerH = 88;
+  const summaryH = 104;
+  const rowH = 30;
+  const tableHeaderH = 34;
+  const titleLabel = report.mode === "peach" ? "蟠桃园战报" : "盐场军团战报";
+
+  const ownMembers = [...report.own.members].sort((a, b) => b.kills - a.kills);
+  const oppMembers = report.opponent
+    ? [...report.opponent.members].sort((a, b) => b.kills - a.kills)
+    : [];
+
+  const isLandscape = layout === "landscape" && Boolean(report.opponent);
+  const width = isLandscape ? 1280 : 760;
+
+  let height: number;
+  if (isLandscape) {
+    const maxRows = Math.max(ownMembers.length, oppMembers.length, 1);
+    height =
+      padding * 2 +
+      headerH +
+      summaryH +
+      24 +
+      tableHeaderH +
+      maxRows * rowH +
+      44;
+  } else {
+    const ownBlock =
+      summaryH + 16 + tableHeaderH + Math.max(ownMembers.length, 1) * rowH + 24;
+    const oppBlock = report.opponent
+      ? summaryH + 16 + tableHeaderH + Math.max(oppMembers.length, 1) * rowH + 24
+      : 0;
+    height = padding * 2 + headerH + ownBlock + oppBlock + 32;
+  }
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  ctx.scale(scale, scale);
+
+  // Background
+  ctx.fillStyle = "#0F141E";
+  ctx.fillRect(0, 0, width, height);
+
+  // Header
+  ctx.fillStyle = "#F5F7FA";
+  ctx.font = "600 24px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  ctx.fillText(`${titleLabel} · ${report.date}`, padding, padding + 28);
+
+  ctx.fillStyle = "#94A3B8";
+  ctx.font = "400 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  const vsLine = `${report.own.name ?? "本方俱乐部"} vs ${report.opponent?.name ?? "无对手明细"}   ·   更新于 ${new Date(report.updatedAt).toLocaleString("zh-CN")}`;
+  ctx.fillText(vsLine, padding, padding + 56);
+
+  const drawSideBlock = (
+    x: number,
+    y: number,
+    blockW: number,
+    title: string,
+    accent: string,
+    side: WarReportDetail["own"],
+    members: WarReportDetail["own"]["members"]
+  ) => {
+    // Summary card
+    drawRoundedRect(ctx, x, y, blockW, summaryH, 14);
+    ctx.fillStyle = "#182132";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(148,163,184,0.22)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    ctx.fillText(title, x + 16, y + 24);
+
+    ctx.fillStyle = "#F8FAFC";
+    ctx.font = "600 17px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    ctx.fillText(
+      truncateText(ctx, side.name ?? "未命名俱乐部", blockW - 140),
+      x + 16,
+      y + 48
+    );
+
+    ctx.fillStyle = "#CBD5E1";
+    ctx.font = "500 12px ui-monospace, SFMono-Regular, monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(`参战 ${side.memberCount} 人`, x + blockW - 16, y + 24);
+    ctx.textAlign = "left";
+
+    const metrics = [
+      `击杀 ${side.kills}`,
+      side.deaths !== undefined ? `阵亡 ${side.deaths}` : null,
+      side.buildings !== undefined ? `攻城 ${side.buildings}` : null,
+      side.revives !== undefined ? `复活 ${side.revives}` : null,
+    ].filter((m): m is string => Boolean(m));
+    ctx.fillStyle = "#E2E8F0";
+    ctx.font = "600 14px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillText(metrics.join("   ·   "), x + 16, y + 82);
+
+    // Table box
+    const tableY = y + summaryH + 14;
+    const tableH = tableHeaderH + Math.max(members.length, 1) * rowH;
+    drawRoundedRect(ctx, x, tableY, blockW, tableH, 12);
+    ctx.fillStyle = "#141C2B";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(148,163,184,0.18)";
+    ctx.stroke();
+
+    // Table header
+    ctx.fillStyle = "#94A3B8";
+    ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    const colKills = x + blockW - 220;
+    const colDeaths = x + blockW - 160;
+    const colBuild = x + blockW - 100;
+    const colRevive = x + blockW - 44;
+
+    ctx.fillText("#", x + 14, tableY + 22);
+    ctx.fillText("成员", x + 44, tableY + 22);
+    ctx.textAlign = "right";
+    ctx.fillText("击杀", colKills, tableY + 22);
+    ctx.fillText("阵亡", colDeaths, tableY + 22);
+    ctx.fillText("攻城", colBuild, tableY + 22);
+    ctx.fillText("复活", colRevive, tableY + 22);
+    ctx.textAlign = "left";
+
+    if (members.length === 0) {
+      ctx.fillStyle = "#64748B";
+      ctx.font = "400 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+      ctx.fillText("暂无成员明细", x + 16, tableY + tableHeaderH + 20);
+      return tableY + tableH;
+    }
+
+    members.forEach((m, idx) => {
+      const ry = tableY + tableHeaderH + idx * rowH;
+      if (idx % 2 === 1) {
+        ctx.fillStyle = "rgba(255,255,255,0.025)";
+        ctx.fillRect(x + 1, ry, blockW - 2, rowH);
+      }
+      ctx.fillStyle = "#64748B";
+      ctx.font = "500 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillText(String(idx + 1), x + 14, ry + 20);
+
+      ctx.fillStyle = "#F1F5F9";
+      ctx.font = "500 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+      const nameMaxW = Math.max(100, colKills - (x + 44) - 48);
+      ctx.fillText(
+        truncateText(ctx, m.name ?? m.id ?? `成员 ${idx + 1}`, nameMaxW),
+        x + 44,
+        ry + 20
+      );
+
+      ctx.textAlign = "right";
+      ctx.font = "600 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.fillStyle = "#F8FAFC";
+      ctx.fillText(String(m.kills), colKills, ry + 20);
+      ctx.fillStyle = "#CBD5E1";
+      ctx.fillText(m.deaths !== undefined ? String(m.deaths) : "—", colDeaths, ry + 20);
+      ctx.fillText(m.buildings !== undefined ? String(m.buildings) : "—", colBuild, ry + 20);
+      ctx.fillText(m.revives !== undefined ? String(m.revives) : "—", colRevive, ry + 20);
+      ctx.textAlign = "left";
+    });
+
+    return tableY + tableH;
+  };
+
+  if (isLandscape && report.opponent) {
+    const gap = 24;
+    const colW = (width - padding * 2 - gap) / 2;
+    drawSideBlock(
+      padding,
+      padding + headerH,
+      colW,
+      "本方俱乐部",
+      "#38BDF8",
+      report.own,
+      ownMembers
+    );
+    drawSideBlock(
+      padding + colW + gap,
+      padding + headerH,
+      colW,
+      "对手俱乐部",
+      "#FB923C",
+      report.opponent,
+      oppMembers
+    );
+  } else {
+    const colW = width - padding * 2;
+    const nextY = drawSideBlock(
+      padding,
+      padding + headerH,
+      colW,
+      "本方俱乐部",
+      "#38BDF8",
+      report.own,
+      ownMembers
+    );
+    if (report.opponent) {
+      drawSideBlock(
+        padding,
+        nextY + 24,
+        colW,
+        "对手俱乐部",
+        "#FB923C",
+        report.opponent,
+        oppMembers
+      );
+    }
+  }
+
+  // Footer watermark
+  ctx.fillStyle = "#64748B";
+  ctx.font = "400 11px ui-monospace, SFMono-Regular, monospace";
+  ctx.fillText("XYZW Workbench · 结构化战报导出", padding, height - 16);
+
+  const safeMode = report.mode === "peach" ? "peach" : "salt";
+  triggerCanvasDownload(
+    canvas,
+    `xyzw-${safeMode}-${report.date}-${layout}.png`
+  );
+}
+
+const MAP_PALETTE = [
+  "#0A84FF",
+  "#FF9F0A",
+  "#30D158",
+  "#BF5AF2",
+  "#FF375F",
+  "#64D2FF",
+  "#5E5CE6",
+  "#FFD60A",
+] as const;
+
+/** Render and download a high-resolution PNG snapshot of the salt battlefield map. */
+export function exportSaltMapPng(saltMap: SaltMapData): void {
+  const width = 1920;
+  const height = 1120;
+  const padding = 48;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const sortedClubs = [...saltMap.clubs].sort((a, b) => b.score - a.score);
+  const clubColorMap = new Map<string, string>();
+  sortedClubs.forEach((c, i) => {
+    clubColorMap.set(c.id, MAP_PALETTE[i % MAP_PALETTE.length]!);
+  });
+  const buildingStats = aggregateBuildingsByClub(saltMap.buildings);
+  const positioned = saltMap.buildings.map((b) => ({
+    ...b,
+    ...parseSaltBuildingCoords(b.id),
+  }));
+  const bounds = computeSaltMapBounds(positioned);
+
+  ctx.fillStyle = "#0B101A";
+  ctx.fillRect(0, 0, width, height);
+
+  // Header
+  ctx.fillStyle = "#F8FAFC";
+  ctx.font = "600 32px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  ctx.fillText("盐场战场高清态势地图", padding, padding + 32);
+
+  ctx.fillStyle = "#94A3B8";
+  ctx.font = "400 16px ui-monospace, SFMono-Regular, monospace";
+  ctx.fillText(
+    `${sortedClubs.length} 参战军团 · ${saltMap.buildings.length} 座建筑 · 导出时间 ${new Date().toLocaleString("zh-CN")}`,
+    padding,
+    padding + 64
+  );
+
+  // Left legend panel
+  const legendW = 420;
+  const mapX0 = padding + legendW + 32;
+  const mapY0 = padding + 92;
+  const mapW = width - mapX0 - padding;
+  const mapH = height - mapY0 - padding;
+
+  drawRoundedRect(ctx, padding, mapY0, legendW, mapH, 18);
+  ctx.fillStyle = "#131B2A";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(148,163,184,0.2)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = "#E2E8F0";
+  ctx.font = "600 18px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+  ctx.fillText("参战军团排名", padding + 22, mapY0 + 36);
+
+  sortedClubs.slice(0, 10).forEach((club, idx) => {
+    const cy = mapY0 + 62 + idx * 82;
+    const color = clubColorMap.get(club.id) ?? "#8E8E93";
+    const stats = buildingStats.get(club.id);
+
+    drawRoundedRect(ctx, padding + 18, cy, legendW - 36, 70, 12);
+    ctx.fillStyle = "#1A2438";
+    ctx.fill();
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(padding + 36, cy + 24, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#F8FAFC";
+    ctx.font = "600 16px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+    ctx.fillText(
+      truncateText(ctx, `#${idx + 1} ${club.name}`, legendW - 170),
+      padding + 52,
+      cy + 29
+    );
+
+    ctx.fillStyle = "#38BDF8";
+    ctx.textAlign = "right";
+    ctx.font = "600 15px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillText(`${club.score.toLocaleString()} 分`, padding + legendW - 32, cy + 29);
+    ctx.textAlign = "left";
+
+    ctx.fillStyle = "#94A3B8";
+    ctx.font = "400 13px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillText(
+      `击杀 ${club.kills} · 建筑 ${stats?.count ?? 0} · 在线 ${club.online}/${club.participants} · 复活 ${club.revives}`,
+      padding + 34,
+      cy + 54
+    );
+  });
+
+  // Right coordinate map panel
+  drawRoundedRect(ctx, mapX0, mapY0, mapW, mapH, 18);
+  ctx.fillStyle = "#101725";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(148,163,184,0.2)";
+  ctx.stroke();
+
+  // Reference grid
+  ctx.strokeStyle = "rgba(148,163,184,0.14)";
+  ctx.setLineDash([6, 8]);
+  for (const ratio of [0.25, 0.5, 0.75]) {
+    ctx.beginPath();
+    ctx.moveTo(mapX0 + mapW * ratio, mapY0 + 20);
+    ctx.lineTo(mapX0 + mapW * ratio, mapY0 + mapH - 20);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(mapX0 + 20, mapY0 + mapH * ratio);
+    ctx.lineTo(mapX0 + mapW - 20, mapY0 + mapH * ratio);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  const innerPad = 48;
+  const toCanvasX = (x: number) =>
+    mapX0 + innerPad + ((x - bounds.minX) / bounds.width) * (mapW - innerPad * 2);
+  const toCanvasY = (y: number) =>
+    mapY0 + innerPad + ((y - bounds.minY) / bounds.height) * (mapH - innerPad * 2);
+
+  for (const b of positioned) {
+    const cx = toCanvasX(b.x);
+    const cy = toCanvasY(b.y);
+    const color = b.clubId ? (clubColorMap.get(b.clubId) ?? "#8E8E93") : "#8E8E93";
+    const radius = b.point >= 100 ? 15 : b.point >= 30 ? 11 : 8;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0B101A";
+    ctx.stroke();
+
+    if (b.point >= 30) {
+      ctx.fillStyle = "#F8FAFC";
+      ctx.font = "600 12px ui-monospace, SFMono-Regular, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(String(b.point), cx, cy - radius - 6);
+      ctx.textAlign = "left";
+    }
+  }
+
+  const stamp = getTodayShanghaiDate();
+  triggerCanvasDownload(canvas, `xyzw-salt-map-${stamp}.png`);
+}

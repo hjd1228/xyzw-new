@@ -1,0 +1,80 @@
+export const queryKeys = {
+  systemHealth: ["system", "health"] as const,
+  maintenance: ["system", "maintenance"] as const,
+  announcements: ["system", "announcements"] as const,
+  changelogs: ["system", "changelogs"] as const,
+  protocolStatus: ["game", "protocol", "status"] as const,
+  authMe: ["auth", "me"] as const,
+  roles: ["roles"] as const,
+  roleOrder: ["roles", "order"] as const,
+  roleTrash: ["roles", "trash"] as const,
+  roleDetail: (roleId: string) => ["roles", roleId] as const,
+  roleSettings: (roleId: string) => ["roles", roleId, "settings"] as const,
+  bins: ["bins"] as const,
+  taskConfigs: ["tasks", "configs"] as const,
+  taskTemplates: ["tasks", "templates"] as const,
+  taskRuns: (roleId?: string) => ["tasks", "runs", roleId ?? "all"] as const,
+  taskRunLogs: (runId: string) => ["tasks", "runs", runId, "logs"] as const,
+  roleDailyStatus: (roleId: string, date?: string) =>
+    ["tasks", "roles", roleId, "daily-status", date ?? "today"] as const,
+  myFeedback: ["feedback", "mine"] as const,
+  accountProfile: ["account", "profile"] as const,
+  securityEvents: ["account", "security-events"] as const,
+  notifications: ["account", "notifications"] as const,
+  referralSummary: ["referrals", "summary"] as const,
+  publicReferral: (code: string) => ["public", "referrals", code] as const,
+  publicWechatContact: (slug: string) =>
+    ["public", "wechat-contacts", slug] as const,
+  gameResources: (roleId: string) => ["game", roleId, "resources"] as const,
+  gameResourceLogs: (roleId: string) =>
+    ["game", roleId, "resource-logs"] as const,
+  gameCurrentLineups: (roleId: string) =>
+    ["game", roleId, "lineups", "current"] as const,
+  gameCloudLineups: (roleId: string) => ["game", roleId, "lineups"] as const,
+  gamePushStatus: (roleId: string) => ["game", roleId, "push", "status"] as const,
+  gameBattleReports: (roleId?: string, mode?: string) =>
+    ["game", "battle-reports", roleId ?? "all", mode ?? "all"] as const,
+  gameBattleReportDetail: (
+    id: string,
+    roleId?: string,
+    mode?: string,
+    date?: string,
+    expectedTargetId?: string
+  ) =>
+    [
+      "game",
+      "battle-reports",
+      "detail",
+      id,
+      roleId ?? "",
+      mode ?? "",
+      date ?? "",
+      expectedTargetId ?? "",
+    ] as const,
+  gameMonthlyBattleReports: (
+    roleId: string,
+    mode: string,
+    month: string,
+    includeCsv = false
+  ) =>
+    [
+      "game",
+      "battle-reports",
+      "monthly",
+      roleId,
+      mode,
+      month,
+      includeCsv ? "csv" : "json",
+    ] as const,
+  gameH5Features: ["game", "h5", "features"] as const,
+  gameServers: (roleId: string) => ["game", roleId, "servers"] as const,
+  adminUsers: ["admin", "users"] as const,
+  adminInvites: ["admin", "invites"] as const,
+  adminActivationCodes: ["admin", "activation-codes"] as const,
+  adminFeedback: ["admin", "feedback"] as const,
+  adminMaintenance: ["admin", "maintenance"] as const,
+  adminWechatContacts: ["admin", "wechat-contacts"] as const,
+  adminTaskLogs: (roleId?: string) =>
+    ["admin", "task-logs", roleId ?? "all"] as const,
+  adminSystemStatus: ["admin", "system-status"] as const,
+};

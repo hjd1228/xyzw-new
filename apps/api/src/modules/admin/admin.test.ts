@@ -1,0 +1,368 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { eq } from "drizzle-orm";
+import { TOTP } from "otpauth";
+import * as c from "@xyzw/contracts";
+import { account, fixture, env, key } from "../../test/client.js";
+import { openDatabase } from "../../db/client.js";
+import { users } from "../../db/schema/auth.js";
+
+async function setup(t: TestContext, options: NodeJS.ProcessEnv = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "xyzw-admin-"));
+  const config = { ...env(), ...options, DB_PATH: join(dir, "test.sqlite") };
+  const client = fixture(t, undefined, { env: config });
+  const admin = await client(),
+    other = await client();
+  const db = openDatabase(config.DB_PATH);
+  t.after(() => {
+    db.$client.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { user } = c.RegisterResponseSchema.parse(
+    await admin.call("register", 200, account()),
+  );
+  db.update(users).set({ role: "admin" }).where(eq(users.id, user.id)).run();
+  await admin.call("/admin/users", 403, undefined, "GET");
+  const { secret } = c.MfaSetupResponseSchema.parse(
+    await admin.call("mfa/setup"),
+  );
+  await admin.call("mfa/confirm", 200, {
+    totpCode: new TOTP({ secret }).generate(),
+  });
+  const input = {
+    ...account(),
+    username: "Second",
+    email: "second@example.org",
+  };
+  const target = c.RegisterResponseSchema.parse(
+    await other.call("register", 200, input),
+  ).user;
+  return { client, admin, other, target, input, user };
+}
+
+test("admin inspection separates configured services, active sockets and saved plans", async (t) => {
+  const { admin, other } = await setup(t, {
+    TASK_CRON_ENABLED: "false",
+    GAME_WS_ENDPOINT: "wss://game.example.org/ws",
+    GAME_WS_ALLOWED_HOSTS: "game.example.org",
+    IMPORT_ALLOWED_HOSTS: "import.example.org",
+  });
+  await other.call("/roles", 200, {
+    name: "A",
+    server: "1",
+    rawToken: key(),
+    autoTaskEnabled: true,
+  });
+  const state = c.AdminSystemStatusSchema.parse(
+    await admin.call("/admin/system-status", 200, undefined, "GET"),
+  );
+  assert.deepEqual(state.integrations, {
+    gameConfigured: true,
+    smtpConfigured: false,
+    authorizationConfigured: false,
+    importConfigured: true,
+  });
+  assert.deepEqual(state.gameConnections, {
+    connecting: 0,
+    connected: 0,
+    pendingCommands: 0,
+    perConnectionLimit: 32,
+  });
+  assert.equal(state.scheduler.enabled, false);
+  assert.equal(state.scheduler.timers, 0);
+  assert.equal(state.scheduler.enabledPlans, 1);
+  assert.ok(!JSON.stringify(state).includes("example.org"));
+});
+
+test("referral attribution, conversion, profiles and admin inspection", async (t) => {
+  const { admin, other, client } = await setup(t);
+  const guest = await client();
+  const get = (path: string) => admin.call(path, 200, undefined, "GET");
+  assert.deepEqual(
+    await guest.call("/public/referrals/tester", 200, undefined, "GET"),
+    { valid: true },
+  );
+  const body = { ...account(), username: "ABC", email: "new@example.org" };
+  await guest.call("register", 409, { ...body, referralCode: "abc" });
+  await guest.call("register", 409, { ...body, referralCode: "missing" });
+  await guest.call("register", 200, { ...body, referralCode: "TESTER" });
+  const summary = async () =>
+    c.ReferralSummarySchema.parse(await get("/referrals/summary"));
+  assert.equal((await summary()).invitedCount, 1);
+  const [code] = c.AccessCodeListSchema.parse(
+    await admin.call("/admin/activation-codes", 200, {
+      type: "activation",
+      count: 1,
+    }),
+  ).items;
+  await guest.call("/account/activate", 200, { code: code!.code });
+  assert.equal((await summary()).items[0]?.converted, true);
+  const profile = "/account/profile";
+  await other.call(profile, 400, { role: "admin" }, "PATCH");
+  await other.call(profile, 200, { displayName: "名字" }, "PATCH");
+  assert.equal(c.ProfileSchema.parse(await get(profile)).displayName, "Tester");
+  assert.ok(
+    c.SecurityEventsSchema.parse(await get("/account/security-events")).items
+      .length,
+  );
+  const path = "/admin/wechat-contacts",
+    item = {
+      slug: "support",
+      label: "客服",
+      wechatId: "support",
+      enabled: true,
+    };
+  await other.call(path, 403, { items: [] }, "PUT");
+  await admin.call(path, 200, { items: [item] }, "PUT");
+  const anon = await client();
+  assert.deepEqual(
+    await anon.call("/public/wechat-contacts/support", 200, undefined, "GET"),
+    item,
+  );
+  await admin.call(path, 200, { items: [{ ...item, enabled: false }] }, "PUT");
+  await anon.call("/public/wechat-contacts/support", 404, undefined, "GET");
+  await other.call("/admin/system-status", 403, undefined, "GET");
+  assert.equal(
+    c.AdminSystemStatusSchema.parse(await get("/admin/system-status")).database
+      .connections,
+    1,
+  );
+  assert.deepEqual(await get("/admin/task-logs"), { items: [] });
+});
+
+test(
+  "broadcast persists, WS signals, read state belongs to recipient",
+  { timeout: 8000 },
+  async (t) => {
+    const { admin, other, client } = await setup(t);
+    const guest = await client(),
+      path = "/admin/changelog/broadcast";
+    const body = {
+      version: "3.1",
+      title: "发布",
+      summary: "内容",
+      highlights: ["更新"],
+    };
+    await other.call(path, 403, body);
+    await admin.call(path, 400, { ...body, title: "" });
+    const socket = await other.connect(),
+      sent = once(socket, "message");
+    const entry = c.ChangelogEntrySchema.parse(
+      await admin.call(path, 200, body),
+    );
+    assert.equal(
+      c.WsEventSchema.parse(JSON.parse(String((await sent)[0]))).type,
+      "notification.created",
+    );
+    const closed = once(socket, "close");
+    socket.close();
+    await closed;
+    await admin.call(path, 200, { ...body, announce: false });
+    for (const name of ["announcements", "changelogs"])
+      assert.equal(
+        c.ChangelogListSchema.parse(
+          await guest.call("/system/" + name, 200, undefined, "GET"),
+        ).items.length,
+        name === "announcements" ? 1 : 2,
+      );
+    const read = "/account/notifications/" + entry.id + "/read";
+    await guest.call(read, 401);
+    const seen = c.NotificationSchema.parse(await other.call(read));
+    assert.ok(seen.readAt);
+    assert.deepEqual(await other.call(read), seen);
+    assert.ok(
+      c.NotificationListSchema.parse(
+        await admin.call("/account/notifications", 200, undefined, "GET"),
+      ).items.every((n) => n.readAt === null),
+    );
+    await guest.call("register", 200, {
+      ...account(),
+      username: "Later",
+      email: "later@example.org",
+    });
+    await guest.call(read, 404);
+  },
+);
+
+test("administrator MFA, ticket ownership and suspension lifecycle", async (t) => {
+  const { client, admin, other, target, input, user } = await setup(t);
+  const third = await client();
+  await third.call("/admin/users", 401, undefined, "GET");
+  await third.call("register", 200, {
+    ...account(),
+    username: "Third",
+    email: "third@example.org",
+  });
+  await other.call("/admin/users", 403, undefined, "GET");
+  await other.call("/admin/feedback", 403, undefined, "GET");
+  const ticket = c.FeedbackTicketSchema.parse(
+    await other.call("/feedback", 200, {
+      title: "问题",
+      category: "bug",
+      content: "测试问题反馈",
+    }),
+  );
+  assert.deepEqual(await third.call("/feedback", 200, undefined, "GET"), {
+    items: [],
+  });
+  assert.equal(
+    c.FeedbackListSchema.parse(
+      await admin.call("/admin/feedback", 200, undefined, "GET"),
+    ).items.length,
+    1,
+  );
+  const path = "/admin/feedback/" + ticket.id,
+    reply = { status: "resolved", adminReply: "已解决" };
+  await other.call(path, 403, reply, "PATCH");
+  await admin.call(path, 200, reply, "PATCH");
+  assert.equal(
+    c.FeedbackListSchema.parse(
+      await other.call("/feedback", 200, undefined, "GET"),
+    ).items[0]?.adminReply,
+    "已解决",
+  );
+  const accountPath = "/admin/users/" + target.id;
+  await admin.call(
+    "/admin/users/" + user.id,
+    409,
+    { status: "suspended" },
+    "PATCH",
+  );
+  assert.equal(
+    c.AdminUserListSchema.parse(
+      await admin.call("/admin/users", 200, undefined, "GET"),
+    ).items.length,
+    3,
+  );
+  const close = once(await other.connect(), "close");
+  await admin.call(accountPath, 200, { status: "suspended" }, "PATCH");
+  assert.equal((await close)[0], 1008);
+  await other.call("me", 401, undefined, "GET");
+  await other.call("refresh", 401);
+  const login = { identifier: input.username, password: input.password };
+  await other.call("login", 401, login);
+  await admin.call(
+    accountPath,
+    200,
+    { status: "active", role: "vip" },
+    "PATCH",
+  );
+  await other.call("login", 200, login);
+  assert.equal(
+    c.AuthUserSchema.parse(await other.call("me", 200, undefined, "GET")).role,
+    "vip",
+  );
+});
+
+test("batch generation, masked lists, single-use registration, expiry and VIP redemption", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { client, admin, other } = await setup(t);
+  const invites = "/admin/invites",
+    activation = "/admin/activation-codes";
+  await other.call(invites, 403, { type: "invite", count: 1 });
+  await admin.call(invites, 400, { type: "invite", count: 101 });
+  const batch = c.AccessCodeListSchema.parse(
+    await admin.call(invites, 200, { type: "invite", count: 2 }),
+  ).items;
+  const [invite, revoked] = batch;
+  assert.ok(invite && revoked);
+  const masked = c.AccessCodeListSchema.parse(
+    await admin.call(invites, 200, undefined, "GET"),
+  ).items;
+  assert.ok(masked.every((i) => i.code.includes("****")));
+  await admin.call(invites + "/" + revoked.id + "/revoke");
+  const next = await client();
+  const input = { ...account(), username: "Third", email: "third@example.org" };
+  await next.call("register", 409, { ...input, inviteCode: revoked.code });
+  await next.call("register", 200, { ...input, inviteCode: ` ${invite.code} ` });
+  await next.call("register", 409, {
+    ...input,
+    username: "Fourth",
+    email: "fourth@example.org",
+    inviteCode: invite.code,
+  });
+  const [item, expires] = c.AccessCodeListSchema.parse(
+    await admin.call(activation, 200, {
+      type: "activation",
+      count: 2,
+      planDays: 2,
+      expiresInDays: 1,
+    }),
+  ).items;
+  assert.ok(item && expires);
+  await other.call("/account/activate", 409, { code: invite.code });
+  const result = c.RedeemActivationResponseSchema.parse(
+    await other.call("/account/activate", 200, { code: item.code }),
+  );
+  assert.equal(Date.parse(result.expiresAt) - Date.now(), 172800000);
+  assert.equal(
+    c.AuthUserSchema.parse(await other.call("me", 200, undefined, "GET"))
+      .vipUntil,
+    result.expiresAt,
+  );
+  assert.equal(
+    c.ProfileSchema.parse(
+      await other.call("/account/profile", 200, undefined, "GET"),
+    ).vipUntil,
+    result.expiresAt,
+  );
+  await next.call("/account/activate", 409, { code: item.code });
+  assert.equal(
+    c.AuthUserSchema.parse(await other.call("me", 200, undefined, "GET")).role,
+    "vip",
+  );
+  t.mock.timers.tick(172800001);
+  await other.call("refresh");
+  await other.call("/account/activate", 409, { code: expires.code });
+  assert.equal(
+    c.AuthUserSchema.parse(await other.call("me", 200, undefined, "GET")).role,
+    "user",
+  );
+});
+
+test(
+  "maintenance broadcast and global gate with administrator recovery",
+  { timeout: 8000 },
+  async (t) => {
+    const { admin, other } = await setup(t);
+    const path = "/admin/maintenance";
+    const state = {
+      enabled: true,
+      title: "维护",
+      message: "例行维护",
+      estimatedEndAt: null,
+    };
+    await other.call(path, 403, state, "PUT");
+    const ws = await other.connect(),
+      event = once(ws, "message");
+    await admin.call(path, 200, state, "PUT");
+    const received = c.WsEventSchema.parse(
+      JSON.parse(String((await event)[0])),
+    );
+    assert.equal(received.type, "system.maintenance.changed");
+    await other.call("/tasks/configs", 503, undefined, "GET");
+    await other.call("/feedback", 503, undefined, "GET");
+    await other.call("/roles", 503, undefined, "GET");
+    assert.equal(
+      c.SystemHealthSchema.parse(
+        await other.call("/system/health", 200, undefined, "GET"),
+      ).maintenanceMode,
+      true,
+    );
+    assert.equal(
+      c.MaintenanceConfigSchema.parse(
+        await other.call("/system/maintenance", 200, undefined, "GET"),
+      ).enabled,
+      true,
+    );
+    await admin.call(path, 200, { ...state, enabled: false }, "PUT");
+    await other.call("/roles", 200, undefined, "GET");
+    const closed = once(ws, "close");
+    ws.close();
+    await closed;
+  },
+);

@@ -1,0 +1,527 @@
+import { z } from "zod";
+
+const uint = z.union([
+  z.int().nonnegative(),
+  z
+    .string()
+    .regex(/^\d{1,16}$/)
+    .transform(Number)
+    .pipe(z.int().nonnegative()),
+]);
+const id = z.union([
+  z.string().regex(/^[1-9]\d{0,31}$/),
+  z.int().positive().transform(String),
+  z
+    .bigint()
+    .positive()
+    .max(10n ** 32n - 1n)
+    .transform(String),
+]);
+const name = z.string().trim().min(1).max(100);
+const roster = z.object({ roleId: id.optional(), name: name.optional() });
+const salt = roster
+  .extend({
+    winCnt: uint,
+    loseCnt: uint.optional(),
+    buildingCnt: uint.optional(),
+  })
+  .refine((row) => row.roleId || row.name);
+const peach = roster
+  .extend({
+    roleInfo: roster.optional(),
+    killCnt: uint,
+    reviveCnt: uint.optional(),
+    mCKCnt: uint.optional(),
+  })
+  .refine(
+    (row) =>
+      (row.roleId || row.roleInfo?.roleId || row.name || row.roleInfo?.name) &&
+      (!row.roleId ||
+        !row.roleInfo?.roleId ||
+        row.roleId === row.roleInfo.roleId),
+  );
+type Member = {
+  id: string | null;
+  name: string | null;
+  kills: number;
+  deaths?: number;
+  buildings?: number;
+  revives?: number;
+  streak?: number;
+};
+function totals(
+  members: Member[],
+  clubId: string | null,
+  clubName: string | null,
+) {
+  const ids = members.flatMap((m) => (m.id ? [m.id] : []));
+  if (new Set(ids).size !== ids.length) throw new Error("Repeated club member");
+  function sum(key: "deaths" | "buildings" | "revives") {
+    let result = 0;
+    for (const m of members) {
+      if (m[key] === undefined) return undefined;
+      result += m[key];
+    }
+    return members.length ? uint.parse(result) : undefined;
+  }
+  return {
+    id: clubId,
+    name: clubName,
+    memberCount: members.length,
+    kills: uint.parse(members.reduce((total, m) => total + m.kills, 0)),
+    members: members.sort((a, b) => b.kills - a.kills),
+    sum,
+  };
+}
+export function parseSalt(data: unknown) {
+  const rows = z
+    .object({ roleDetailsList: z.array(salt).max(500) })
+    .parse(data).roleDetailsList;
+  const { sum, ...own } = totals(
+    rows.map((r) => ({
+      id: r.roleId ?? null,
+      name: r.name ?? null,
+      kills: r.winCnt,
+      deaths: r.loseCnt,
+      buildings: r.buildingCnt,
+    })),
+    null,
+    null,
+  );
+  return { ...own, deaths: sum("deaths"), buildings: sum("buildings") };
+}
+export function parseClubAnnouncement(data: unknown, expectedId: string) {
+  const club = z.object({
+    id: id.optional(),
+    legionId: id.optional(),
+    name: name.optional(),
+    announcement: z.string().trim().max(2000).nullish(),
+  });
+  const parsed = z
+    .object({
+      legionData: club.optional(),
+      info: z.object({ legionData: club.optional() }).optional(),
+    })
+    .parse(data);
+  const entry = parsed.legionData ?? parsed.info?.legionData;
+  if (
+    !entry ||
+    (parsed.legionData && parsed.info?.legionData) ||
+    (entry.id ?? entry.legionId) !== expectedId ||
+    (entry.legionId && entry.legionId !== expectedId)
+  )
+    throw new Error("Club identity mismatch");
+  return { name: entry.name, announcement: entry.announcement ?? null };
+}
+const saltRecord = z.object({
+  roleInfo: z.object({ roleId: id, name: name.optional() }),
+  killCnt: uint,
+  dieCnt: uint.optional(),
+  usedRI: uint.optional(),
+  mCKCnt: uint.optional(),
+});
+export function parseSaltPair(
+  data: unknown,
+  own: ReturnType<typeof parseSalt>,
+) {
+  const { recordsMap } = z
+    .object({ recordsMap: z.record(id, z.unknown()) })
+    .parse(data);
+  const entries = Object.entries(recordsMap);
+  if (!entries.length || entries.length > 500) return null;
+  let count = 0;
+  for (const [, raw] of entries) {
+    if (!Array.isArray(raw)) return null;
+    count += raw.length;
+    if (count > 10000) return null;
+  }
+  const ownIds = new Set(
+    own.members.map((m) => m.id).filter((v) => v !== null),
+  );
+  if (!ownIds.size || ownIds.size !== own.members.length) return null;
+  const seen = new Set<string>();
+  const sides = entries.map(([clubId, raw]) => {
+    const members = z
+      .array(saltRecord)
+      .max(500)
+      .parse(raw)
+      .map((r) => {
+        const memberId = r.roleInfo.roleId;
+        if (seen.has(memberId)) throw new Error("Repeated salt member");
+        seen.add(memberId);
+        return {
+          id: memberId,
+          name: r.roleInfo.name ?? null,
+          kills: r.killCnt,
+          deaths: r.dieCnt,
+          revives: r.usedRI,
+          streak: r.mCKCnt,
+        };
+      });
+    return { clubId, members };
+  });
+  const ownSide = sides.find(
+    (side) =>
+      side.members.filter((m) => ownIds.has(m.id)).length === ownIds.size,
+  );
+  const other = sides.find((side) => side !== ownSide);
+  if (!ownSide) return null;
+  if (sides.length !== 2 || !other?.members.length)
+    return { ownId: ownSide.clubId, opponent: null };
+  const { sum, ...team } = totals(other.members, other.clubId, null);
+  return {
+    ownId: ownSide.clubId,
+    opponent: { ...team, deaths: sum("deaths"), revives: sum("revives") },
+  };
+}
+export function parseSaltOpponent(
+  data: unknown,
+  own: ReturnType<typeof parseSalt>,
+) {
+  return parseSaltPair(data, own)?.opponent ?? null;
+}
+export function parsePeachPair(task: unknown, record: unknown, day: string) {
+  const own = z.object({ firstLegionId: id }).parse(task).firstLegionId;
+  const { enemyLegionMap, result } = z
+    .object({
+      enemyLegionMap: z.record(z.string(), z.unknown()),
+      result: z.record(z.string(), z.unknown()).nullish(),
+    })
+    .parse(record);
+  if (!Object.hasOwn(enemyLegionMap, day)) return null;
+  const enemy = z
+    .object({ id, name: name.optional() })
+    .parse(enemyLegionMap[day]);
+  if (enemy.id === own) throw new Error("Invalid club pair");
+  const won = result?.[day];
+  return {
+    own,
+    enemy,
+    outcome:
+      typeof won === "boolean"
+        ? won
+          ? ("win" as const)
+          : ("loss" as const)
+        : undefined,
+  };
+}
+export function parsePeach(
+  data: unknown,
+  pair: NonNullable<ReturnType<typeof parsePeachPair>>,
+) {
+  const { recordsMap } = z
+    .object({ recordsMap: z.record(z.string(), z.unknown()) })
+    .parse(data);
+  function side(club: string, label: string | null) {
+    const rows = z.array(peach).max(500).parse(recordsMap[club]);
+    const { sum, ...team } = totals(
+      rows.map((r) => ({
+        id: r.roleInfo?.roleId ?? r.roleId ?? null,
+        name: r.roleInfo?.name ?? r.name ?? null,
+        kills: r.killCnt,
+        revives: r.reviveCnt,
+        streak: r.mCKCnt,
+      })),
+      club,
+      label,
+    );
+    return { ...team, revives: sum("revives") };
+  }
+  const own = side(pair.own, null),
+    opponent = side(pair.enemy.id, pair.enemy.name ?? null);
+  const ownIds = new Set(own.members.map((m) => m.id));
+  if (opponent.members.some((m) => m.id && ownIds.has(m.id)))
+    throw new Error("Conflicting club member");
+  return {
+    own,
+    opponent: opponent.memberCount ? opponent : null,
+    outcome: pair.outcome,
+  };
+}
+const member = z.object({
+  roleId: uint.optional(),
+  id: uint.optional(),
+  name: name.optional(),
+  mirror: z.boolean().default(false),
+});
+const members = z
+  .union([
+    z.array(member),
+    z.record(z.string(), member).transform(Object.values),
+  ])
+  .pipe(z.array(member).max(100));
+export function campTargets(data: unknown) {
+  const { club } = z
+    .object({
+      club: z.object({
+        members,
+        oppoMap: z
+          .record(z.string(), z.object({ defenders: members.optional() }))
+          .optional(),
+      }),
+    })
+    .parse(data);
+  const [enemy] = Object.values(club.oppoMap ?? {});
+  const targets = (rows: z.infer<typeof members>, attack: boolean) =>
+    rows.map((m) => ({
+      targetId: z
+        .int()
+        .positive()
+        .parse(m.roleId ?? m.id),
+      targetIsMirror: m.mirror,
+      attack,
+      name: m.name,
+    }));
+  return [
+    ...targets(enemy?.defenders ?? [], true),
+    ...targets(club.members, false),
+  ];
+}
+
+const power = z.union([
+  uint.transform(String),
+  z.bigint().nonnegative().transform(String),
+  z.string().regex(/^\d{1,40}$/),
+]);
+const side = z.object({
+  roleId: id.optional(),
+  name: name.optional(),
+  serverId: power.optional(),
+  power: power.optional(),
+});
+const detail = z.object({
+  sponsor: side.optional(),
+  accept: side.optional(),
+  attacker: side.optional(),
+  defender: side.optional(),
+  round: uint.optional(),
+  isWin: z.boolean().optional(),
+});
+const battle = z.object({
+  result: detail,
+  sponsor: side.optional(),
+  accept: side.optional(),
+});
+const wire = z.object({
+  id: z.union([uint, z.string().max(128)]).optional(),
+  recordName: z.string().max(128).optional(),
+  created: uint.optional(),
+  createTime: uint.optional(),
+  isWin: z.boolean().optional(),
+  isAttack: z.boolean().optional(),
+  oppositeId: id.optional(),
+  oppositeName: name.optional(),
+  name: name.optional(),
+  result: z.unknown().optional(),
+  battleData: battle.optional(),
+});
+export function parseMatch(
+  raw: unknown,
+  observedAt: string,
+  camp?: ReturnType<typeof campTargets>[number],
+) {
+  const row = wire.parse(raw);
+  const value = row.battleData?.result ?? row.result;
+  const details =
+    value === undefined
+      ? {}
+      : detail.parse(
+          typeof value === "string"
+            ? JSON.parse(z.string().max(262144).parse(value))
+            : value,
+        );
+  const sponsor =
+    details.sponsor ?? details.attacker ?? row.battleData?.sponsor;
+  const accept = details.accept ?? details.defender ?? row.battleData?.accept;
+  const attack =
+    camp?.attack ?? row.isAttack ?? (row.battleData ? true : undefined);
+  const opponentIsSponsor =
+    row.oppositeId && sponsor?.roleId === row.oppositeId
+      ? true
+      : row.oppositeId && accept?.roleId === row.oppositeId
+        ? false
+        : attack === undefined
+          ? undefined
+          : !attack;
+  const opponent =
+    opponentIsSponsor === undefined
+      ? undefined
+      : opponentIsSponsor
+        ? sponsor
+        : accept;
+  const own =
+    opponentIsSponsor === undefined
+      ? undefined
+      : opponentIsSponsor
+        ? accept
+        : sponsor;
+  const isWin =
+    camp && row.isWin !== undefined
+      ? camp.attack
+        ? !row.isWin
+        : row.isWin
+      : (row.isWin ??
+        (details.isWin === undefined || attack === undefined
+          ? undefined
+          : attack
+            ? details.isWin
+            : !details.isWin));
+  const opponentName =
+    (camp?.attack ? camp.name : (row.oppositeName ?? row.name)) ??
+    opponent?.name ??
+    null;
+  const timestamp = row.created ?? row.createTime;
+  if (!timestamp && !row.battleData)
+    throw new Error("Missing battle timestamp");
+  if (!opponentName && isWin === undefined && !row.oppositeId)
+    throw new Error("Missing battle data");
+  const foughtAt = timestamp
+    ? new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp).toISOString()
+    : observedAt;
+  const direction =
+    attack === undefined ? undefined : attack ? "attack" : "defense";
+  return {
+    source: row.recordName ?? row.id ?? null,
+    fields: {
+      opponentName,
+      opponentServer: opponent?.serverId ?? null,
+      powerSelf: own?.power ?? null,
+      powerOpponent: opponent?.power ?? null,
+      result: isWin === undefined ? null : isWin ? "win" : "loss",
+      rounds: details.round || null,
+      direction,
+      foughtAt,
+    },
+  };
+}
+
+const duelSide = side.extend({
+  teamInfo: z.unknown().optional(),
+});
+const duelResult = z.object({
+  isWin: z.boolean().optional(),
+  round: uint.optional(),
+  sponsor: duelSide.optional(),
+  accept: duelSide.optional(),
+  attacker: duelSide.optional(),
+  defender: duelSide.optional(),
+});
+const duelBattle = z.object({
+  leftTeam: side.optional(),
+  rightTeam: side.optional(),
+  sponsor: side.optional(),
+  accept: side.optional(),
+  result: z.preprocess(
+    (value) =>
+      typeof value === "string"
+        ? JSON.parse(z.string().max(262144).parse(value))
+        : value,
+    duelResult,
+  ),
+});
+const duelWire = z.object({
+  battleData: duelBattle,
+  created: uint.optional(),
+  createTime: uint.optional(),
+  isWin: z.boolean().optional(),
+  isAttack: z.literal(true).optional(),
+  oppositeId: id.optional(),
+  oppositeName: name.optional(),
+});
+const health = z.union([
+  z.int().nonnegative(),
+  z.bigint().nonnegative(),
+  z.string().regex(/^\d{1,40}$/),
+]);
+const hpList = z
+  .array(z.object({ hp: health }))
+  .min(1)
+  .max(5);
+function defeated(team: unknown) {
+  const parsed = hpList.safeParse(team);
+  return parsed.success
+    ? parsed.data.filter(({ hp }) => BigInt(hp) === 0n).length
+    : null;
+}
+
+// A duel is a single initiated fight. Never infer a loss from absent results.
+export function parseDuel(data: unknown, targetId: number, observedAt: string) {
+  const raw = z.record(z.string(), z.unknown()).parse(data);
+  const row = duelWire.parse(
+    raw.battleData === undefined ? { ...raw, battleData: raw } : raw,
+  );
+  const battle = row.battleData,
+    result = battle.result;
+  const own = result.sponsor ?? result.attacker;
+  const other = result.accept ?? result.defender;
+  const target = String(z.int().positive().parse(targetId));
+  const opponentIds = [
+    row.oppositeId,
+    battle.rightTeam?.roleId,
+    battle.accept?.roleId,
+    result.accept?.roleId,
+    result.defender?.roleId,
+  ].filter((x) => x !== undefined);
+  const selfIds = new Set(
+    [
+      battle.leftTeam?.roleId,
+      battle.sponsor?.roleId,
+      result.sponsor?.roleId,
+      result.attacker?.roleId,
+    ].filter((x) => x !== undefined),
+  );
+  if (
+    opponentIds.some((x) => x !== target) ||
+    selfIds.size > 1 ||
+    selfIds.has(target)
+  )
+    throw new Error("Duel participant mismatch");
+  if (
+    row.isWin !== undefined &&
+    result.isWin !== undefined &&
+    row.isWin !== result.isWin
+  )
+    throw new Error("Duel result mismatch");
+  const won = result.isWin ?? row.isWin;
+  const opponentName =
+    battle.rightTeam?.name ??
+    other?.name ??
+    battle.accept?.name ??
+    row.oppositeName ??
+    null;
+  if (won === undefined && !opponentName && !opponentIds.length)
+    throw new Error("Missing duel result");
+  const timestamp = row.created ?? row.createTime;
+  return {
+    opponentName,
+    opponentServer:
+      battle.rightTeam?.serverId ??
+      other?.serverId ??
+      battle.accept?.serverId ??
+      null,
+    result: won === undefined ? null : won ? "win" : "loss",
+    rounds: result.round || null,
+    powerSelf:
+      battle.leftTeam?.power ?? own?.power ?? battle.sponsor?.power ?? null,
+    powerOpponent:
+      battle.rightTeam?.power ?? other?.power ?? battle.accept?.power ?? null,
+    direction: "attack",
+    foughtAt: timestamp
+      ? new Date(timestamp < 1e12 ? timestamp * 1000 : timestamp).toISOString()
+      : observedAt,
+    duel: {
+      targetId: target,
+      targetVerified: opponentIds.length > 0,
+      selfName:
+        battle.leftTeam?.name ?? own?.name ?? battle.sponsor?.name ?? null,
+      selfServer:
+        battle.leftTeam?.serverId ??
+        own?.serverId ??
+        battle.sponsor?.serverId ??
+        null,
+      selfDefeated: defeated(own?.teamInfo),
+      opponentDefeated: defeated(other?.teamInfo),
+      timeSource: timestamp ? "game" : "observed",
+    },
+  } as const;
+}

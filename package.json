@@ -1,0 +1,28 @@
+{
+  "name": "xyzw-monorepo",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "description": "XYZW Web Workbench — React 19 + Fastify 5 + Drizzle + Zod full-stack TypeScript monorepo",
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:web": "npm -w @xyzw/web run dev",
+    "dev:api": "npm -w @xyzw/api run dev",
+    "build": "npm -w @xyzw/shared run build && npm -w @xyzw/contracts run build && npm -w @xyzw/protocol run build && npm -w @xyzw/web run build && npm -w @xyzw/api run build",
+    "build:web": "npm -w @xyzw/web run build",
+    "build:api": "npm -w @xyzw/api run build",
+    "typecheck": "tsc -p scripts/tsconfig.json && npm -w @xyzw/shared run typecheck && npm -w @xyzw/contracts run typecheck && npm -w @xyzw/protocol run typecheck && npm -w @xyzw/web run typecheck && npm -w @xyzw/api run typecheck",
+    "test": "node --test scripts/sourceRelease.test.ts deploy/h5Dev.test.ts && npm --workspaces --if-present run test",
+    "release:check": "node scripts/sourceRelease.ts check",
+    "release:source": "node scripts/sourceRelease.ts archive",
+    "lint": "npm --workspaces --if-present run lint",
+    "clean": "rm -rf apps/*/dist packages/*/dist"
+  }
+}

@@ -1,0 +1,581 @@
+import { z } from "zod";
+import { ne } from "drizzle-orm";
+import type { RoleSettingValues } from "@xyzw/contracts";
+import { formation } from "../modules/game/formation.js";
+import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
+import type { Db } from "../db/client.js";
+import { dailyActions } from "../db/schema/game.js";
+import { action, gameDate, type Send } from "../modules/game/actions.js";
+import { dream, jar } from "../modules/game/helpers.js";
+import { shanghaiDay } from "../modules/game/reports.js";
+import {
+  buyDreamItems,
+  dreamOptions,
+  weirdTower,
+  claimTowerPass,
+} from "./dungeon.js";
+import { signup } from "./signup.js";
+import { mergeBox } from "./mergeBox.js";
+import { fallbackBuy, shopClub, shopKeys } from "./shops.js";
+import { runLegacy, runProgress, runMatch, towerClub } from "./progress.js";
+import { genieKeys, runGenie } from "./genie.js";
+import { runSkin } from "./skin.js";
+import { runStay, stayKeys } from "./stay.js";
+import { recordDailyOutcome } from "../modules/task-control/dailyStatus.js";
+import { claimAchievements } from "./achievements.js";
+import { weeklyQuiz } from "./study.js";
+
+const counter = z.int().nonnegative();
+const purchaseConfig = z.object({
+  purchaseCnt: counter,
+  purchaseItemList: z
+    .array(
+      z.object({
+        itemId: z.int().positive(),
+        discount: z.int().min(1).max(10),
+      }),
+    )
+    .max(100),
+});
+const counters = z.record(z.string(), counter);
+const state = z.object({
+  levelId: counter.optional(),
+  dailyTask: z
+    .object({
+      dailyTime: counter.positive(),
+      complete: z.record(z.string(), z.int().min(-1)),
+    })
+    .optional(),
+  statistics: z.record(z.string(), z.int()).optional(),
+  statisticsTime: counters.optional(),
+  signInReward: counters.optional(),
+  cardTime: z
+    .record(z.string(), z.object({ lastClaimTime: counter.optional() }))
+    .optional(),
+  hangUp: z.object({ lastTime: counter.optional() }).optional(),
+});
+
+type Switch = {
+  [K in keyof RoleSettingValues]: RoleSettingValues[K] extends boolean
+    ? K
+    : never;
+}[keyof RoleSettingValues];
+type Log = (message: string, level?: "warn") => void;
+
+export async function daily(
+  db: Db,
+  id: string,
+  settings: () => RoleSettingValues,
+  send: Send,
+  log: Log,
+  answers: ReadonlyMap<string, number> = new Map(),
+) {
+  const initial = await send("role_getroleinfo");
+  const data = z.object({ role: state.optional() }).parse(initial ?? {}).role;
+  const day = gameDate(),
+    daily = data?.dailyTask;
+  const current =
+    daily && shanghaiDay(daily.dailyTime * 1000) === shanghaiDay()
+      ? daily
+      : undefined;
+  const stats = data?.statistics,
+    times = data?.statisticsTime;
+  const available = (stamp: number | undefined) =>
+    !!current && (stamp ?? 0) < current.dailyTime;
+  const supported = new Set<string>([
+    "daily.loginOnce",
+    "dungeon.dailyBossFridayNoon",
+    "daily.jarSaveMode",
+    "daily.blackMarketFridayNoon",
+    "daily.blackMarketFallbackBuy",
+    ...shopKeys,
+    ...genieKeys,
+    "event.apexEnable",
+    "event.apexAutoBet",
+    "event.apexAutoCheer",
+    "event.skinUseItems",
+    "club.campAutoChallenge",
+    "club.campClaimTasks",
+    ...dreamOptions,
+    "dungeon.weirdTowerClimb",
+    "dungeon.weirdTowerBox",
+    "dungeon.weirdTowerKey",
+    "dungeon.weirdTowerAutoMerge",
+    "dungeon.weirdTowerMergeReward",
+    "dungeon.weirdTowerClubReward",
+    "dungeon.weirdTowerPass",
+  ]);
+  function remaining(condition: number, target: number) {
+    if (!current) return 0;
+    const value = current.complete[condition] ?? 0;
+    return value === -1 ? 0 : Math.max(0, target - value);
+  }
+  function reserve(key: Switch | "event.reserveMatchGold.reward") {
+    if (gameDate() !== day) throw new Error("Task day changed");
+    // A failed reply cannot prove that the game did not apply the action.
+    const claimed = db
+      .insert(dailyActions)
+      .values({ roleId: id, key, day })
+      .onConflictDoUpdate({
+        target: [dailyActions.roleId, dailyActions.key],
+        set: { day },
+        setWhere: ne(dailyActions.day, day),
+      })
+      .run();
+    if (!claimed.changes) log("当日已尝试，跳过 " + key);
+    return claimed.changes === 1;
+  }
+  async function run(
+    key: Switch,
+    work: (v: RoleSettingValues) => Promise<unknown>,
+    when = true,
+    once = true,
+  ) {
+    supported.add(key);
+    const v = settings();
+    if (!v[key]) return;
+    if (!when) {
+      if (current)
+        recordDailyOutcome(
+          db,
+          id,
+          day.replaceAll("/", "-"),
+          key,
+          "skipped",
+          "未满足执行条件或已达设定目标",
+        );
+      log("未满足执行条件或已达目标，跳过 " + key);
+      return;
+    }
+    if (gameDate() !== day) throw new Error("Task day changed");
+    if (once && !reserve(key)) return;
+    try {
+      await work(v);
+      if (current)
+        recordDailyOutcome(
+          db,
+          id,
+          day.replaceAll("/", "-"),
+          key,
+          "pending",
+          "等待官方进度确认",
+        );
+    } catch (error) {
+      if (current)
+        recordDailyOutcome(
+          db,
+          id,
+          day.replaceAll("/", "-"),
+          key,
+          "failed",
+          "本次执行失败，请刷新官方进度",
+        );
+      throw error;
+    }
+  }
+  const v = settings();
+  for (const key of ["club.saltWarSignup", "club.peachSignup"] as const) {
+    await run(
+      key,
+      () => signup(send, key, settings, () => reserve(key)),
+      !!current,
+      false,
+    );
+  }
+  if (
+    !current &&
+    Object.keys(v).some(
+      (k) => k.startsWith("daily.") && v[k as keyof RoleSettingValues] === true,
+    )
+  )
+    log("缺少当日进度，跳过依赖进度的任务", "warn");
+  await run(
+    "daily.openBoxes3",
+    async (s) => {
+      const itemId = {
+        wood: 2001,
+        bronze: 2002,
+        gold: 2003,
+        platinum: 2004,
+        diamond: 2005,
+      }[s["daily.openBoxType"]];
+      await action(
+        db,
+        id,
+        { actionId: "chest", itemId, count: remaining(7, 3) },
+        send,
+      );
+    },
+    remaining(7, 3) > 0,
+  );
+  await run(
+    "daily.recruitEnable",
+    async (s) => {
+      let count = remaining(4, Number(s["daily.recruitTimes"]));
+      if (count > 0 && stats && available(stats["recruit:one:free"])) {
+        await send("hero_recruit", { recruitType: 3, recruitNumber: 1 });
+        count--;
+      }
+      if (count && settings()["daily.recruitEnable"])
+        await action(db, id, { actionId: "recruit", count }, send);
+    },
+    remaining(4, Number(v["daily.recruitTimes"])) > 0,
+  );
+  await run(
+    "daily.arena",
+    (s) =>
+      formation(send, s["daily.arenaFormation"], () =>
+        action(db, id, { actionId: "arena", count: 1 }, send),
+      ),
+    remaining(13, 1) > 0 && monthlyPeriod().arenaOpen,
+  );
+  await run(
+    "living.normalFish",
+    () => action(db, id, { actionId: "fish", type: 1, count: 1 }, send),
+    !!current && !v["living.normalFishMonthly"],
+  );
+  await run(
+    "living.normalFishMonthly",
+    async () => {
+      const result = await fillMonthly(
+        send,
+        { actionId: "monthly.fill", fish: 320, arena: 0 },
+        {
+          enabled: () => settings()["living.normalFishMonthly"],
+          reserve: () => reserve("living.normalFishMonthly"),
+        },
+      );
+      log(
+        "月度钓鱼已确认 " +
+          result.completed.fish +
+          " 次，进度 " +
+          result.progress.fish +
+          "/320",
+      );
+      if (result.stoppedReason)
+        log("月度钓鱼停止 " + result.stoppedReason, "warn");
+    },
+    !!current,
+    false,
+  );
+  await run(
+    "daily.shareOnce",
+    () => send("system_mysharecallback", { type: 3, isSkipShareCard: true }),
+    remaining(2, 1) > 0,
+  );
+  await run(
+    "daily.friendGold",
+    () => send("friend_batch", { friendId: 0 }),
+    remaining(3, 3) > 0,
+  );
+  await run(
+    "living.refillJarClock",
+    () =>
+      jar(
+        send,
+        true,
+        () =>
+          settings()["living.refillJarClock"] &&
+          reserve("living.refillJarClock"),
+      ),
+    !!current,
+    false,
+  );
+  await run(
+    "daily.collectAnyJar",
+    () => send("bottlehelper_claim"),
+    remaining(14, 1) > 0 && !v["daily.jarSaveMode"],
+  );
+  const seconds = {
+    "3h5m": 11100,
+    "4h5m": 14700,
+    "6h5m": 21900,
+    "8h5m": 29100,
+    "12h": 43200,
+  }[v["daily.hangupDuration"]];
+  const ready =
+    data?.hangUp?.lastTime !== undefined &&
+    Date.now() / 1000 - data.hangUp.lastTime >= seconds;
+  await run(
+    "daily.claimHangup",
+    () => send("system_claimhangupreward"),
+    ready && (!v["daily.claimHangup5"] || remaining(5, 5) === 0),
+    false,
+  );
+  for (const key of ["daily.claimHangup5", "daily.goldTouch"] as const) {
+    const hang = key === "daily.claimHangup5";
+    await run(
+      key,
+      () =>
+        runProgress(send, settings, key, current!.dailyTime, () =>
+          reserve(key),
+        ),
+      remaining(hang ? 5 : 6, hang ? 5 : 3) > 0 &&
+        (!hang || !v["daily.claimHangup"] || ready),
+      false,
+    );
+  }
+  await run(
+    "daily.claimGongfa",
+    () =>
+      runLegacy(send, settings, "daily.claimGongfa", () =>
+        reserve("daily.claimGongfa"),
+      ),
+    !!current,
+    false,
+  );
+  await run(
+    "daily.gongfaRaiseCap",
+    () =>
+      runLegacy(send, settings, "daily.gongfaRaiseCap", () =>
+        reserve("daily.gongfaRaiseCap"),
+      ),
+    !!current,
+    false,
+  );
+  if (current) await shopClub(send, settings, current.dailyTime, reserve);
+  for (const key of stayKeys)
+    await run(
+      key,
+      () =>
+        runStay(send, settings, current!.dailyTime, key, () => reserve(key)),
+      !!current,
+      false,
+    );
+  await run(
+    "daily.loginReward",
+    () => send("system_signinreward"),
+    !!current && Object.values(data?.signInReward ?? {}).every(available),
+  );
+  await run("daily.dailyDeal", () =>
+    send("discount_claimreward", { discountId: 1 }),
+  );
+  await run(
+    "daily.welfareCard",
+    async () => {
+      for (const cardId of [1, 4003]) {
+        const card = data?.cardTime?.[cardId];
+        if ((cardId === 1 || card) && available(card?.lastClaimTime))
+          await send("card_claimreward", { cardId });
+      }
+    },
+    !!current,
+  );
+  await run(
+    "other.claimMail",
+    () => send("mail_claimallattachment", { category: 0 }),
+    true,
+    false,
+  );
+  await run("treasure.claimWelfare", async () => {
+    await send("collection_goodslist");
+    await send("collection_claimfreereward");
+  });
+  await run("other.claimCodex", () => send("book_claimpointreward"));
+  await run(
+    "club.sign",
+    () => send("legion_signin"),
+    !times || available(times["legion:sign:in"]),
+  );
+  const bossCount = available(times?.["legion:boss"])
+    ? 0
+    : (stats?.["legion:boss"] ?? 0);
+  await run(
+    "club.bossEnable",
+    (s) =>
+      formation(send, s["club.bossFormation"], async () => {
+        for (
+          let n = bossCount;
+          n < Number(s["club.bossTimes"]) && settings()["club.bossEnable"];
+          n++
+        )
+          await send("fight_startlegionboss");
+      }),
+    !!stats && !!times && !!current && Number(v["club.bossTimes"]) > bossCount,
+  );
+  const now = new Date(Date.now() + 28800000),
+    weekday = now.getUTCDay();
+  await run(
+    "daily.blackMarket",
+    async () => {
+      const plan = purchaseConfig.parse(await send("store_getpurchase"));
+      const next = settings();
+      if (
+        !next["daily.blackMarket"] ||
+        (next["daily.blackMarketFridayNoon"] &&
+          weekday === 5 &&
+          now.getUTCHours() < 12)
+      )
+        return;
+      if (!plan.purchaseCnt || !plan.purchaseItemList.length) {
+        if (!next["daily.blackMarketFallbackBuy"]) {
+          log("游戏内黑市采购清单为空，跳过采购", "warn");
+          return;
+        }
+        if (
+          !(await fallbackBuy(
+            send,
+            settings,
+            () => reserve("daily.blackMarket"),
+            log,
+          ))
+        )
+          return;
+      } else {
+        if (!reserve("daily.blackMarket")) return;
+        await send("store_purchase", { goodsId: 1 });
+      }
+      const after = z
+        .object({ role: state })
+        .parse(await send("role_getroleinfo")).role.dailyTask;
+      if (
+        !after ||
+        after.dailyTime !== current?.dailyTime ||
+        !after.complete[12]
+      )
+        throw new Error("Black market purchase not confirmed");
+    },
+    remaining(12, 1) > 0 &&
+      !(
+        weekday === 5 &&
+        v["daily.blackMarketFridayNoon"] &&
+        now.getUTCHours() < 12
+      ),
+    false,
+  );
+  const bossId = [9904, 9905, 9901, 9902, 9903, 9904, 9905][weekday];
+  await run(
+    "dungeon.dailyBossTrial",
+    (s) =>
+      formation(send, s["club.bossFormation"], async () => {
+        for (let n = 0; n < 3 && settings()["dungeon.dailyBossTrial"]; n++)
+          await send("fight_startboss", { bossId });
+      }),
+    !!current &&
+      !(
+        weekday === 5 &&
+        v["dungeon.dailyBossFridayNoon"] &&
+        now.getUTCHours() < 12
+      ),
+  );
+  await run("dungeon.climbTower", (s) =>
+    formation(send, s["dungeon.climbTowerFormation"], () =>
+      send("fight_starttower"),
+    ),
+  );
+  await run(
+    "dungeon.weirdTowerEnable",
+    async () => {
+      await weirdTower(send, settings, formation);
+      if (current && settings()["dungeon.weirdTowerPass"])
+        await claimTowerPass(send, settings, () =>
+          reserve("dungeon.weirdTowerPass"),
+        );
+      if (current && settings()["dungeon.weirdTowerClubReward"])
+        await towerClub(send, settings, () =>
+          reserve("dungeon.weirdTowerClubReward"),
+        );
+      await mergeBox(send, settings);
+    },
+    true,
+    false,
+  );
+  await run(
+    "dungeon.dreamAutoClear",
+    async () => {
+      let started = false;
+      await dream(send, undefined, () => {
+        const next = settings();
+        if (
+          !next["dungeon.dreamEnable"] ||
+          !next["dungeon.dreamAutoClear"] ||
+          day !== gameDate()
+        )
+          return false;
+        if (!started) started = reserve("dungeon.dreamAutoClear");
+        return started;
+      });
+    },
+    !!current &&
+      (data?.levelId ?? 0) >= 4000 &&
+      v["dungeon.dreamEnable"] &&
+      [0, 1, 3, 4].includes(weekday),
+    false,
+  );
+  await run(
+    "dungeon.dreamEnable",
+    () => buyDreamItems(send, settings, () => reserve("dungeon.dreamEnable")),
+    true,
+    false,
+  );
+  await run(
+    "dungeon.lampSweepFree",
+    async () => {
+      for (let genieId = 1; genieId <= 4; genieId++)
+        if (available(times?.["genie:daily:free:" + genieId]))
+          await send("genie_sweep", { genieId });
+    },
+    !!current && !!times,
+  );
+  await run(
+    "dungeon.lampClaimCarpet",
+    async () => {
+      const already = available(times?.["genie:sweep:buy"])
+        ? 0
+        : (stats?.["genie:sweep:buy"] ?? 0);
+      for (let i = already; i < 3; i++) await send("genie_buysweep");
+    },
+    !!current && !!stats && !!times,
+  );
+  if (current) await runGenie(send, settings, current.dailyTime, reserve);
+  await run(
+    "event.skinEnable",
+    () => runSkin(send, settings, () => reserve("event.skinEnable")),
+    !!current,
+    false,
+  );
+  await run(
+    "event.reserveMatchGold",
+    () => runMatch(send, settings, current!.dailyTime, reserve),
+    !!current,
+    false,
+  );
+  await run(
+    "event.gachaWorkshop",
+    () => send("gacha_drawreward", { num: 1, isGroup: false }),
+    !!stats && available(stats["gacha:free"]),
+  );
+  await run("living.fishPointExchange", () => send("artifact_exchange"));
+  await run(
+    "living.weeklyQuiz",
+    () =>
+      weeklyQuiz(
+        send,
+        answers,
+        () => settings()["living.weeklyQuiz"],
+        () => reserve("living.weeklyQuiz"),
+        log,
+      ),
+    !!current,
+    false,
+  );
+  await run(
+    "other.claimAchievements",
+    () =>
+      claimAchievements(
+        send,
+        initial,
+        () => settings()["other.claimAchievements"] && gameDate() === day,
+        () => reserve("other.claimAchievements"),
+        log,
+      ),
+    true,
+    false,
+  );
+  const skipped = Object.entries(settings()).filter(
+    ([key, value]) =>
+      value === true && !key.startsWith("login.") && !supported.has(key),
+  );
+  if (skipped.length)
+    log("尚未接入，已跳过 " + skipped.map(([name]) => name).join("、"), "warn");
+}

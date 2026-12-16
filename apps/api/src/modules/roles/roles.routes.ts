@@ -1,0 +1,495 @@
+import type { FastifyInstance } from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import type { GameProtocolAdapter } from "@xyzw/shared";
+import { unpack } from "@xyzw/protocol";
+import * as c from "@xyzw/contracts";
+import { randomUUID } from "node:crypto";
+import {
+  and,
+  eq,
+  ne,
+  isNull,
+  isNotNull,
+  desc,
+  asc,
+  inArray,
+  or,
+} from "drizzle-orm";
+import type { Db } from "../../db/client.js";
+import { roles, type Role } from "../../db/schema/roles.js";
+import { identity, iso } from "../../plugins/auth.js";
+import {
+  ApiError,
+  success,
+  conflict,
+  missing,
+} from "../../plugins/errorHandler.js";
+import { seal } from "../auth/crypto.js";
+import { response } from "../auth/auth.routes.js";
+import type { Scheduler } from "../../scheduler/tasks.js";
+import {
+  bindings,
+  samples,
+  scannedRoles,
+  dailySnapshots,
+  dailyOutcomes,
+} from "../../db/schema/game.js";
+import { lastResources } from "../game/resources.js";
+import { safeAvatarUrl } from "./avatar.js";
+import { displayGameRoleId } from "./profile.js";
+import type { Env } from "../../config/env.js";
+import type { Sessions } from "../../plugins/auth.js";
+import { importRoutes } from "./import.routes.js";
+import type { Exchange } from "./remote.js";
+import type { WechatTransport } from "../wechat/transport.js";
+
+// The BIN tab and the text importer share the same JSON route. A binary
+// prefix is neither a complete file upload nor a usable role token.
+function isBinPreview(value: string) {
+  const previewSize = 2048;
+  if (
+    value.length > 4 * Math.ceil(previewSize / 3) ||
+    value.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value)
+  )
+    return false;
+  const file = Buffer.from(value, "base64");
+  try {
+    if (file[0] !== 0x70 || (file[1] !== 0x78 && file[1] !== 0x6c))
+      return false;
+    // The import form discards everything after this boundary. Shorter
+    // values must also have a valid frame with a BON map at its root.
+    if (file.length === previewSize) return true;
+    if (file.length > previewSize) return false;
+    const body = unpack(file, 65536);
+    try {
+      return body[0] === 8;
+    } finally {
+      body.fill(0);
+    }
+  } catch {
+    return false;
+  } finally {
+    file.fill(0);
+  }
+}
+
+export function roleRoutes(
+  instance: FastifyInstance,
+  db: Db,
+  env: Env,
+  adapter: GameProtocolAdapter,
+  tasks: Scheduler,
+  auth: Sessions,
+  exchange: Exchange,
+  wechatTransport: WechatTransport,
+) {
+  const key = env.TOKEN_ENCRYPTION_KEY;
+  importRoutes(
+    instance,
+    db,
+    env,
+    adapter,
+    tasks,
+    auth,
+    exchange,
+    wechatTransport,
+    insert,
+    summary,
+  );
+  const app = instance.withTypeProvider<ZodTypeProvider>();
+  const headers = c.CsrfHeaderSchema.loose(),
+    params = c.RoleParamsSchema;
+  const config = { rateLimit: { max: 30, timeWindow: "1 minute" } };
+  const path = "/api/v1/roles",
+    single = path + "/:roleId";
+  const filter = (userId: string, id: string) =>
+    and(eq(roles.userId, userId), eq(roles.id, id), isNull(roles.deletedAt));
+  function find(userId: string, id: string) {
+    const role = db.select().from(roles).where(filter(userId, id)).get();
+    if (!role) throw missing();
+    return role;
+  }
+  const ordered = [
+    asc(isNull(roles.sortOrder)),
+    asc(roles.sortOrder),
+    asc(roles.createdAt),
+    asc(roles.id),
+  ];
+  function summaries(userId: string, id?: string, trash = false) {
+    return db
+      .select({
+        role: roles,
+        scannedId: scannedRoles.gameRoleId,
+        sample: samples,
+      })
+      .from(roles)
+      .leftJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
+      .leftJoin(samples, eq(samples.roleId, roles.id))
+      .where(
+        and(
+          eq(roles.userId, userId),
+          id ? eq(roles.id, id) : undefined,
+          trash ? isNotNull(roles.deletedAt) : isNull(roles.deletedAt),
+        ),
+      )
+      .orderBy(...(trash ? [desc(roles.deletedAt)] : ordered))
+      .all();
+  }
+  type SummaryRow = ReturnType<typeof summaries>[number];
+  function toSummary({ role, scannedId, sample }: SummaryRow) {
+    return c.RoleSummarySchema.parse({
+      ...role,
+      gameRoleId: displayGameRoleId(key, role, scannedId),
+      avatarUrl: safeAvatarUrl(role.avatarUrl),
+      lastResources: lastResources(sample),
+      tokenMasked: "********",
+      connectionState: adapter.getStatus(role.id),
+      lastActiveAt: null,
+    });
+  }
+  function summary({ userId, id }: Pick<Role, "userId" | "id">) {
+    const [row] = summaries(userId, id);
+    if (!row) throw missing();
+    return toSummary(row);
+  }
+  function insert(userId: string, body: c.CreateRoleRequest) {
+    const id = randomUUID();
+    const encrypted = seal(key, "role:" + userId + ":" + id, body.rawToken);
+    return db.transaction(() => {
+      const row = db
+        .insert(roles)
+        .values({
+          id,
+          userId,
+          encrypted,
+          name: body.name,
+          server: body.server,
+          autoTaskEnabled: body.autoTaskEnabled,
+          createdAt: iso(),
+        })
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      if (row) tasks.syncConfig(row);
+      return row;
+    });
+  }
+  app.get(
+    path,
+    { schema: { response: response(c.RoleListSchema) } },
+    async (req) => {
+      const rows = summaries(identity(req).user.id);
+      return success(req, { items: rows.map(toSummary) });
+    },
+  );
+  app.post(
+    path,
+    {
+      config,
+      schema: {
+        headers,
+        body: c.CreateRoleRequestSchema,
+        response: response(c.RoleSummarySchema),
+      },
+    },
+    async (req) => {
+      const row = insert(identity(req).user.id, req.body);
+      if (!row) throw conflict();
+      tasks.roleChanged(row);
+      return success(req, summary(row));
+    },
+  );
+  app.post(
+    path + "/import",
+    {
+      bodyLimit: 2 * 1024 * 1024,
+      config: { rateLimit: { max: 5, timeWindow: "1 minute" } },
+      schema: {
+        headers,
+        body: c.BatchImportRolesRequestSchema,
+        response: response(c.BatchImportRolesResponseSchema),
+      },
+    },
+    async (req) => {
+      const userId = identity(req).user.id;
+      if (req.body.entries.some((entry) => isBinPreview(entry.rawToken)))
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "收到了 BIN 文件预览。请到「BIN 仓库」选择关联角色，上传完整的 .bin 原件。",
+        );
+      const inserted = db.transaction(
+        () =>
+          req.body.entries.flatMap((entry) => {
+            const row = insert(userId, entry);
+            return row ? [row] : [];
+          }),
+        { behavior: "immediate" },
+      );
+      inserted.forEach(tasks.roleChanged);
+      const items = inserted.map((role) =>
+        toSummary({ role, scannedId: null, sample: null }),
+      );
+      return success(req, {
+        items,
+        importedCount: items.length,
+        skippedCount: req.body.entries.length - items.length,
+      });
+    },
+  );
+  app.get(
+    single,
+    { schema: { params, response: response(c.RoleSummarySchema) } },
+    async (req) =>
+      success(
+        req,
+        summary({ userId: identity(req).user.id, id: req.params.roleId }),
+      ),
+  );
+  app.patch(
+    single,
+    {
+      config,
+      schema: {
+        headers,
+        params,
+        body: c.UpdateRoleRequestSchema,
+        response: response(c.RoleSummarySchema),
+      },
+    },
+    async (req) => {
+      const userId = identity(req).user.id,
+        id = req.params.roleId;
+      const { name, server, autoTaskEnabled, rawToken } = req.body;
+      const row = db.transaction(
+        () => {
+          const current = find(userId, id);
+          const reset =
+            !!rawToken || (server !== undefined && server !== current.server);
+          const next = {
+            ...(reset && { gameRoleId: null, avatarUrl: null, power: null }),
+            name: name ?? current.name,
+            server: server ?? current.server,
+            autoTaskEnabled: autoTaskEnabled ?? current.autoTaskEnabled,
+            encrypted: rawToken
+              ? seal(key, "role:" + userId + ":" + id, rawToken)
+              : current.encrypted,
+          };
+          const duplicate = db
+            .select({ id: roles.id })
+            .from(roles)
+            .where(
+              and(
+                eq(roles.userId, userId),
+                ne(roles.id, id),
+                isNull(roles.deletedAt),
+                eq(roles.name, next.name),
+                eq(roles.server, next.server),
+              ),
+            )
+            .get();
+          if (duplicate) throw conflict();
+          db.update(roles).set(next).where(filter(userId, id)).run();
+          tasks.syncConfig({
+            id,
+            userId,
+            autoTaskEnabled: next.autoTaskEnabled,
+          });
+          if (reset) {
+            db.delete(bindings).where(eq(bindings.roleId, id)).run();
+            db.delete(scannedRoles).where(eq(scannedRoles.roleId, id)).run();
+            db.delete(dailyOutcomes).where(eq(dailyOutcomes.roleId, id)).run();
+            db.delete(dailySnapshots)
+              .where(eq(dailySnapshots.roleId, id))
+              .run();
+            db.delete(samples).where(eq(samples.roleId, id)).run();
+          }
+          return { ...current, ...next };
+        },
+        { behavior: "immediate" },
+      );
+      if (rawToken || server) {
+        tasks.forgetPlayer(id);
+        tasks.stop(id);
+        await adapter.disconnect(id);
+      }
+      tasks.roleChanged(row);
+      return success(req, summary(row));
+    },
+  );
+  function readOrder(owner: string) {
+    const rows = db
+      .select({ id: roles.id, updatedAt: roles.orderUpdatedAt })
+      .from(roles)
+      .where(and(eq(roles.userId, owner), isNull(roles.deletedAt)))
+      .orderBy(...ordered)
+      .all();
+    return {
+      order: rows.map((r) => r.id),
+      updatedAt: rows[0]?.updatedAt ?? null,
+    };
+  }
+  app.get(
+    path + "/order",
+    { schema: { response: response(c.RoleOrderSchema) } },
+    async (req) => success(req, readOrder(identity(req).user.id)),
+  );
+  app.put(
+    path + "/order",
+    {
+      config,
+      schema: {
+        headers,
+        body: c.RoleOrderRequestSchema,
+        response: response(c.RoleOrderSchema),
+      },
+    },
+    async (req) => {
+      const owner = identity(req).user.id,
+        ids = req.body.roleIds;
+      const result = db.transaction(
+        () => {
+          const rows = db
+            .select({ owner: roles.userId })
+            .from(roles)
+            .where(and(inArray(roles.id, ids), isNull(roles.deletedAt)))
+            .all();
+          if (rows.some((r) => r.owner !== owner))
+            throw new ApiError(403, "FORBIDDEN", "只能排序自己的角色");
+          if (rows.length !== ids.length) throw missing();
+          if (readOrder(owner).order.length !== ids.length) throw conflict();
+          const updatedAt = iso();
+          ids.forEach((id, sortOrder) =>
+            db
+              .update(roles)
+              .set({ sortOrder, orderUpdatedAt: updatedAt })
+              .where(filter(owner, id))
+              .run(),
+          );
+          return { order: ids, updatedAt };
+        },
+        { behavior: "immediate" },
+      );
+      return success(req, result);
+    },
+  );
+  app.get(
+    path + "/trash",
+    { schema: { response: response(c.RoleTrashSchema) } },
+    async (req) =>
+      success(req, {
+        items: summaries(identity(req).user.id, undefined, true).map((row) => ({
+          ...toSummary(row),
+          deletedAt: row.role.deletedAt!,
+          remainingDays: null,
+        })),
+      }),
+  );
+  const trashed = (owner: string, id: string) =>
+    and(eq(roles.userId, owner), eq(roles.id, id), isNotNull(roles.deletedAt));
+  app.post(
+    single + "/restore",
+    {
+      config,
+      schema: { headers, params, response: response(c.RoleSummarySchema) },
+    },
+    async (req) => {
+      const owner = identity(req).user.id,
+        id = req.params.roleId;
+      const restored = db.transaction(
+        () => {
+          const [row] = summaries(owner, id, true);
+          if (!row) throw missing();
+          const gameId = row.scannedId ?? row.role.gameRoleId;
+          const duplicate = db
+            .select({ id: roles.id })
+            .from(roles)
+            .leftJoin(scannedRoles, eq(roles.id, scannedRoles.roleId))
+            .where(
+              and(
+                eq(roles.userId, owner),
+                isNull(roles.deletedAt),
+                or(
+                  and(
+                    eq(roles.server, row.role.server),
+                    eq(roles.name, row.role.name),
+                  ),
+                  gameId
+                    ? or(
+                        eq(roles.gameRoleId, gameId),
+                        eq(scannedRoles.gameRoleId, gameId),
+                      )
+                    : undefined,
+                ),
+              ),
+            )
+            .get();
+          if (duplicate) throw conflict();
+          const role = db
+            .update(roles)
+            .set({
+              deletedAt: null,
+              sortOrder: null,
+              orderUpdatedAt: null,
+              autoTaskEnabled: false,
+            })
+            .where(trashed(owner, id))
+            .returning()
+            .get();
+          if (!role) throw missing();
+          tasks.syncConfig(role);
+          return role;
+        },
+        { behavior: "immediate" },
+      );
+      tasks.roleChanged(restored);
+      return success(req, summary(restored));
+    },
+  );
+  app.delete(
+    single + "/permanent",
+    {
+      config,
+      schema: { headers, params, response: response(c.RoleDeleteSchema) },
+    },
+    async (req) => {
+      if (
+        !db
+          .delete(roles)
+          .where(trashed(identity(req).user.id, req.params.roleId))
+          .run().changes
+      )
+        throw missing();
+      return success(req, { deleted: true as const });
+    },
+  );
+  app.delete(
+    single,
+    {
+      config,
+      schema: { headers, params, response: response(c.RoleDeleteSchema) },
+    },
+    async (req) => {
+      const id = req.params.roleId;
+      db.transaction(
+        () => {
+          const row = db
+            .update(roles)
+            .set({ deletedAt: iso(), autoTaskEnabled: false })
+            .where(filter(identity(req).user.id, id))
+            .returning()
+            .get();
+          if (!row) throw missing();
+          tasks.syncConfig(row);
+        },
+        { behavior: "immediate" },
+      );
+      tasks.unschedule(id);
+      tasks.forgetPlayer(id);
+      tasks.stop(id);
+      await adapter.disconnect(id);
+      return success(req, { deleted: true as const });
+    },
+  );
+}
