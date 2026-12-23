@@ -6,97 +6,39 @@ import {
   type GameAssetImage,
   type GameAssetIndex,
   type GameAssetTarget,
+  type GameAssetVariant,
 } from "@xyzw/contracts";
+import {
+  H5_SHARED_ASSET_DEFAULTS,
+  parsePublicRemoteImageRequest,
+  type ParsedPublicImageAsset,
+} from "@xyzw/shared";
+
+export {
+  H5_SHARED_ASSET_DEFAULTS,
+  parsePublicRemoteImageRequest,
+  type ParsedPublicImageAsset,
+};
 
 const GameAssetIndexEnvelopeSchema = createSuccessSchema(GameAssetIndexSchema);
 
 export const DEFAULT_H5_ASSET_TARGET: GameAssetTarget = {
-  platform: "h5web",
-  build: "1.89.8-wx",
-  manifestVersion: "0.1.0-androidh5",
+  platform: H5_SHARED_ASSET_DEFAULTS.platform,
+  build: H5_SHARED_ASSET_DEFAULTS.build,
+  manifestVersion: H5_SHARED_ASSET_DEFAULTS.manifestVersion,
 };
 
-export interface ParsedPublicImageAsset {
-  bundleName: string;
-  bundleVersion: string;
-  relativePath: string;
-}
-
-export type SharedAssetMatch = GameAssetImage & { url: string };
-
-const PUBLIC_IMAGE_EXT_RE = /\.(?:png|webp|jpe?g)$/i;
-const REMOTE_CDN_PREFIX = "https://xxz-xyzw-res.hortorgames.com/remote/";
-const LOCAL_ASSETS_PREFIX = "assets/";
-const SAFE_SEGMENT_RE = /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$/;
-
-/**
- * Parses a clean, unsigned public remote image URL (PNG/WebP/JPEG) into its
- * `{ bundleName, bundleVersion, relativePath }` tuple.
- *
- * Strictly rejects query strings (`?`), fragments (`#`), embedded credentials,
- * non-image files (e.g. `.js`/`.jsc`/`.json`/`.wasm`/`.svg`), `assets/internal`,
- * path traversal, and unknown bundle versions so signed or private requests stay
- * completely untouched on the original path.
- */
-export function parsePublicRemoteImageRequest(
-  rawUrl: unknown,
-  bundleVers: Record<string, string | undefined> | null | undefined,
-): ParsedPublicImageAsset | null {
-  if (typeof rawUrl !== "string" || !rawUrl || !bundleVers) return null;
-  if (
-    rawUrl.includes("?") ||
-    rawUrl.includes("#") ||
-    rawUrl.includes("\\") ||
-    rawUrl.includes("@") ||
-    rawUrl.includes("..")
-  ) {
-    return null;
-  }
-  if (!PUBLIC_IMAGE_EXT_RE.test(rawUrl)) return null;
-
-  let tail: string | null = null;
-  if (rawUrl.startsWith(REMOTE_CDN_PREFIX)) {
-    tail = rawUrl.slice(REMOTE_CDN_PREFIX.length);
-  } else if (rawUrl.startsWith(LOCAL_ASSETS_PREFIX)) {
-    tail = rawUrl.slice(LOCAL_ASSETS_PREFIX.length);
-  } else {
-    return null;
-  }
-
-  const slashIdx = tail.indexOf("/");
-  if (slashIdx <= 0 || slashIdx === tail.length - 1) return null;
-
-  const bundleName = tail.slice(0, slashIdx);
-  const relativePath = tail.slice(slashIdx + 1);
-  if (
-    bundleName === "internal" ||
-    !SAFE_SEGMENT_RE.test(bundleName) ||
-    !relativePath ||
-    relativePath.startsWith("/") ||
-    relativePath.includes("//")
-  ) {
-    return null;
-  }
-
-  if (!Object.prototype.hasOwnProperty.call(bundleVers, bundleName)) {
-    return null;
-  }
-  const bundleVersion = bundleVers[bundleName];
-  if (typeof bundleVersion !== "string" || !SAFE_SEGMENT_RE.test(bundleVersion)) {
-    return null;
-  }
-
-  return {
-    bundleName,
-    bundleVersion,
-    relativePath,
-  };
-}
+export type SharedAssetVariantMatch = GameAssetVariant & { url: string };
+export type SharedAssetMatch = GameAssetImage & {
+  url: string;
+  variantUrls?: SharedAssetVariantMatch[];
+};
 
 export async function fetchValidatedGameAssetIndex(
   target: GameAssetTarget = DEFAULT_H5_ASSET_TARGET,
   options?: {
     signal?: AbortSignal;
+    timeoutMs?: number;
     fetchFn?: typeof fetch;
   },
 ): Promise<GameAssetIndex | null> {
@@ -112,14 +54,24 @@ export async function fetchValidatedGameAssetIndex(
     manifestVersion: parsedTarget.data.manifestVersion,
   });
 
+  const signals: AbortSignal[] = [
+    AbortSignal.timeout(
+      options?.timeoutMs ?? H5_SHARED_ASSET_DEFAULTS.indexTimeoutMs,
+    ),
+  ];
+  if (options?.signal) signals.push(options.signal);
+
   try {
-    const response = await fetchImpl(`/api/v1/game-assets/index?${query.toString()}`, {
-      method: "GET",
-      credentials: "same-origin",
-      cache: "no-store",
-      redirect: "error",
-      signal: options?.signal,
-    });
+    const response = await fetchImpl(
+      `/api/v1/game-assets/index?${query.toString()}`,
+      {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "error",
+        signal: AbortSignal.any(signals),
+      },
+    );
     if (!response.ok) return null;
     const envelope: unknown = await response.json();
     const parsed = GameAssetIndexEnvelopeSchema.safeParse(envelope);
@@ -138,7 +90,11 @@ export function createSharedImageAssetResolver(
   return (rawUrl: unknown): SharedAssetMatch | null => {
     const parsed = parsePublicRemoteImageRequest(rawUrl, bundleVers);
     if (!parsed) return null;
-    const hit = lookup(parsed.bundleName, parsed.bundleVersion, parsed.relativePath);
+    const hit = lookup(
+      parsed.bundleName,
+      parsed.bundleVersion,
+      parsed.relativePath,
+    );
     return hit ?? null;
   };
 }
@@ -154,67 +110,158 @@ export async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
 }
 
 export interface SharedImageLoadResult<T> {
-  source: "shared" | "fallback";
+  source: "ktx2" | "shared" | "fallback";
   value: T;
-  fallbackReason?: "fetch_failed" | "size_mismatch" | "digest_mismatch" | "decode_failed";
+  fallbackReason?:
+    | "timeout"
+    | "fetch_failed"
+    | "size_mismatch"
+    | "digest_mismatch"
+    | "decode_failed";
+}
+
+async function fetchVerifiedObject(params: {
+  url: string;
+  expectedBytes: number;
+  expectedSha256: string;
+  fetchImpl: typeof fetch;
+  hashImpl: (buffer: ArrayBuffer) => Promise<string>;
+  signal?: AbortSignal;
+  timeoutMs: number;
+}): Promise<
+  | { ok: true; buffer: ArrayBuffer }
+  | {
+      ok: false;
+      reason: "timeout" | "fetch_failed" | "size_mismatch" | "digest_mismatch";
+    }
+> {
+  const timeoutSignal = AbortSignal.timeout(params.timeoutMs);
+  const signals: AbortSignal[] = [timeoutSignal];
+  if (params.signal) signals.push(params.signal);
+
+  let buffer: ArrayBuffer;
+  try {
+    const response = await params.fetchImpl(params.url, {
+      method: "GET",
+      credentials: "same-origin",
+      redirect: "error",
+      signal: AbortSignal.any(signals),
+    });
+    if (!response.ok) return { ok: false, reason: "fetch_failed" };
+    buffer = await response.arrayBuffer();
+  } catch (error) {
+    if (params.signal?.aborted) {
+      throw params.signal.reason ?? error;
+    }
+    if (
+      timeoutSignal.aborted ||
+      (error instanceof Error && error.name === "TimeoutError")
+    ) {
+      return { ok: false, reason: "timeout" };
+    }
+    return { ok: false, reason: "fetch_failed" };
+  }
+
+  if (buffer.byteLength !== params.expectedBytes) {
+    return { ok: false, reason: "size_mismatch" };
+  }
+
+  try {
+    const digest = await params.hashImpl(buffer);
+    if (digest.toLowerCase() !== params.expectedSha256) {
+      return { ok: false, reason: "digest_mismatch" };
+    }
+  } catch {
+    return { ok: false, reason: "digest_mismatch" };
+  }
+
+  return { ok: true, buffer };
 }
 
 /**
- * Loads a matched shared image object with strict byte-length and SHA-256
- * verification. On any error or mismatch it falls back at most once to
- * `fallbackLoad(originalUrl)` and never loops or touches session/BIN state.
+ * Two-tier shared image loader (V11 & V04):
+ * - Tier 1 (optional): if `decodeKtx2` is supplied and the entry carries a
+ *   verified `ktx2` variant, fetch, verify SHA-256, and decode it first.
+ * - Tier 2: fall back to the same-release verified PNG/WebP/JPEG shared object.
+ * - Tier 3: fall back at most once to `fallbackLoad(originalUrl)`.
+ * Caller abort stops immediately without triggering any fallback.
  */
 export async function loadSharedImageWithSingleFallback<T>(params: {
   originalUrl: string;
   sharedEntry: SharedAssetMatch;
   fetchFn?: typeof fetch;
   digestHex?: (buffer: ArrayBuffer) => Promise<string>;
-  decodeImage: (bytes: Uint8Array, format: GameAssetImage["format"]) => Promise<T>;
+  decodeKtx2?: (bytes: Uint8Array, variant: GameAssetVariant) => Promise<T>;
+  decodeImage: (
+    bytes: Uint8Array,
+    format: GameAssetImage["format"],
+  ) => Promise<T>;
   fallbackLoad: (originalUrl: string) => Promise<T>;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }): Promise<SharedImageLoadResult<T>> {
+  if (params.signal?.aborted) {
+    throw params.signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
   const fetchImpl = params.fetchFn ?? globalThis.fetch;
   const hashImpl = params.digestHex ?? sha256Hex;
+  const timeoutMs =
+    params.timeoutMs ?? H5_SHARED_ASSET_DEFAULTS.objectTimeoutMs;
 
   const fallback = async (
     reason: NonNullable<SharedImageLoadResult<T>["fallbackReason"]>,
   ): Promise<SharedImageLoadResult<T>> => {
+    if (params.signal?.aborted) {
+      throw params.signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
     const value = await params.fallbackLoad(params.originalUrl);
     return { source: "fallback", value, fallbackReason: reason };
   };
 
-  let buffer: ArrayBuffer;
-  try {
-    const response = await fetchImpl(params.sharedEntry.url, {
-      method: "GET",
-      credentials: "same-origin",
-      redirect: "error",
+  // Tier 1: KTX2 variant when supported by caller
+  const ktx2Variant = params.sharedEntry.variantUrls?.find(
+    (v) => v.format === "ktx2",
+  );
+  if (ktx2Variant && params.decodeKtx2) {
+    const ktxRes = await fetchVerifiedObject({
+      url: ktx2Variant.url,
+      expectedBytes: ktx2Variant.bytes,
+      expectedSha256: ktx2Variant.sha256,
+      fetchImpl,
+      hashImpl,
       signal: params.signal,
+      timeoutMs,
     });
-    if (!response.ok) {
-      return fallback("fetch_failed");
+    if (ktxRes.ok) {
+      try {
+        const decoded = await params.decodeKtx2(
+          new Uint8Array(ktxRes.buffer),
+          ktx2Variant,
+        );
+        return { source: "ktx2", value: decoded };
+      } catch {
+        // Fall through to Tier 2 (verified same-release PNG/WebP/JPEG).
+      }
     }
-    buffer = await response.arrayBuffer();
-  } catch {
-    return fallback("fetch_failed");
   }
 
-  if (buffer.byteLength !== params.sharedEntry.bytes) {
-    return fallback("size_mismatch");
-  }
-
-  try {
-    const digest = await hashImpl(buffer);
-    if (digest.toLowerCase() !== params.sharedEntry.sha256) {
-      return fallback("digest_mismatch");
-    }
-  } catch {
-    return fallback("digest_mismatch");
+  // Tier 2: Verified same-release PNG/WebP/JPEG shared object
+  const origRes = await fetchVerifiedObject({
+    url: params.sharedEntry.url,
+    expectedBytes: params.sharedEntry.bytes,
+    expectedSha256: params.sharedEntry.sha256,
+    fetchImpl,
+    hashImpl,
+    signal: params.signal,
+    timeoutMs,
+  });
+  if (!origRes.ok) {
+    return fallback(origRes.reason);
   }
 
   try {
     const decoded = await params.decodeImage(
-      new Uint8Array(buffer),
+      new Uint8Array(origRes.buffer),
       params.sharedEntry.format,
     );
     return { source: "shared", value: decoded };

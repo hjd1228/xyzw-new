@@ -68,6 +68,7 @@ export function createEmptyH5FeatureLoadState(
 export interface H5SharedAssetStatus {
   releaseId: string | null;
   hits: number;
+  ktx2Hits?: number;
   fallbacks: number;
 }
 
@@ -502,6 +503,12 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
           typeof data.hits === "number" && Number.isFinite(data.hits) && data.hits >= 0
             ? Math.floor(data.hits)
             : 0;
+        const ktx2Hits =
+          typeof data.ktx2Hits === "number" &&
+          Number.isFinite(data.ktx2Hits) &&
+          data.ktx2Hits >= 0
+            ? Math.floor(data.ktx2Hits)
+            : 0;
         const fallbacks =
           typeof data.fallbacks === "number" &&
           Number.isFinite(data.fallbacks) &&
@@ -509,7 +516,7 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
             ? Math.floor(data.fallbacks)
             : 0;
         patchSession({
-          sharedAssets: { releaseId, hits, fallbacks },
+          sharedAssets: { releaseId, hits, ktx2Hits, fallbacks },
         });
         return;
       }

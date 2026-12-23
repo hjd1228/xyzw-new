@@ -23,6 +23,17 @@ export const GameAssetTargetSchema = z.strictObject({
   build: version,
   manifestVersion: version,
 });
+export const GameAssetVariantSchema = z.strictObject({
+  format: z.enum(["ktx2"]),
+  encoding: z.enum(["etc1s", "uastc"]),
+  sha256: GameAssetDigestSchema,
+  bytes: z
+    .int()
+    .positive()
+    .max(16 * 1024 * 1024),
+});
+export type GameAssetVariant = z.infer<typeof GameAssetVariantSchema>;
+
 export const GameAssetImageSchema = z
   .strictObject({
     path: GameAssetPathSchema,
@@ -32,6 +43,13 @@ export const GameAssetImageSchema = z
       .int()
       .positive()
       .max(16 * 1024 * 1024),
+    variants: z
+      .array(GameAssetVariantSchema)
+      .max(2)
+      .refine(
+        (list) => new Set(list.map((v) => v.format)).size === list.length,
+      )
+      .optional(),
   })
   .refine(
     ({ path, format }) =>
@@ -71,10 +89,12 @@ export type GameAssetIndex = z.infer<typeof GameAssetIndexSchema>;
 export const GameAssetObjectParamsSchema = z
   .strictObject({
     prefix: z.string().regex(/^[0-9a-f]{2}$/),
-    file: z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg)$/),
+    file: z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg|ktx2)$/),
   })
   .refine(({ file, prefix }) => file.startsWith(prefix));
-export function gameAssetObjectPath(file: GameAssetImage) {
+export function gameAssetObjectPath(
+  file: Pick<GameAssetImage | GameAssetVariant, "sha256" | "format">,
+) {
   return (
     "/game-assets/objects/" +
     file.sha256.slice(0, 2) +
@@ -108,7 +128,16 @@ export function createGameAssetLookup(
     const bundle = compatible ? bundles.get(name) : undefined;
     const file =
       bundle && version === bundle.version ? bundle.files.get(path) : undefined;
-    return file && { ...file, url: gameAssetObjectPath(file) };
+    return (
+      file && {
+        ...file,
+        url: gameAssetObjectPath(file),
+        variantUrls: file.variants?.map((variant) => ({
+          ...variant,
+          url: gameAssetObjectPath(variant),
+        })),
+      }
+    );
   };
 }
 
@@ -124,8 +153,12 @@ export const GameAssetChangeSchema = GameAssetRevisionSchema.extend({
   releaseId: GameAssetIdSchema,
 });
 export const GameAssetMappingSchema = GameAssetRevisionSchema.extend({
-  enabled: z.boolean(),
-});
+  enabled: z.boolean().optional(),
+  variantsEnabled: z.boolean().optional(),
+}).refine(
+  (v) => v.enabled !== undefined || v.variantsEnabled !== undefined,
+  "at least one toggle must be specified",
+);
 export const GameAssetVerifySchema = GameAssetReleaseParamsSchema.extend({
   repair: z.boolean(),
 });
@@ -134,7 +167,7 @@ export const GameAssetCleanupRequestSchema = z.strictObject({
 });
 
 export const GameAssetJobSchema = GameAssetJobParamsSchema.extend({
-  operation: z.enum(["import", "verify", "repair"]),
+  operation: z.enum(["import", "verify", "repair", "sync"]),
   target: GameAssetIdSchema,
   state: z.enum(["running", "cancelling", "cancelled", "failed", "completed"]),
   reason: z
@@ -162,11 +195,16 @@ export const GameAssetReleaseSchema = GameAssetTargetSchema.extend({
   bundles: count,
   images: count,
   bytes: count,
+  variantImages: count.default(0),
+  variantBytes: count.default(0),
   offline: z.strictObject({ groups: count, variants: count, chains: count }),
 });
 export const GameAssetStateSchema = GameAssetRevisionSchema.extend({
   configured: z.boolean(),
   enabled: z.boolean(),
+  variantsEnabled: z.boolean(),
+  remoteSyncEnabled: z.boolean().default(false),
+  ktx2Encoder: z.enum(["toktx", "basisu"]).nullable().default(null),
   current: GameAssetIdSchema.nullable(),
   previous: GameAssetIdSchema.nullable(),
   releases: z.array(GameAssetReleaseSchema),
@@ -198,8 +236,35 @@ export const GameAssetDiffSchema = GameAssetReleaseParamsSchema.extend({
 });
 export const GameAssetCleanupSchema = GameAssetCleanupRequestSchema.extend({
   releases: z.array(GameAssetIdSchema),
-  objects: z.array(z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg)$/)),
+  objects: z.array(z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg|ktx2)$/)),
   bytes: count,
   activeWindows: z.boolean(),
 });
 export type GameAssetCleanup = z.infer<typeof GameAssetCleanupSchema>;
+
+export const GameAssetUpstreamBundleSchema = z.strictObject({
+  name: GameAssetIdSchema,
+  upstreamVersion: version,
+  currentVersion: version.nullable(),
+  status: z.enum(["added", "changed", "unchanged"]),
+});
+export const GameAssetUpstreamSchema = z.strictObject({
+  codeVersion: version,
+  manifestVersion: version,
+  checkedAt: z.iso.datetime(),
+  totalBundles: count,
+  changedCount: count,
+  bundles: z.array(GameAssetUpstreamBundleSchema).max(4096),
+});
+export type GameAssetUpstream = z.infer<typeof GameAssetUpstreamSchema>;
+
+export const GameAssetRemoteSyncRequestSchema = z.strictObject({
+  bundles: z.array(GameAssetIdSchema).min(1).max(4096),
+  mode: z.enum(["full", "delta"]),
+  ktx2Encoding: z.enum(["none", "etc1s", "uastc"]).default("none"),
+  confirmLicense: z.literal(true),
+  releaseId: GameAssetIdSchema.optional(),
+});
+export type GameAssetRemoteSyncRequest = z.infer<
+  typeof GameAssetRemoteSyncRequestSchema
+>;

@@ -516,7 +516,7 @@ export function H5GameHost() {
                   className="truncate rounded-full bg-[var(--surface-fill)] px-2 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]"
                   title={`共享资源版本 ${currentSession.sharedAssets.releaseId}`}
                 >
-                  共享资源命中 {currentSession.sharedAssets.hits}
+                  共享资源命中 {currentSession.sharedAssets.hits}{(currentSession.sharedAssets.ktx2Hits ?? 0) > 0 ? `（KTX2 ${currentSession.sharedAssets.ktx2Hits}）` : ""}
                   {currentSession.sharedAssets.fallbacks > 0
                     ? ` · 回退 ${currentSession.sharedAssets.fallbacks}`
                     : ""}

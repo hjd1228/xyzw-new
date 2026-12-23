@@ -80,7 +80,7 @@ node --input-type=module -e 'import { bundledH5ClientBuild } from "./deploy/h5De
 
 ## H5 服务器共享资源中心
 
-该模块默认关闭。未设置 `GAME_ASSETS_ROOT` 时不创建资源目录，不影响角色授权或单次取件。首期只允许审核通过且可以公开分发的静态 PNG、WebP、JPEG。没有远程下载、请求回填、账号透传或自动更新。当前游戏客户端仍走原有加载路径。对接下载器时需要在 iframe 内使用共享契约，单独上线服务端不会让现有请求自动改道。
+该模块默认关闭。未设置 `GAME_ASSETS_ROOT` 或分发开关关闭时不创建目录且不接管图片请求，不影响角色授权或单次取件。首期只允许审核通过且可以公开分发的静态 PNG、WebP、JPEG；没有远程下载、请求回填、账号透传或自动更新。`deploy/h5Dev.ts` 已在 iframe 内置共享图片挂接（请求 `/api/v1/game-assets/index` 精确匹配并在命中时改走 `/game-assets/objects/*`，单对象请求超时、页面校验不符或错误时最多回退原有路径一次）；因此生产端在未配置 Nginx 对象路径、未取得合法素材分发许可及未完成收益对照前，须保持开关关闭。
 
 ### 用合成样本验证
 
@@ -105,10 +105,27 @@ node --import tsx scripts/gameAssets.ts status "$root"
 
 `node --import tsx scripts/gameAssets.ts inventory <快照目录> [相邻快照目录]` 只读 versions.json 和 bundles，输出计数与差异。没有实体、完整摘要或授权的状态文件无法发布。缺记录、非空 failed、gone 均不会触发自动删除。
 
+### 离线受控同步打包与可选 KTX2 转码
+
+在具备合法素材分发许可的前提下，可使用固定上游白名单的离线同步打包工具 `scripts/gameAssetsSync.ts`（显式指定 `--bundles`，支持 `--mode delta --base <releaseId>` 与 `--resume` 断点续传，且绝不自动写入 `state/approvals.json`）：
+
+```bash
+node --import tsx scripts/gameAssetsSync.ts \
+  --root /srv/xyzw/data/game-assets \
+  --source sync-20261224 \
+  --release rel-20261224 \
+  --bundles ui_chat,icons \
+  --ktx2 etc1s
+```
+
+附加 `--ktx2 etc1s`（或 `uastc`）时，工具会自动探测跨平台开源 CLI `toktx`（macOS 可用 `brew install ktx-software`，Linux 安装 Khronos KTX-Software）或 `basisu`，按 95% 体积收益门槛离线生成并校验 KTX2 变体写入 `sources/<sourceId>/variants/`。导入发布后，KTX2 变体默认仍关闭，须在管理后台或通过 `scripts/gameAssets.ts enable-ktx2 <root> <revision>` 独立开启；关闭总开关或 `disable-ktx2` 会立即停止 `.ktx2` 读取并自动降级至同版原图或原路径。
+
+如需在管理后台「共享资源」页签通过网页按钮完成三段式更新（① 检查上游版本 → ② 勾选变更分包并显式确认分发许可后同步生成候选版，支持随时取消与可选 KTX2 转码 → ③ 核对分包差异后手动发布），须在后端同时配置 `GAME_ASSETS_ROOT` 与 `GAME_ASSETS_REMOTE_SYNC=true`（默认关闭）。网页端不接受任意 URL 输入，仅连接固定官方白名单源，且同步完成后绝不自动发布或开启线上分发开关。
+
 ### 审核和导入真实材料
 
-1. 在 Web 根目录、Git 和工作台数据库目录之外配置专用绝对路径。API 与离线工具使用同一个本地文件系统和服务账号。示例为 `/srv/xyzw/game-assets`。只让 Nginx 具有逐级遍历目录和读取 `objects/` 的权限。禁止把整个资源根目录设为网站根或上传目录。不要给普通用户、其他进程或网站账号写权限。备份 `state/` 元数据和不可变的 `releases/`、`objects/`、受信来源，使用 SQLite 一致性备份或停服复制。
-2. 由受信审核人员在 `sources/<sourceId>/manifest.json` 放入清单，图片放在 `sources/<sourceId>/files/<分包名>/<逻辑路径>`。来源编号、发布编号分别唯一。离线样本展示完整结构。整包声明 `schemaVersion=1`、`mode=full`、`releaseId`、`platform`、`build`、`manifestVersion` 和 `bundles`。每个分包有 name、version、files，图片含 path、format、bytes、sha256。逻辑路径只用相对路径，格式为 png、jpeg 或 webp。授权须覆盖完整索引和目标用户，图片不得携带身份参数、来源 URL、脚本或敏感元数据。
+1. 在 Web 根目录（`apps/web/dist`）和工作台业务数据库目录（`apps/api/data/`）之外配置专用绝对路径，且路径链路不得包含符号链接（后端强制校验真实路径，Nginx 开启 `disable_symlinks on`；挂载数据盘请使用真实挂载点，macOS 本地演练避免使用 `/tmp` 软链）。推荐放在项目内的 `data/game-assets`（生产示例为 `/srv/xyzw/data/game-assets`，由 `.gitignore` 的 `/data/` 与 `scripts/sourceRelease.ts` 双重屏蔽，绝不会提交 Git 或打入源码包；代码升级时保留 `data/` 目录即可）。API 与离线工具使用同一个本地文件系统和服务账号。后端已按最小权限落盘：新建根目录 `0710`（同组仅遍历）、`objects/` 及分片子目录 `0750`、对象文件 `0440`；其余非公开目录（`state/`、`sources/`、`releases/`、`staging/`、`quarantine/`）均为 `0700`，索引文件 `0400`，`catalog.sqlite` 为 `0600`。因此即使同组部署或配合 ACL，Nginx 也只能遍历根目录并只读 `objects/`。禁止把整个资源根目录设为网站根或上传目录，也不要给普通用户、其他进程或网站账号写权限。备份 `state/` 元数据和不可变的 `releases/`、`objects/`、受信来源，使用 SQLite 一致性备份或停服复制。
+2. 由受信审核人员在 `sources/<sourceId>/manifest.json` 放入清单，公开图片放在 `sources/<sourceId>/files/<分包名>/<逻辑路径>`，离线校验用的 Spine 三件套与 DDS/KTX2 变体样本放在 `sources/<sourceId>/offline/`（严禁进入公开索引）。来源编号、发布编号分别唯一。离线样本展示完整结构。整包声明 `schemaVersion=1`、`mode=full`、`releaseId`、`platform`、`build`、`manifestVersion` 和 `bundles`。每个分包有 name、version、files，图片含 path、format、bytes、sha256。逻辑路径只用相对路径，格式为 png、jpeg 或 webp。授权须覆盖完整索引和目标用户，图片不得携带身份参数、来源 URL、脚本或敏感元数据。
 3. 增量清单使用 `mode=delta`、当前 `baseReleaseId`、`changes` 和 `targetSha256`。add 提供完整 bundle，replace 提供旧版本 from、新 bundle 和明确的 removed 文件列表，remove 提供 name 和 from。用 `node --import tsx scripts/gameAssets.ts index-hash <目标整包清单所在目录>` 从独立审核的目标整包生成标准摘要。无变化的引用复用已验证对象。审核目标包括复用部分。每个发布使用独立来源编号，不能覆盖旧版审核记录。
 4. 将审核登记在 `state/approvals.json` 的数组中，每项为 `{ "sourceId": "review-01", "manifestSha256": "<原始清单的64位小写SHA-256>", "scope": "public", "reviewer": "reviewer-01", "expiresAt": "<UTC ISO 时间>" }`。通过临时文件原子替换，保留仍在使用的旧版。审核清单必须来自独立可信来源，不能直接认可上传方自报的摘要。许可到期、移除登记、撤回发布或关闭映射会停止相应的新读取。需要即时远程删除所有副本的素材不得进入公共缓存。
 5. 单图不超过 16 MiB、单边 8,192、总像素 16,777,216。清单最多 8 MiB、4,096 个分包、20,000 条图片引用，批次按声明字节计最多 512 MiB。预留 256 MiB，最多保留 128 个版本。单写任务独占，取消或中断不移动指针。失联任务超过 120 秒后由下一次启动或导入回收。重新导入时重新校验，已发布对象按摘要复用。失败详情只保存原因分类。校验或修复通过 `verify <root> <releaseId>`、`repair <root> <releaseId>` 执行，修复只恢复原摘要。增量索引重建仍需要已核验的基线。

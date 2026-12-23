@@ -1,5 +1,5 @@
 import type { GameAssetImage } from "@xyzw/contracts";
-import { check, digest } from "./files.js";
+import { check, digest, maxImage } from "./files.js";
 
 export async function validateImage(file: GameAssetImage, bytes: Buffer) {
   check(
@@ -55,4 +55,73 @@ export async function validateImage(file: GameAssetImage, bytes: Buffer) {
   // Metadata alone accepts a truncated or invalid compressed pixel stream.
   await decoder.timeout({ seconds: 8 }).raw().toBuffer();
   return { width: meta.width, height: meta.height };
+}
+
+export interface PreparedUpstreamImage {
+  entry: GameAssetImage;
+  bytes: Buffer;
+  dims: { width: number; height: number };
+}
+
+/**
+ * Validates an upstream static image; if it only fails strict ingestion checks
+ * due to embedded EXIF/XMP/IPTC/comments or minor encoder metadata, strips
+ * metadata via sharp and re-validates strictly. Returns null when the file is
+ * genuinely unsupported or corrupt so callers can skip it safely.
+ */
+export async function prepareUpstreamImage(
+  path: string,
+  format: GameAssetImage["format"],
+  rawBytes: Buffer,
+): Promise<PreparedUpstreamImage | null> {
+  if (rawBytes.length === 0 || rawBytes.length > maxImage) return null;
+  const rawEntry: GameAssetImage = {
+    path,
+    format,
+    sha256: digest(rawBytes),
+    bytes: rawBytes.length,
+  };
+  try {
+    const dims = await validateImage(rawEntry, rawBytes);
+    return { entry: rawEntry, bytes: rawBytes, dims };
+  } catch {
+    // Fall through to metadata-stripping sanitization.
+  }
+
+  try {
+    const { default: sharp } = await import("sharp");
+    const pipeline = sharp(rawBytes, {
+      failOn: "error",
+      limitInputPixels: 16_777_216,
+      sequentialRead: true,
+    });
+    const meta = await pipeline.metadata();
+    if (
+      meta.format !== format ||
+      !meta.width ||
+      !meta.height ||
+      meta.width > 8192 ||
+      meta.height > 8192 ||
+      (meta.pages ?? 1) !== 1
+    ) {
+      return null;
+    }
+    const cleanBytes =
+      format === "png"
+        ? await pipeline.timeout({ seconds: 8 }).png({ compressionLevel: 6 }).toBuffer()
+        : format === "webp"
+          ? await pipeline.timeout({ seconds: 8 }).webp({ quality: 90 }).toBuffer()
+          : await pipeline.timeout({ seconds: 8 }).jpeg({ quality: 92 }).toBuffer();
+    if (cleanBytes.length === 0 || cleanBytes.length > maxImage) return null;
+    const cleanEntry: GameAssetImage = {
+      path,
+      format,
+      sha256: digest(cleanBytes),
+      bytes: cleanBytes.length,
+    };
+    const dims = await validateImage(cleanEntry, cleanBytes);
+    return { entry: cleanEntry, bytes: cleanBytes, dims };
+  } catch {
+    return null;
+  }
 }

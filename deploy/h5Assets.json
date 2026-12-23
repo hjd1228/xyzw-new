@@ -3,6 +3,8 @@
   "assets/internal/import/09/0967b326a.1f618.json": "1ccc99bfdc4817d005429e6d025b4841451b14bc25bc8c934571b8ae8e79b634",
   "assets/internal/index.js": "b0dc4174393aa41332c2e59a00f8779ba8a769e033d14a8461f5665b1d430a3a",
   "assets/internal/native/02/0275e94c-56a7-410f-bd1a-fc7483f7d14a.cea68.png": "83c9b8ce1937570a40bcedde29457a4ab7865ca1db23a46d2d68e6b1949f3c28",
+  "basis/basis_transcoder.js": "26ac0a2aab1286434c3678b4c589bdb0071e16390d86693c6f6671d61930ae99",
+  "basis/basis_transcoder.wasm": "79ae97d781e10a566659c689b7bb1de91726453f55f9f5e3bcc07a4e3904070f",
   "cocos2d-js-min.a5841.js": "321f2b67ec7dea7289aab95a4e7a9982162c6fde2b3f26124121599a6e3fee41",
   "game-defines.a175e.js": "3c60bb6b7d5f637e24ddf29ff704d32238c79e4d2e06984f0a0c6f86d14f8fea",
   "main.2a00e.js": "7bbb1db40cb545c617b6f5897bd946b85bc4970c20b6c6fc5c65bc8e4f0c3f4d",

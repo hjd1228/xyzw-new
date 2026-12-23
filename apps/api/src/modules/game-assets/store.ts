@@ -1,6 +1,5 @@
 import {
   lstatSync,
-  readdirSync,
   renameSync,
   rmSync,
   unlinkSync,
@@ -16,8 +15,10 @@ import {
   type GameAssetImage,
   type GameAssetIndex,
   type GameAssetJob,
+  type GameAssetRemoteSyncRequest,
   type GameAssetState,
   type GameAssetTarget,
+  type GameAssetVariant,
 } from "@xyzw/contracts";
 import { AssetCatalog, type Reference, type Release } from "./catalog.js";
 import {
@@ -33,6 +34,7 @@ import {
   maxManifest,
   parseJson,
   readFile,
+  scanUnreferencedObjects,
   storageRoot,
   syncParent,
   writeNew,
@@ -46,8 +48,20 @@ import {
 } from "./manifest.js";
 import { checkOffline } from "./offline.js";
 import { validateImage } from "./images.js";
+import {
+  validateKtx2Header,
+  type Ktx2Runner,
+  type Ktx2ToolName,
+} from "./ktx2Transcode.js";
+import {
+  inspectUpstreamBundles,
+  stageRemoteSyncSource,
+} from "./remoteSync.js";
+import { runVerifyOrRepair } from "./storeVerify.js";
 
-const objectName = (file: GameAssetImage) => file.sha256 + "." + file.format;
+const objectName = (
+  file: Pick<GameAssetImage | GameAssetVariant, "sha256" | "format">,
+) => file.sha256 + "." + file.format;
 const objectPath = (name: string) => "objects/" + name.slice(0, 2) + "/" + name;
 const indexPath = (id: string) => "releases/" + id + ".json";
 const iso = (time: number) => new Date(time).toISOString();
@@ -55,6 +69,13 @@ const safeReason = (error: unknown): NonNullable<GameAssetJob["reason"]> => {
   if (error instanceof AssetFailure) return error.reason;
   if (error instanceof ZodError || error instanceof SyntaxError)
     return "invalid";
+  if (
+    error instanceof TypeError ||
+    (error instanceof DOMException &&
+      (error.name === "TimeoutError" || error.name === "AbortError"))
+  ) {
+    return "storage";
+  }
   if (error && typeof error === "object" && "code" in error) {
     if (error.code === "ENOSPC") return "capacity";
     if (error.code === "ENOENT" || error.code === "ELOOP") return "integrity";
@@ -66,6 +87,9 @@ const safeReason = (error: unknown): NonNullable<GameAssetJob["reason"]> => {
 export const emptyAssetState = (): GameAssetState => ({
   configured: false,
   enabled: false,
+  variantsEnabled: false,
+  remoteSyncEnabled: false,
+  ktx2Encoder: null,
   revision: 0,
   current: null,
   previous: null,
@@ -84,20 +108,47 @@ export class GameAssetStore {
   readonly catalog: AssetCatalog;
   private readonly reserve: number;
   private readonly activeWindows: () => boolean;
+  private readonly remoteSyncEnabled: boolean;
+  private readonly remoteFetch?: typeof fetch;
+  private readonly ktx2Runner?: Ktx2Runner;
+  private ktx2Encoder: Ktx2ToolName | null;
   private readonly pending = new Map<string, Promise<GameAssetJob>>();
+  private readonly syncPlans = new Map<
+    string,
+    { input: GameAssetRemoteSyncRequest; releaseId: string; reviewer: string }
+  >();
   private readonly checked = new Map<string, string>();
   private permissions?: { stamp: string; sources: Map<string, Approval> };
-  private selected?: { stamp: string; digest: string; index: GameAssetIndex };
+  private selected?: {
+    stamp: string;
+    digest: string;
+    variantsEnabled: boolean;
+    index: GameAssetIndex;
+  };
   private readonly delivery = { allowed: 0, missed: 0, allowedBytes: 0 };
 
   constructor(
     root: string,
-    options: { reserve?: number; activeWindows?: () => boolean } = {},
+    options: {
+      reserve?: number;
+      activeWindows?: () => boolean;
+      remoteSyncEnabled?: boolean;
+      ktx2Encoder?: Ktx2ToolName | null;
+      remoteFetch?: typeof fetch;
+      ktx2Runner?: Ktx2Runner;
+    } = {},
   ) {
     this.root = storageRoot(root, true);
     this.catalog = new AssetCatalog(this.root);
     this.reserve = options.reserve ?? defaultReserve;
     this.activeWindows = options.activeWindows ?? (() => false);
+    this.remoteSyncEnabled = options.remoteSyncEnabled ?? false;
+    this.ktx2Encoder = options.ktx2Encoder ?? null;
+    this.remoteFetch = options.remoteFetch;
+    this.ktx2Runner = options.ktx2Runner;
+  }
+  setKtx2Encoder(tool: Ktx2ToolName | null) {
+    this.ktx2Encoder = tool;
   }
   async close() {
     for (const id of this.pending.keys())
@@ -124,6 +175,9 @@ export class GameAssetStore {
       ...totals,
       configured: true,
       enabled: !!control.enabled,
+      variantsEnabled: !!control.variantsEnabled,
+      remoteSyncEnabled: this.remoteSyncEnabled,
+      ktx2Encoder: this.ktx2Encoder,
       current: control.current,
       previous: control.previous,
       revision: control.revision,
@@ -180,15 +234,29 @@ export class GameAssetStore {
       )
         return;
       const stamp = fingerprint(this.root, indexPath(row.id));
+      const variantsEnabled = !!control.variantsEnabled;
       if (
         this.selected?.stamp !== stamp ||
-        this.selected.digest !== row.indexHash
-      )
+        this.selected.digest !== row.indexHash ||
+        this.selected.variantsEnabled !== variantsEnabled
+      ) {
+        const rawIndex = this.index(row);
+        const index: GameAssetIndex = variantsEnabled
+          ? rawIndex
+          : {
+              ...rawIndex,
+              bundles: rawIndex.bundles.map((b) => ({
+                ...b,
+                files: b.files.map(({ variants: _variants, ...rest }) => rest),
+              })),
+            };
         this.selected = {
           stamp,
           digest: row.indexHash,
-          index: this.index(row),
+          variantsEnabled,
+          index,
         };
+      }
       return this.selected.index;
     } catch {
       /* A broken index never falls back to another version. */
@@ -264,12 +332,75 @@ export class GameAssetStore {
     check(result, "conflict");
     return result;
   }
+  async inspectUpstream() {
+    check(this.remoteSyncEnabled, "conflict");
+    const { current } = this.catalog.control();
+    let base: GameAssetIndex | undefined;
+    if (current) {
+      try {
+        base = this.index(this.validRelease(current));
+      } catch {
+        base = undefined;
+      }
+    }
+    return inspectUpstreamBundles(base, this.remoteFetch);
+  }
+  startRemoteSync(
+    input: GameAssetRemoteSyncRequest,
+    reviewer: string,
+    requestId?: string,
+  ) {
+    check(this.remoteSyncEnabled, "conflict");
+    if (input.ktx2Encoding !== "none") check(this.ktx2Encoder, "conflict");
+    const { current } = this.catalog.control();
+    if (input.mode === "delta") check(current && this.validRelease(current), "conflict");
+    const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+    const suffix = Math.random().toString(16).slice(2, 6);
+    const sourceId = `web-sync-${stamp}-${suffix}`;
+    const releaseId = input.releaseId ?? `rel-${stamp}-${suffix}`;
+    check(!this.catalog.used(releaseId), "conflict");
+    const job = this.catalog.begin("sync", sourceId, requestId);
+    this.syncPlans.set(job.jobId, { input, releaseId, reviewer });
+    const task = this.run({ ...job }).finally(() => {
+      this.syncPlans.delete(job.jobId);
+      this.pending.delete(job.jobId);
+    });
+    this.pending.set(job.jobId, task);
+    void task.catch(() => {});
+    return job;
+  }
   private async run(job: GameAssetJob) {
     await yieldTurn();
     const stage = join(this.root, "staging", job.jobId);
     try {
       this.catalog.checkpoint(job, true);
-      directory(this.root, "staging/" + job.jobId, true);
+      directory(this.root, "staging/" + job.jobId, true, 0o700);
+      if (job.operation === "sync") {
+        const plan = this.syncPlans.get(job.jobId);
+        check(plan, "invalid");
+        const { current } = this.catalog.control();
+        const baseIndex =
+          plan.input.mode === "delta" && current
+            ? this.index(this.validRelease(current))
+            : undefined;
+        await stageRemoteSyncSource({
+          root: this.root,
+          stage,
+          sourceId: job.target,
+          releaseId: plan.releaseId,
+          input: plan.input,
+          reviewer: plan.reviewer,
+          baseIndex,
+          reserveBytes: this.reserve,
+          ktx2Tool: this.ktx2Encoder,
+          ktx2Runner: this.ktx2Runner,
+          fetchImpl: this.remoteFetch,
+          checkpoint: (force) => this.catalog.checkpoint(job, force),
+          job,
+        });
+        job.completed = 0;
+        return await this.generate(job, stage);
+      }
       if (job.operation === "import") return await this.generate(job, stage);
       return await this.verify(job, stage);
     } catch (error) {
@@ -326,7 +457,11 @@ export class GameAssetStore {
     const files = index.bundles.flatMap((b) =>
       b.files.map((file) => ({ bundle: b.name, file })),
     );
-    const totalBytes = files.reduce((n, { file }) => n + file.bytes, 0);
+    const variantFiles = files.flatMap(({ file }) => file.variants ?? []);
+    const totalBytes =
+      files.reduce((n, { file }) => n + file.bytes, 0) +
+      variantFiles.reduce((n, v) => n + v.bytes, 0);
+    const variantBytes = variantFiles.reduce((n, v) => n + v.bytes, 0);
     check(
       freeBytes(this.root) >=
         this.reserve + totalBytes + Buffer.byteLength(encoded),
@@ -341,6 +476,7 @@ export class GameAssetStore {
       const name = objectName(file);
       const prior = priorRef(bundle, file);
       const origin = prior?.origin ?? sourcePath(bundle, file);
+      let dims: { width: number; height: number } | undefined;
       if (prior) {
         check(this.intact(name, file.bytes), "integrity");
       } else {
@@ -350,7 +486,7 @@ export class GameAssetStore {
           "integrity",
         );
         if (!refs.has(name)) {
-          await validateImage(file, bytes);
+          dims = await validateImage(file, bytes);
           if (!this.intact(name, file.bytes))
             writeNew(join(stage, name), bytes);
         }
@@ -358,10 +494,56 @@ export class GameAssetStore {
       const known = refs.get(name);
       check(!known || known.bytes === file.bytes, "integrity");
       refs.set(name, { name, bytes: file.bytes, origin });
+
+      for (const variant of file.variants ?? []) {
+        const vName = objectName(variant);
+        const vOrigin =
+          "sources/" +
+          job.target +
+          "/variants/" +
+          bundle +
+          "/" +
+          file.path +
+          "." +
+          variant.format;
+        const priorV = prior ? inherited.get(vName) : undefined;
+        if (priorV && priorV.bytes === variant.bytes) {
+          check(this.intact(vName, variant.bytes), "integrity");
+          const knownV = refs.get(vName);
+          check(!knownV || knownV.bytes === variant.bytes, "integrity");
+          refs.set(vName, {
+            name: vName,
+            bytes: variant.bytes,
+            origin: priorV.origin,
+          });
+        } else {
+          if (!dims) {
+            const origBytes = readFile(
+              this.root,
+              prior ? objectPath(name) : origin,
+              file.bytes,
+            );
+            dims = await validateImage(file, origBytes);
+          }
+          const vBytes = readFile(this.root, vOrigin, variant.bytes);
+          check(
+            vBytes.length === variant.bytes &&
+              digest(vBytes) === variant.sha256 &&
+              validateKtx2Header(vBytes, dims.width, dims.height),
+            "integrity",
+          );
+          if (!refs.has(vName) && !this.intact(vName, variant.bytes)) {
+            writeNew(join(stage, vName), vBytes, 0o440);
+          }
+          const knownV = refs.get(vName);
+          check(!knownV || knownV.bytes === variant.bytes, "integrity");
+          refs.set(vName, { name: vName, bytes: variant.bytes, origin: vOrigin });
+        }
+      }
       job.completed++;
     }
     this.catalog.checkpoint(job, true);
-    writeNew(join(stage, "index.json"), encoded);
+    writeNew(join(stage, "index.json"), encoded, 0o400);
     const row: Release = {
       id: releaseId,
       source: job.target,
@@ -380,6 +562,8 @@ export class GameAssetStore {
         bundles: index.bundles.length,
         images: files.length,
         bytes: totalBytes,
+        variantImages: variantFiles.length,
+        variantBytes,
         offline,
       }),
     };
@@ -405,7 +589,7 @@ export class GameAssetStore {
         check(freeBytes(this.root) >= this.reserve, "capacity");
         for (const ref of refs.values()) {
           const path = objectPath(ref.name);
-          directory(this.root, "objects/" + ref.name.slice(0, 2), true);
+          directory(this.root, "objects/" + ref.name.slice(0, 2), true, 0o750);
           const destination = filePath(this.root, path);
           if (!lstatSync(destination, { throwIfNoEntry: false })) {
             renameSync(join(stage, ref.name), destination);
@@ -437,75 +621,19 @@ export class GameAssetStore {
     }
   }
   private async verify(job: GameAssetJob, stage: string) {
-    const row = this.validRelease(job.target);
-    let index: GameAssetIndex;
-    let restoreIndex = false;
-    try {
-      index = this.index(row);
-    } catch (error) {
-      if (job.operation !== "repair") throw error;
-      const { record, manifest } = approvedManifest(this.root, row.source);
-      check(record.manifestSha256 === row.approval, "unapproved");
-      const base =
-        manifest.mode === "delta"
-          ? this.index(this.validRelease(manifest.baseReleaseId))
-          : undefined;
-      index = buildIndex(manifest, base);
-      const encoded = JSON.stringify(index);
-      check(digest(encoded) === row.indexHash, "integrity");
-      check(
-        freeBytes(this.root) >= this.reserve + Buffer.byteLength(encoded),
-        "capacity",
-      );
-      writeNew(join(stage, "index.json"), encoded);
-      restoreIndex = true;
-    }
-    const images = new Map(
-      index.bundles.flatMap((b) =>
-        b.files.map((f) => [objectName(f), f] as const),
-      ),
-    );
-    const refs = this.catalog.references(job.target);
-    check(refs.length === images.size, "integrity");
-    job.total = refs.length;
-    this.catalog.checkpoint(job, true);
-    const repairs: string[] = [];
-    for (const ref of refs) {
-      await yieldTurn();
-      this.catalog.checkpoint(job);
-      const file = images.get(ref.name);
-      check(file && file.bytes === ref.bytes, "integrity");
-      if (!this.intact(ref.name, ref.bytes, true)) {
-        check(job.operation === "repair", "integrity");
-        check(freeBytes(this.root) >= this.reserve + file.bytes, "capacity");
-        const bytes = readFile(this.root, ref.origin, file.bytes);
-        await validateImage(file, bytes);
-        writeNew(join(stage, ref.name), bytes);
-        repairs.push(ref.name);
-      }
-      job.completed++;
-    }
-    return this.catalog.atomic(() => {
-      this.catalog.checkpoint(job, true);
-      this.validRelease(row.id);
-      for (const name of repairs) {
-        directory(this.root, "objects/" + name.slice(0, 2), true);
-        const destination = filePath(this.root, objectPath(name));
-        const stat = lstatSync(destination, { throwIfNoEntry: false });
-        check(!stat || (stat.isFile() && stat.nlink === 1));
-        renameSync(join(stage, name), destination);
-        syncParent(destination);
-        this.checked.delete(name);
-      }
-      if (restoreIndex) {
-        const path = filePath(this.root, indexPath(row.id));
-        const stat = lstatSync(path, { throwIfNoEntry: false });
-        check(!stat || (stat.isFile() && stat.nlink === 1));
-        renameSync(join(stage, "index.json"), path);
-        syncParent(path);
+    return runVerifyOrRepair({
+      root: this.root,
+      catalog: this.catalog,
+      reserve: this.reserve,
+      job,
+      stage,
+      validRelease: (id) => this.validRelease(id),
+      readIndex: (row) => this.index(row),
+      intact: (name, bytes, force) => this.intact(name, bytes, force),
+      onRepairedObject: (name) => this.checked.delete(name),
+      onRestoredIndex: () => {
         this.selected = undefined;
-      }
-      return this.catalog.finish(job, null);
+      },
     });
   }
 
@@ -521,6 +649,11 @@ export class GameAssetStore {
         const name = objectName(file);
         check(refs.get(name) === file.bytes, "integrity");
         seen.add(name);
+        for (const variant of file.variants ?? []) {
+          const vName = objectName(variant);
+          check(refs.get(vName) === variant.bytes, "integrity");
+          seen.add(vName);
+        }
       }
     check(seen.size === refs.size, "integrity");
     for (const [name, bytes] of refs)
@@ -533,7 +666,7 @@ export class GameAssetStore {
     action:
       | { op: "publish" | "revoke"; releaseId: string }
       | { op: "rollback" }
-      | { op: "mapping"; enabled: boolean },
+      | { op: "mapping"; enabled?: boolean; variantsEnabled?: boolean },
     requestId?: string,
   ) {
     this.catalog.atomic(() => {
@@ -541,17 +674,29 @@ export class GameAssetStore {
       check(control.revision === revision, "conflict");
       let target: string | null;
       switch (action.op) {
-        case "mapping":
-          if (action.enabled) {
+        case "mapping": {
+          const nextEnabled =
+            action.enabled !== undefined ? action.enabled : !!control.enabled;
+          const nextVariants =
+            action.variantsEnabled !== undefined
+              ? action.variantsEnabled
+              : nextEnabled
+                ? !!control.variantsEnabled
+                : false;
+          if (nextVariants) check(nextEnabled, "conflict");
+          if (nextEnabled) {
             check(
               control.current &&
                 this.checkReady(control.current).status === "published",
               "conflict",
             );
           }
-          control.enabled = Number(action.enabled);
-          target = action.enabled ? "on" : "off";
+          control.enabled = Number(nextEnabled);
+          control.variantsEnabled = Number(nextVariants);
+          this.selected = undefined;
+          target = `${nextEnabled ? "on" : "off"}:ktx2=${nextVariants ? "on" : "off"}`;
           break;
+        }
         case "publish": {
           target = GameAssetIdSchema.parse(action.releaseId);
           const row = this.checkReady(target);
@@ -612,26 +757,10 @@ export class GameAssetStore {
         for (const ref of this.catalog.references(row.id)) keep.add(ref.name);
       }
     }
-    const objects: string[] = [];
-    let bytes = 0;
-    const root = directory(this.root, "objects");
-    for (const prefix of readdirSync(root)) {
-      if (!/^[0-9a-f]{2}$/.test(prefix)) continue;
-      for (const file of readdirSync(directory(root, prefix))) {
-        if (
-          keep.has(file) ||
-          !GameAssetObjectParamsSchema.safeParse({ prefix, file }).success
-        )
-          continue;
-        const stat = lstatSync(filePath(root, prefix + "/" + file));
-        if (!stat.isFile() || stat.nlink !== 1) continue;
-        bytes += stat.size;
-        objects.push(file);
-      }
-    }
+    const { objects, bytes } = scanUnreferencedObjects(this.root, keep);
     const plan = {
       releases: releases.sort(),
-      objects: objects.sort(),
+      objects,
       bytes,
       activeWindows,
     };

@@ -489,3 +489,162 @@ test("approval can be withdrawn during generation and concurrent switches fail s
   assert.equal(store.state().enabled, false);
   assert.deepEqual(readdirSync(join(root, "staging")), []);
 });
+
+test("private directories and metadata stay owner-only (0700/0600/0400) while objects stay group-readable (0750/0440)", async (t) => {
+  const parent = mkdtempSync(join(tmpdir(), "xyzw-assets-perm-"));
+  const root = join(parent, "store");
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+
+  const store = new GameAssetStore(root, { reserve: 0 });
+  t.after(async () => store.close());
+  sampleSources(root);
+
+  const job = store.start("import", "sample-a");
+  let finished = store.catalog.job(job.jobId)!;
+  while (finished.state === "running" || finished.state === "cancelling") {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    finished = store.catalog.job(job.jobId)!;
+  }
+  assert.equal(finished.state, "completed");
+
+  const modeOf = (rel = "") =>
+    lstatSync(rel ? join(root, rel) : root).mode & 0o777;
+  assert.equal(modeOf(), 0o710);
+  assert.equal(modeOf("objects"), 0o750);
+  for (const dir of ["releases", "staging", "state", "sources", "quarantine"]) {
+    assert.equal(modeOf(dir), 0o700, `expected 0700 for ${dir}`);
+  }
+  assert.equal(modeOf("state/catalog.sqlite"), 0o600);
+  assert.equal(modeOf("releases/sample-1.json"), 0o400);
+
+  const objectsDir = join(root, "objects");
+  const prefixes = readdirSync(objectsDir);
+  assert.ok(prefixes.length > 0);
+  for (const prefix of prefixes) {
+    assert.equal(modeOf(`objects/${prefix}`), 0o750);
+    for (const file of readdirSync(join(objectsDir, prefix))) {
+      assert.equal(modeOf(`objects/${prefix}/${file}`), 0o440);
+    }
+  }
+});
+
+test("KTX2 variants require verified originals, honor independent variantsEnabled toggle, and support integrity repair", async (t) => {
+  const { store, root, run, sample } = setup(t);
+  const origBytes = sampleImage(77, 16);
+  const ktx2 = Buffer.alloc(104 + 64);
+  Buffer.from("ab4b5458203230bb0d0a1a0a", "hex").copy(ktx2, 0);
+  ktx2.writeUInt32LE(16, 20);
+  ktx2.writeUInt32LE(16, 24);
+  ktx2.writeUInt32LE(1, 40);
+  ktx2.writeBigUInt64LE(104n, 80);
+  ktx2.writeBigUInt64LE(64n, 88);
+  ktx2.fill(0x3c, 104);
+
+  const ktx2Sha = digest(ktx2);
+  put(root, "sources/ktx-src/files/ui/hero.png", origBytes);
+  put(root, "sources/ktx-src/variants/ui/hero.png.ktx2", ktx2);
+
+  const manifest = {
+    schemaVersion: 1 as const,
+    mode: "full" as const,
+    releaseId: "rel-ktx-1",
+    ...sampleTarget,
+    bundles: [
+      {
+        name: "ui",
+        version: "v1",
+        files: [
+          {
+            ...png("hero.png", origBytes),
+            variants: [
+              {
+                format: "ktx2" as const,
+                encoding: "etc1s" as const,
+                sha256: ktx2Sha,
+                bytes: ktx2.length,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const encoded = JSON.stringify(manifest);
+  put(root, "sources/ktx-src/manifest.json", encoded);
+  put(
+    root,
+    "state/approvals.json",
+    JSON.stringify([
+      ...sample.approvals,
+      {
+        sourceId: "ktx-src",
+        manifestSha256: digest(encoded),
+        scope: "public",
+        reviewer: "reviewer-01",
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      },
+    ]),
+  );
+
+  const imported = await run("ktx-src");
+  assert.equal(imported.state, "completed");
+
+  const relSummary = store
+    .state()
+    .releases.find((r) => r.releaseId === "rel-ktx-1");
+  assert.equal(relSummary?.variantImages, 1);
+  assert.equal(relSummary?.variantBytes, ktx2.length);
+
+  // Publish & enable main switch only -> variants stay hidden and .ktx2 blocked
+  const pub = store.change(store.state().revision, {
+    op: "publish",
+    releaseId: "rel-ktx-1",
+  });
+  const en = store.change(pub.revision, { op: "mapping", enabled: true });
+  assert.equal(en.enabled, true);
+  assert.equal(en.variantsEnabled, false);
+
+  const idxOff = store.select(sampleTarget);
+  assert.equal(idxOff?.bundles[0]?.files[0]?.variants, undefined);
+  assert.equal(
+    store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`),
+    undefined,
+  );
+  const origSha = digest(origBytes);
+  assert.ok(store.allowObject(origSha.slice(0, 2), `${origSha}.png`));
+
+  // Enable KTX2 toggle -> index exposes variants and .ktx2 object is allowed
+  const enKtx = store.change(en.revision, {
+    op: "mapping",
+    variantsEnabled: true,
+  });
+  assert.equal(enKtx.variantsEnabled, true);
+  const idxOn = store.select(sampleTarget);
+  assert.equal(idxOn?.bundles[0]?.files[0]?.variants?.[0]?.sha256, ktx2Sha);
+  assert.ok(store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`));
+
+  // Tampering .ktx2 blocks delivery and repair restores exact digest
+  const ktxObjPath = join(root, "objects", ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`);
+  chmodSync(ktxObjPath, 0o600);
+  writeFileSync(ktxObjPath, Buffer.alloc(ktx2.length, 0xff));
+  assert.equal(
+    store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`),
+    undefined,
+  );
+  const repairJob = store.start("repair", "rel-ktx-1");
+  const repaired = await store.wait(repairJob.jobId);
+  assert.equal(repaired.state, "completed");
+  assert.ok(store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`));
+
+  // Disabling main switch also turns off variantsEnabled
+  const off = store.change(store.state().revision, {
+    op: "mapping",
+    enabled: false,
+  });
+  assert.equal(off.enabled, false);
+  assert.equal(off.variantsEnabled, false);
+  assert.equal(
+    store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`),
+    undefined,
+  );
+});

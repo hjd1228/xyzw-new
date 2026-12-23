@@ -77,7 +77,7 @@ test("real Nginx only serves released image bytes, strips credentials, caches su
     "utf8",
   );
   const config = template
-    .replaceAll("/srv/xyzw/game-assets", root)
+    .replaceAll("/srv/xyzw/data/game-assets", root)
     .replaceAll("/srv/xyzw/apps/web/dist", join(tmp, "site"))
     .replaceAll("127.0.0.1:3001", address.host);
   assert.match(config, /proxy_pass_request_headers off;/);
@@ -215,7 +215,93 @@ test("real Nginx only serves released image bytes, strips credentials, caches su
   ])
     await reject(path);
   assert.equal((await fetch(base + object, { method: "POST" })).status, 405);
-  store.change(3, { op: "mapping", enabled: false });
+
+  // Verify KTX2 variant gating & real Nginx image/ktx2 streaming
+  const ktx2Buf = Buffer.alloc(104 + 64);
+  Buffer.from("ab4b5458203230bb0d0a1a0a", "hex").copy(ktx2Buf, 0);
+  ktx2Buf.writeUInt32LE(64, 20);
+  ktx2Buf.writeUInt32LE(64, 24);
+  ktx2Buf.writeUInt32LE(1, 40);
+  ktx2Buf.writeBigUInt64LE(104n, 80);
+  ktx2Buf.writeBigUInt64LE(64n, 88);
+  ktx2Buf.fill(0x2a, 104);
+  const ktx2Sha = digest(ktx2Buf);
+  const ktx2Path = `/game-assets/objects/${ktx2Sha.slice(0, 2)}/${ktx2Sha}.ktx2`;
+  const ktxSrcDir = join(root, "sources/sample-ktx");
+  mkdirSync(join(ktxSrcDir, "files/images"), { recursive: true });
+  mkdirSync(join(ktxSrcDir, "variants/images"), { recursive: true });
+  writeFileSync(join(ktxSrcDir, "files/images/shared.png"), sample.shared);
+  writeFileSync(join(ktxSrcDir, "variants/images/shared.png.ktx2"), ktx2Buf);
+  const ktxManifest = {
+    schemaVersion: 1,
+    mode: "full",
+    releaseId: "sample-ktx-1",
+    ...sampleTarget,
+    bundles: [
+      {
+        name: "images",
+        version: "v-ktx",
+        files: [
+          {
+            path: "shared.png",
+            format: "png",
+            sha256: image.sha256,
+            bytes: image.bytes,
+            variants: [
+              {
+                format: "ktx2",
+                encoding: "etc1s",
+                sha256: ktx2Sha,
+                bytes: ktx2Buf.length,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const ktxManifestRaw = JSON.stringify(ktxManifest);
+  writeFileSync(join(ktxSrcDir, "manifest.json"), ktxManifestRaw);
+  const approvalsPath = join(root, "state/approvals.json");
+  const currentApprovals = JSON.parse(
+    readFileSync(approvalsPath, "utf8"),
+  ) as unknown[];
+  currentApprovals.push({
+    sourceId: "sample-ktx",
+    manifestSha256: digest(ktxManifestRaw),
+    scope: "public",
+    reviewer: "reviewer-01",
+    expiresAt: new Date(Date.now() + 172_800_000).toISOString(),
+  });
+  writeFileSync(approvalsPath, JSON.stringify(currentApprovals));
+  assert.equal(
+    (await store.wait(store.start("import", "sample-ktx").jobId)).state,
+    "completed",
+  );
+  const pubKtx = store.change(store.state().revision, {
+    op: "publish",
+    releaseId: "sample-ktx-1",
+  });
+  // Still disabled for KTX2 variants -> 404 on .ktx2, 200 on .png
+  await reject(ktx2Path);
+  const enKtx = store.change(pubKtx.revision, {
+    op: "mapping",
+    variantsEnabled: true,
+  });
+  const ktxRes = await fetch(base + ktx2Path, {
+    headers: { cookie: "synthetic=ktx-test" },
+  });
+  assert.equal(ktxRes.status, 200);
+  assert.equal(ktxRes.headers.get("content-type"), "image/ktx2");
+  assert.equal(
+    ktxRes.headers.get("cache-control"),
+    "public, max-age=86400, immutable",
+  );
+  assert.equal(ktxRes.headers.get("set-cookie"), null);
+  assert.equal(digest(Buffer.from(await ktxRes.arrayBuffer())), ktx2Sha);
+
+  store.change(enKtx.revision, { op: "mapping", enabled: false });
   await reject(indexPath);
   await reject(object);
+  await reject(ktx2Path);
 });

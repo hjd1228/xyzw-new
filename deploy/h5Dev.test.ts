@@ -693,6 +693,8 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
   async function runScenario(opts: {
     indexEnvelope: unknown;
     objectBytes?: Uint8Array;
+    objectHandler?: (init?: RequestInit) => Promise<Response>;
+    abortDuringObjectFetch?: boolean;
   }) {
     const messages: Array<{
       type: string;
@@ -701,6 +703,7 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
       fallbacks?: number;
     }> = [];
     const fetchedUrls: string[] = [];
+    const objectSignals: Array<AbortSignal | undefined> = [];
     const origDownloadCalls: string[] = [];
     let completedImage: unknown = null;
     const listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -802,7 +805,7 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
         await this.ensureBundleVers();
         this.installRemoteAssetLoader();
       },
-      async fetch(url: string) {
+      async fetch(url: string, init?: RequestInit) {
         fetchedUrls.push(url);
         if (url === "/api/h5/sessions/context") {
           return Response.json({
@@ -818,6 +821,8 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
           return Response.json(opts.indexEnvelope, { status: 200 });
         }
         if (url === objectUrl) {
+          objectSignals.push(init?.signal ?? undefined);
+          if (opts.objectHandler) return opts.objectHandler(init);
           return new Response(opts.objectBytes ?? pngBytes, {
             status: 200,
             headers: { "content-type": "image/png" },
@@ -847,6 +852,33 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
     fire("DOMContentLoaded");
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
 
+    if (opts.abortDuringObjectFetch) {
+      let abortedSeen = false;
+      downloader.download("hero", remoteUrl, ".png", {}, (_err, img) => {
+        completedImage = img;
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      const sig = objectSignals[0];
+      assert.ok(sig, "shared object fetch must carry an AbortSignal");
+      sig.addEventListener(
+        "abort",
+        () => {
+          abortedSeen = true;
+        },
+        { once: true },
+      );
+      fire("pagehide");
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      return {
+        messages,
+        fetchedUrls,
+        objectSignals,
+        origDownloadCalls,
+        completedImage,
+        abortedSeen,
+      };
+    }
+
     await new Promise<void>((resolve) => {
       downloader.download("hero", remoteUrl, ".png", {}, (_err, img) => {
         completedImage = img;
@@ -855,7 +887,14 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 15));
 
-    return { messages, fetchedUrls, origDownloadCalls, completedImage };
+    return {
+      messages,
+      fetchedUrls,
+      objectSignals,
+      origDownloadCalls,
+      completedImage,
+      abortedSeen: false,
+    };
   }
 
   // 1. Valid Fastify { ok: true, data, meta } envelope hits shared object without calling origin downloader
@@ -920,6 +959,341 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
     0,
   );
   assert.deepEqual(wrongEnvelopeRun.origDownloadCalls, [remoteUrl]);
+
+  // 4. Shared object fetch carries timeout AbortSignal and falls back once on timeout without re-collecting BIN
+  const timeoutRun = await runScenario({
+    indexEnvelope: {
+      ok: true,
+      data: indexData,
+      meta: {
+        requestId: "req-h5-4",
+        timestamp: "2026-12-23T10:00:00.000Z",
+      },
+    },
+    objectHandler: async (init) => {
+      assert.ok(init?.signal, "shared object fetch must pass AbortSignal");
+      throw new DOMException("Timed out", "TimeoutError");
+    },
+  });
+  assert.equal(
+    timeoutRun.fetchedUrls.filter((u) => u === "/api/h5/sessions/context").length,
+    1,
+    "object timeout must never re-collect BIN",
+  );
+  assert.equal(
+    timeoutRun.fetchedUrls.filter((u) => u === objectUrl).length,
+    1,
+  );
+  assert.deepEqual(timeoutRun.origDownloadCalls, [remoteUrl]);
+  const lastTimeoutStatus = timeoutRun.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(lastTimeoutStatus?.hits, 0);
+  assert.equal(lastTimeoutStatus?.fallbacks, 1);
+
+  // 5. Window teardown aborts in-flight shared object fetch and does not trigger origin fallback
+  const teardownRun = await runScenario({
+    indexEnvelope: {
+      ok: true,
+      data: indexData,
+      meta: {
+        requestId: "req-h5-5",
+        timestamp: "2026-12-23T10:00:01.000Z",
+      },
+    },
+    abortDuringObjectFetch: true,
+    objectHandler: (init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      }),
+  });
+  assert.equal(teardownRun.abortedSeen, true);
+  assert.equal(teardownRun.origDownloadCalls.length, 0);
+});
+
+test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fallback to same-release PNG (V11)", async () => {
+  const files = bundledH5();
+  assert.ok(files.has("basis-worker.js"), "basis-worker.js must be bundled");
+  assert.ok(
+    files.has("basis/basis_transcoder.js") &&
+      files.has("basis/basis_transcoder.wasm"),
+    "Basis transcoder static assets must be bundled",
+  );
+  // Syntax-check generated basis-worker.js
+  new Function(String(files.get("basis-worker.js")));
+
+  const origin = "https://workbench.test";
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04,
+  ]);
+  const pngSha = createHash("sha256").update(pngBytes).digest("hex");
+  const ktx2Bytes = new Uint8Array([
+    0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+  ]);
+  const ktx2Sha = createHash("sha256").update(ktx2Bytes).digest("hex");
+  const pngUrl = `/game-assets/objects/${pngSha.slice(0, 2)}/${pngSha}.png`;
+  const ktx2Url = `/game-assets/objects/${ktx2Sha.slice(0, 2)}/${ktx2Sha}.ktx2`;
+  const remoteUrl =
+    "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png";
+
+  async function runKtxScenario(workerOk: boolean) {
+    const messages: Array<{
+      type: string;
+      hits?: number;
+      ktx2Hits?: number;
+      fallbacks?: number;
+    }> = [];
+    const fetchedUrls: string[] = [];
+    const origDownloadCalls: string[] = [];
+    let completedAsset: unknown = null;
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const listen = (name: string, fn: (event: unknown) => void) => {
+      const group = listeners.get(name) ?? new Set();
+      group.add(fn);
+      listeners.set(name, group);
+    };
+    const fire = (name: string, event: unknown = {}) => {
+      for (const fn of listeners.get(name) ?? []) fn(event);
+    };
+    class MockWorker {
+      url: string;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        assert.equal(url, "/game/basis-worker.js");
+      }
+      postMessage(msg: { id: number; targetFormat: number }) {
+        assert.equal(msg.targetFormat, 3);
+        queueMicrotask(() => {
+          if (workerOk) {
+            this.onmessage?.({
+              data: {
+                id: msg.id,
+                ok: true,
+                width: 16,
+                height: 16,
+                data: new Uint8Array(64).buffer,
+              },
+            });
+          } else {
+            this.onmessage?.({ data: { id: msg.id, ok: false } });
+          }
+        });
+      }
+      terminate() {}
+    }
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    class Script {
+      hasAttribute(key: string) {
+        return key === "data-h5-required";
+      }
+    }
+    const output = { hidden: true, textContent: "" };
+    const parent = {
+      postMessage(message: { type: string }) {
+        messages.push(message);
+      },
+    };
+    const downloader: {
+      bundleVers: Record<string, string>;
+      download: (
+        id: string,
+        url: string,
+        ext: string,
+        options: unknown,
+        onComplete?: (err: unknown, asset?: unknown) => void,
+      ) => void;
+    } = {
+      bundleVers: { game: "637cb" },
+      download(_id, url, _ext, _options, onComplete) {
+        origDownloadCalls.push(url);
+        onComplete?.(null, { fromOrigin: url });
+      },
+    };
+    const document = {
+      readyState: "loading",
+      addEventListener: listen,
+      querySelector: () => output,
+      createElement: () => new Script(),
+      getElementById: () => null,
+      head: { appendChild(script: { onload(): void }) { script.onload(); } },
+    };
+    const sandbox = {
+      origin,
+      location: { origin },
+      parent,
+      document,
+      HTMLScriptElement: Script,
+      Image: MockImage,
+      Worker: MockWorker,
+      WebAssembly,
+      Blob,
+      URLSearchParams,
+      URL: {
+        createObjectURL: () => "blob:mock-shared-png",
+        revokeObjectURL: () => {},
+      },
+      addEventListener: listen,
+      removeEventListener(name: string, fn: (event: unknown) => void) {
+        listeners.get(name)?.delete(fn);
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        if (ms === 400) queueMicrotask(fn);
+        return 1;
+      },
+      setInterval: () => 1,
+      clearTimeout: () => {},
+      clearInterval: () => {},
+      crypto,
+      atob,
+      AbortController,
+      AbortSignal,
+      localStorage: {} as Storage,
+      sessionStorage: {} as Storage,
+      PLATFORM: "h5web",
+      GAME_VERSION: "1.89.8-wx",
+      _CCSettings: { bundleVers: { game: "637cb" } },
+      cc: {
+        director: { getScene: () => ({}) },
+        renderer: {
+          device: {
+            ext: (name: string) => name === "WEBGL_compressed_texture_s3tc",
+          },
+        },
+        assetManager: { downloader },
+      },
+      async ensureBundleVers() {},
+      installRemoteAssetLoader() {},
+      async boot() {
+        await this.ensureBundleVers();
+        this.installRemoteAssetLoader();
+      },
+      async fetch(url: string) {
+        fetchedUrls.push(url);
+        if (url === "/api/h5/sessions/context") {
+          return Response.json({
+            success: true,
+            data: {
+              expiresAt: Date.now() + 60_000,
+              filename: "sample.bin",
+              accountBase64: "AQID",
+            },
+          });
+        }
+        if (url.startsWith("/api/v1/game-assets/index?")) {
+          return Response.json({
+            ok: true,
+            data: {
+              schemaVersion: 1,
+              releaseId: "rel-ktx-20261223",
+              platform: "h5web",
+              build: "1.89.8-wx",
+              manifestVersion: "0.1.0-androidh5",
+              bundles: [
+                {
+                  name: "game",
+                  version: "637cb",
+                  files: [
+                    {
+                      path: "native/01/hero.png",
+                      format: "png",
+                      sha256: pngSha,
+                      bytes: pngBytes.byteLength,
+                      variants: [
+                        {
+                          format: "ktx2",
+                          encoding: "etc1s",
+                          sha256: ktx2Sha,
+                          bytes: ktx2Bytes.byteLength,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+            meta: {
+              requestId: "req-ktx-1",
+              timestamp: "2026-12-23T11:30:00.000Z",
+            },
+          });
+        }
+        if (url === ktx2Url) return new Response(ktx2Bytes, { status: 200 });
+        if (url === pngUrl) return new Response(pngBytes, { status: 200 });
+        return new Response("", { status: 404 });
+      },
+    };
+    runInNewContext(
+      "globalThis.window=globalThis;\n" + files.get("bridge.js"),
+      sandbox,
+    );
+    fire("message", {
+      source: parent,
+      origin,
+      data: {
+        type: "xyfb-h5-session-bootstrap",
+        session: {
+          cookieName: "XYFB_H5_0123456789abcdef",
+          heartbeatIntervalSeconds: 20,
+        },
+      },
+    });
+    runInNewContext(String(files.get("preview.js")), sandbox);
+    document.readyState = "complete";
+    fire("DOMContentLoaded");
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    await new Promise<void>((resolve) => {
+      downloader.download("hero", remoteUrl, ".png", {}, (_err, asset) => {
+        completedAsset = asset;
+        resolve();
+      });
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+    return { messages, fetchedUrls, origDownloadCalls, completedAsset };
+  }
+
+  // 1. KTX2 hit produces compressed texture asset and reports ktx2Hits=1
+  const ktxHit = await runKtxScenario(true);
+  assert.equal(ktxHit.origDownloadCalls.length, 0);
+  assert.ok(ktxHit.fetchedUrls.includes(ktx2Url));
+  assert.ok(!ktxHit.fetchedUrls.includes(pngUrl));
+  const tex = ktxHit.completedAsset as {
+    _compressed?: boolean;
+    width?: number;
+    _xyzwPixelFormat?: number;
+  };
+  assert.equal(tex._compressed, true);
+  assert.equal(tex.width, 16);
+  assert.equal(tex._xyzwPixelFormat, 3);
+  const ktxStatus = ktxHit.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(ktxStatus?.hits, 1);
+  assert.equal(ktxStatus?.ktx2Hits, 1);
+  assert.equal(ktxStatus?.fallbacks, 0);
+
+  // 2. Worker failure falls back to same-release PNG (Tier 2), never calling origin CDN
+  const ktxFallback = await runKtxScenario(false);
+  assert.equal(ktxFallback.origDownloadCalls.length, 0);
+  assert.ok(ktxFallback.fetchedUrls.includes(ktx2Url));
+  assert.ok(ktxFallback.fetchedUrls.includes(pngUrl));
+  const fbStatus = ktxFallback.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(fbStatus?.hits, 1);
+  assert.equal(fbStatus?.ktx2Hits, 0);
+  assert.equal(fbStatus?.fallbacks, 0);
 });
 
 async function runFeatureScenario(options: {

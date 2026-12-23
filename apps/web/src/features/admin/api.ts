@@ -9,8 +9,10 @@ import {
   GameAssetImportSchema,
   GameAssetJobSchema,
   GameAssetMappingSchema,
+  GameAssetRemoteSyncRequestSchema,
   GameAssetRevisionSchema,
   GameAssetStateSchema,
+  GameAssetUpstreamSchema,
   GameAssetVerifySchema,
   ManagedReleaseListSchema,
   ManagedReleaseSchema,
@@ -27,7 +29,9 @@ import {
   type FeedbackTicket,
   type GameAssetCleanup,
   type GameAssetJob,
+  type GameAssetRemoteSyncRequest,
   type GameAssetState,
+  type GameAssetUpstream,
   type GenerateAccessCodesRequest,
   type MaintenanceConfig,
   type ReplyFeedbackRequest,
@@ -462,6 +466,41 @@ export async function toggleAdminGameAssetMapping(
     cache: "no-store",
   });
   return GameAssetStateSchema.parse(raw);
+}
+
+export async function toggleAdminGameAssetVariants(
+  revision: number,
+  variantsEnabled: boolean
+): Promise<GameAssetState> {
+  const body = GameAssetMappingSchema.parse({ revision, variantsEnabled });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/mapping", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export async function fetchAdminGameAssetsUpstream(
+  signal?: AbortSignal
+): Promise<GameAssetUpstream> {
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/upstream", {
+    cache: "no-store",
+    signal,
+  });
+  return GameAssetUpstreamSchema.parse(raw);
+}
+
+export async function startAdminGameAssetRemoteSync(
+  input: GameAssetRemoteSyncRequest
+): Promise<GameAssetJob> {
+  const body = GameAssetRemoteSyncRequestSchema.parse(input);
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/sync", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetJobSchema.parse(raw);
 }
 
 export async function previewAdminGameAssetCleanup(

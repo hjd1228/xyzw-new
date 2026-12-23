@@ -11,15 +11,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
   Bot,
-  FileText,
   Gamepad2,
   KeyRound,
   LogOut,
-  Megaphone,
   MoreHorizontal,
   Settings,
   Shield,
-  Ticket,
   UserCog,
   Users,
   Wrench,
@@ -45,15 +42,10 @@ import { useLogoutMutation } from "@/features/auth/api";
 import { H5GameHost } from "@/features/game/components/H5GameHost";
 import { AnnouncementDialog } from "@/features/tokens/components/AnnouncementDialog";
 import { ProfileSettingsModal } from "@/features/account/components/ProfileSettingsModal";
-
-interface TopNavItem {
-  id: string;
-  to: string;
-  label: string;
-  shortLabel: string;
-  icon: typeof KeyRound;
-  match: (pathname: string, searchParams: URLSearchParams) => boolean;
-}
+import {
+  buildMobileMoreItems,
+  buildTopNavItems,
+} from "./workspaceNav";
 
 const WS_STATUS_META: Record<
   WsConnectionStatus,
@@ -220,81 +212,11 @@ export function WorkspaceLayout() {
     }
   }, [maintenance?.enabled, user, location.pathname, navigate]);
 
-  // Monster-style horizontal desktop nav items ordered by role & capability
-  const topNavItems = useMemo<TopNavItem[]>(() => {
-    const items: TopNavItem[] = [];
-    if (isAdmin) {
-      items.push({
-        id: "admin-users",
-        to: "/workspace/admin?tab=users",
-        label: "用户管理",
-        shortLabel: "用户",
-        icon: Users,
-        match: (p, sp) =>
-          p === "/workspace/admin" && (!sp.get("tab") || sp.get("tab") === "users"),
-      });
-    }
-    items.push({
-      id: "roles",
-      to: "/workspace/tokens",
-      label: "角色管理",
-      shortLabel: "角色管理",
-      icon: KeyRound,
-      match: (p) =>
-        p === "/workspace/tokens" || p.startsWith("/workspace/settings/"),
-    });
-    if (isAdmin) {
-      items.push(
-        {
-          id: "admin-ops",
-          to: "/workspace/admin?tab=ops",
-          label: "公告模块",
-          shortLabel: "公告",
-          icon: Megaphone,
-          match: (p, sp) =>
-            p === "/workspace/admin" && sp.get("tab") === "ops",
-        },
-        {
-          id: "admin-codes",
-          to: "/workspace/admin?tab=codes",
-          label: "卡密系统",
-          shortLabel: "卡密",
-          icon: Ticket,
-          match: (p, sp) =>
-            p === "/workspace/admin" && sp.get("tab") === "codes",
-        },
-        {
-          id: "admin-logs",
-          to: "/workspace/admin?tab=logs",
-          label: "操作日志",
-          shortLabel: "日志",
-          icon: FileText,
-          match: (p, sp) =>
-            p === "/workspace/admin" && sp.get("tab") === "logs",
-        }
-      );
-    }
-    items.push(
-      {
-        id: "game",
-        to: "/workspace/game",
-        label: "游戏助手",
-        shortLabel: "游戏助手",
-        icon: Gamepad2,
-        match: (p) =>
-          p === "/workspace/game" || p.startsWith("/workspace/game/"),
-      },
-      {
-        id: "task-control",
-        to: "/workspace/task-control",
-        label: "任务调度",
-        shortLabel: "任务调度",
-        icon: Bot,
-        match: (p) => p === "/workspace/task-control",
-      }
-    );
-    return items;
-  }, [isAdmin]);
+  const topNavItems = useMemo(() => buildTopNavItems(isAdmin), [isAdmin]);
+  const mobileMoreItems = useMemo(
+    () => buildMobileMoreItems(isAdmin),
+    [isAdmin],
+  );
 
   const protocolReady = protocolStatusQuery.data?.status === "ready";
   const wsMeta = WS_STATUS_META[wsStatus];
@@ -603,33 +525,7 @@ export function WorkspaceLayout() {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {[
-                {
-                  to: "/workspace/account",
-                  label: "个人中心",
-                  icon: UserCog,
-                },
-                {
-                  to: "/workspace/admin?tab=ops",
-                  label: "公告模块",
-                  icon: Megaphone,
-                },
-                {
-                  to: "/workspace/admin?tab=codes",
-                  label: "卡密系统",
-                  icon: Ticket,
-                },
-                {
-                  to: "/workspace/admin?tab=logs",
-                  label: "操作日志",
-                  icon: FileText,
-                },
-                {
-                  to: "/workspace/admin?tab=system",
-                  label: "系统状态",
-                  icon: Shield,
-                },
-              ].map((entry) => {
+              {mobileMoreItems.map((entry) => {
                 const Icon = entry.icon;
                 return (
                   <Link

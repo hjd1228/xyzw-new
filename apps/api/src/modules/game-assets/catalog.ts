@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { lstatSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -22,7 +22,7 @@ export type Release = {
 export type Control = Pick<
   GameAssetState,
   "revision" | "current" | "previous"
-> & { enabled: number };
+> & { enabled: number; variantsEnabled: number };
 export type Reference = { name: string; bytes: number; origin: string };
 type JobRow = { data: string };
 const parseJob = (row: JobRow) =>
@@ -34,21 +34,16 @@ const staleMs = 120_000;
 export class AssetCatalog {
   readonly db: Database.Database;
   constructor(readonly root: string) {
-    for (const sub of [
-      "objects",
-      "releases",
-      "staging",
-      "state",
-      "sources",
-      "quarantine",
-    ])
-      directory(root, sub, true);
+    directory(root, "objects", true, 0o750);
+    for (const sub of ["releases", "staging", "state", "sources", "quarantine"])
+      directory(root, sub, true, 0o700);
     const path = filePath(root, "state/catalog.sqlite");
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       const stat = lstatSync(path + suffix, { throwIfNoEntry: false });
       check(!stat || (stat.isFile() && stat.nlink === 1));
     }
     this.db = new Database(path, { timeout: 3000 });
+    chmodSync(path, 0o600);
     try {
       this.db.pragma("journal_mode = WAL");
       this.db.pragma("foreign_keys = ON");
@@ -56,9 +51,9 @@ export class AssetCatalog {
       this.db.exec(`
       CREATE TABLE IF NOT EXISTS control (
         id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
-        current TEXT, previous TEXT
+        variantsEnabled INTEGER NOT NULL DEFAULT 0, current TEXT, previous TEXT
       );
-      INSERT OR IGNORE INTO control VALUES (1,0,0,NULL,NULL);
+      INSERT OR IGNORE INTO control(id,revision,enabled,variantsEnabled,current,previous) VALUES (1,0,0,0,NULL,NULL);
       CREATE TABLE IF NOT EXISTS releases (
         id TEXT PRIMARY KEY, source TEXT NOT NULL, approval TEXT NOT NULL, indexHash TEXT NOT NULL,
         status TEXT NOT NULL, summary TEXT NOT NULL, expires INTEGER NOT NULL
@@ -76,6 +71,14 @@ export class AssetCatalog {
         seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, target TEXT, requestId TEXT
       );
     `);
+      const cols = this.db
+        .prepare<[], { name: string }>("PRAGMA table_info(control)")
+        .all();
+      if (!cols.some((c) => c.name === "variantsEnabled")) {
+        this.db.exec(
+          "ALTER TABLE control ADD COLUMN variantsEnabled INTEGER NOT NULL DEFAULT 0",
+        );
+      }
       this.recover();
     } catch (error) {
       this.db.close();
@@ -98,10 +101,11 @@ export class AssetCatalog {
   ) {
     const result = this.db
       .prepare(
-        "UPDATE control SET revision=revision+1, enabled=?, current=?, previous=? WHERE id=1 AND revision=?",
+        "UPDATE control SET revision=revision+1, enabled=?, variantsEnabled=?, current=?, previous=? WHERE id=1 AND revision=?",
       )
       .run(
         control.enabled,
+        control.variantsEnabled,
         control.current,
         control.previous,
         control.revision,
@@ -158,13 +162,16 @@ export class AssetCatalog {
     for (const ref of refs) add.run(row.id, ref.name, ref.bytes, ref.origin);
   }
   grants(name: string) {
+    const requireVariants = name.endsWith(".ktx2")
+      ? "AND control.variantsEnabled=1"
+      : "";
     return this.db
       .prepare<
         [string, number],
         Pick<Release, "expires" | "source" | "approval"> & { bytes: number }
       >(
         `SELECT refs.bytes, releases.expires, releases.source, releases.approval FROM refs JOIN releases ON releases.id=refs.releaseId
-       JOIN control ON control.id=1 WHERE control.enabled=1 AND refs.name=?
+       JOIN control ON control.id=1 WHERE control.enabled=1 ${requireVariants} AND refs.name=?
        AND releases.status='published' AND releases.expires>? ORDER BY releases.expires DESC`,
       )
       .all(name, Date.now());

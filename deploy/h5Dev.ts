@@ -4,6 +4,12 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import hashes from "./h5Assets.json" with { type: "json" };
 
+import {
+  H5_SHARED_ASSET_DEFAULTS,
+  parsePublicRemoteImageRequest,
+  type H5SharedAssetDefaults,
+  type ParsedPublicImageAsset,
+} from "@xyzw/shared";
 import type { Connect } from "vite";
 import type { H5CanvasGesture } from "@xyzw/contracts";
 import type {
@@ -31,6 +37,10 @@ const sdk = "src/assets/launcher/common/libs/platform/hortor/HSDK.turnpass.min";
 // The reference shell loads a platform mock before the engine and its login
 // helper after it. The local client ships the matching files, so reuse them
 // instead of injecting credentials or hand-written SDK shims.
+const optionalAssets = [
+  "basis/basis_transcoder.js",
+  "basis/basis_transcoder.wasm",
+];
 const layouts = [
   {
     platform: "platform-mock.js",
@@ -71,6 +81,16 @@ function clientFiles(directory: string) {
       return;
     files.set(name, file);
   }
+  for (const name of optionalAssets) {
+    const file = path.join(base, name);
+    if (!existsSync(file)) continue;
+    if (
+      !statSync(file, { throwIfNoEntry: false })?.isFile() ||
+      realpathSync(file) !== file
+    )
+      return;
+    files.set(name, file);
+  }
   return { layout, files };
 }
 
@@ -82,7 +102,17 @@ function shell(layout: (typeof layouts)[number], clientBuild?: string) {
   return new Map([
     ["index.html", html],
     ["bridge.js", "(" + bridge.toString() + ")(" + bridgeArgs.join(",") + ");(" + installH5Gestures.toString() + ")()"],
-    ["preview.js", "(" + preview.toString() + ")()"],
+    [
+      "preview.js",
+      "(" +
+        preview.toString() +
+        ")(" +
+        JSON.stringify(H5_SHARED_ASSET_DEFAULTS) +
+        "," +
+        parsePublicRemoteImageRequest.toString() +
+        ")",
+    ],
+    ["basis-worker.js", "(" + basisWorkerMain.toString() + ")()"],
   ]);
 }
 
@@ -111,6 +141,7 @@ const mime = new Map([
   [".png", "image/png"],
   [".js", "text/javascript"],
   [".json", "application/json"],
+  [".wasm", "application/wasm"],
 ]);
 
 export function mountH5(directory: string): Connect.NextHandleFunction {
@@ -149,7 +180,8 @@ export function mountH5(directory: string): Connect.NextHandleFunction {
             // Only the same-origin workbench can embed the client.
             "frame-ancestors 'self'",
             "default-src 'none'",
-            "script-src 'self' 'unsafe-eval' https://xxz-xyzw-res.hortorgames.com",
+            "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' https://xxz-xyzw-res.hortorgames.com",
+            "worker-src 'self'",
             "style-src 'self' 'unsafe-inline'",
             // The launcher reads its feature switches from comb-platform and
             // logs in through the game host; the game socket uses the same host.
@@ -165,7 +197,12 @@ export function mountH5(directory: string): Connect.NextHandleFunction {
         return;
       }
       const file = files.get(name);
-      if (name === "bridge.js" || name === "preview.js" || file) {
+      if (
+        name === "bridge.js" ||
+        name === "preview.js" ||
+        name === "basis-worker.js" ||
+        file
+      ) {
         res.setHeader(
           "Content-Type",
           mime.get(path.extname(name)) ?? "application/octet-stream",
@@ -964,7 +1001,13 @@ function bridge(login: string, clientBuild: string | null = null) {
 }
 
 // Runs in the game frame or popup; reports boot state to the workbench.
-function preview() {
+function preview(
+  sharedDefaults: H5SharedAssetDefaults,
+  parsePublicImage: (
+    rawUrl: unknown,
+    bundleVers: Record<string, string | undefined> | null | undefined,
+  ) => ParsedPublicImageAsset | null,
+) {
   const output = document.querySelector<HTMLElement>("#problem")!;
   const client = window as Window & {
     HtmlIsLoaded?: boolean;
@@ -979,6 +1022,20 @@ function preview() {
     boot?(): Promise<void>;
     cc?: {
       director?: { getScene?: () => unknown };
+      renderer?: {
+        device?: { ext?: (name: string) => unknown };
+      };
+      Texture2D?: {
+        prototype?: {
+          initWithData?: (
+            data: Uint8Array,
+            format: number,
+            width: number,
+            height: number,
+          ) => unknown;
+          _format?: number;
+        };
+      };
       assetManager?: {
         downloader?: {
           bundleVers?: Record<string, string>;
@@ -1052,12 +1109,18 @@ function preview() {
       typeof client.installRemoteAssetLoader !== "function"
     )
       return;
+    type SharedKtx2 = {
+      sha256: string;
+      bytes: number;
+      url: string;
+    };
     type SharedEntry = {
       path: string;
       format: "png" | "webp" | "jpeg";
       sha256: string;
       bytes: number;
       url: string;
+      ktx2?: SharedKtx2;
     };
     type SharedIndex = {
       releaseId: string;
@@ -1065,9 +1128,22 @@ function preview() {
     };
     let sharedIndex: SharedIndex | null = null;
     let hits = 0;
+    let ktx2Hits = 0;
     let fallbacks = 0;
     let statusTimer: number | undefined;
+    let basisWorker: Worker | null = null;
+    let ktx2Disabled = false;
+    let ktx2ReqSeq = 0;
+    const ktx2Pending = new Map<
+      number,
+      {
+        resolve: (res: { width: number; height: number; data: ArrayBuffer }) => void;
+        reject: () => void;
+        timer: number;
+      }
+    >();
     const postAssetStatus = () => {
+      if (client.__xyzwH5Abort?.signal.aborted) return;
       try {
         const host = window.parent !== window ? window.parent : window.opener;
         host?.postMessage(
@@ -1075,6 +1151,7 @@ function preview() {
             type: "xyfb-h5-assets-status",
             releaseId: sharedIndex?.releaseId ?? null,
             hits,
+            ktx2Hits,
             fallbacks,
           },
           location.origin,
@@ -1084,11 +1161,151 @@ function preview() {
       }
     };
     const scheduleAssetStatus = () => {
-      if (statusTimer !== undefined) return;
+      if (statusTimer !== undefined || client.__xyzwH5Abort?.signal.aborted)
+        return;
       statusTimer = window.setTimeout(() => {
         statusTimer = undefined;
         postAssetStatus();
       }, 400);
+    };
+    const stopBasisWorker = () => {
+      if (basisWorker) {
+        try {
+          basisWorker.terminate();
+        } catch {
+          // Ignore worker teardown error.
+        }
+        basisWorker = null;
+      }
+      for (const item of ktx2Pending.values()) {
+        clearTimeout(item.timer);
+        item.reject();
+      }
+      ktx2Pending.clear();
+    };
+    client.__xyzwH5Abort?.signal.addEventListener(
+      "abort",
+      () => {
+        if (statusTimer !== undefined) {
+          clearTimeout(statusTimer);
+          statusTimer = undefined;
+        }
+        stopBasisWorker();
+      },
+      { once: true },
+    );
+    const detectKtx2Cap = (): {
+      basisFormat: number;
+      cocosPixelFormat: number;
+    } | null => {
+      if (
+        typeof Worker !== "function" ||
+        typeof WebAssembly !== "object"
+      )
+        return null;
+      const hasExt = (name: string) => {
+        try {
+          if (client.cc?.renderer?.device?.ext?.(name)) return true;
+        } catch {
+          // Probe via offscreen canvas fallback below.
+        }
+        try {
+          const canvas = document.createElement?.("canvas") as
+            | HTMLCanvasElement
+            | undefined;
+          const gl = canvas?.getContext?.("webgl2") ?? canvas?.getContext?.("webgl");
+          return Boolean(
+            gl &&
+              (gl.getExtension(name) ||
+                gl.getExtension("WEBKIT_" + name) ||
+                gl.getExtension("MOZ_" + name)),
+          );
+        } catch {
+          return false;
+        }
+      };
+      // Cocos2d 2.4.x natively uploads DXT5 (3) and ETC2 (29) via compressedTexImage2D.
+      if (hasExt("WEBGL_compressed_texture_s3tc")) {
+        return { basisFormat: 3, cocosPixelFormat: 3 };
+      }
+      if (hasExt("WEBGL_compressed_texture_etc")) {
+        return { basisFormat: 1, cocosPixelFormat: 29 };
+      }
+      return null;
+    };
+    const decodeKtx2InWorker = (
+      buffer: ArrayBuffer,
+      basisFormat: number,
+    ): Promise<{ width: number; height: number; data: ArrayBuffer }> => {
+      if (ktx2Disabled || client.__xyzwH5Abort?.signal.aborted) {
+        return Promise.reject(new Error("ktx2-disabled"));
+      }
+      if (!basisWorker) {
+        try {
+          basisWorker = new Worker("/game/basis-worker.js");
+          basisWorker.onmessage = (event: MessageEvent) => {
+            const msg = event.data as {
+              id?: number;
+              ok?: boolean;
+              width?: number;
+              height?: number;
+              data?: ArrayBuffer;
+            };
+            const item =
+              typeof msg?.id === "number" ? ktx2Pending.get(msg.id) : undefined;
+            if (!item) return;
+            ktx2Pending.delete(msg.id!);
+            clearTimeout(item.timer);
+            if (
+              msg.ok &&
+              typeof msg.width === "number" &&
+              typeof msg.height === "number" &&
+              msg.data &&
+              Object.prototype.toString.call(msg.data) ===
+                "[object ArrayBuffer]"
+            ) {
+              item.resolve({
+                width: msg.width,
+                height: msg.height,
+                data: msg.data,
+              });
+            } else {
+              item.reject();
+            }
+          };
+          basisWorker.onerror = () => {
+            ktx2Disabled = true;
+            stopBasisWorker();
+          };
+        } catch {
+          ktx2Disabled = true;
+          return Promise.reject(new Error("worker-init-failed"));
+        }
+      }
+      const id = ++ktx2ReqSeq;
+      return new Promise((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          ktx2Pending.delete(id);
+          reject(new Error("ktx2-decode-timeout"));
+        }, 6000);
+        ktx2Pending.set(id, {
+          resolve,
+          reject: () => reject(new Error("ktx2-decode-failed")),
+          timer,
+        });
+        try {
+          basisWorker!.postMessage(
+            { id, buffer, targetFormat: basisFormat },
+            [buffer],
+          );
+        } catch {
+          clearTimeout(timer);
+          ktx2Pending.delete(id);
+          ktx2Disabled = true;
+          stopBasisWorker();
+          reject(new Error("worker-post-failed"));
+        }
+      });
     };
     const origEnsure = client.ensureBundleVers.bind(client);
     const origInstall = client.installRemoteAssetLoader.bind(client);
@@ -1097,15 +1314,15 @@ function preview() {
       const platform =
         typeof client.PLATFORM === "string" && client.PLATFORM
           ? client.PLATFORM
-          : "h5web";
+          : sharedDefaults.platform;
       const build =
         typeof client.GAME_VERSION === "string" && client.GAME_VERSION
           ? client.GAME_VERSION
-          : "1.89.8-wx";
-      const manifestVersion = "0.1.0-androidh5";
+          : sharedDefaults.build;
+      const manifestVersion = sharedDefaults.manifestVersion;
       try {
         const query = new URLSearchParams({ platform, build, manifestVersion });
-        const signals = [AbortSignal.timeout(4000)];
+        const signals = [AbortSignal.timeout(sharedDefaults.indexTimeoutMs)];
         if (client.__xyzwH5Abort) signals.push(client.__xyzwH5Abort.signal);
         const res = await fetch(
           "/api/v1/game-assets/index?" + query.toString(),
@@ -1134,6 +1351,12 @@ function preview() {
                 format?: string;
                 sha256?: string;
                 bytes?: number;
+                variants?: Array<{
+                  format?: string;
+                  encoding?: string;
+                  sha256?: string;
+                  bytes?: number;
+                }>;
               }>;
             }>;
           };
@@ -1172,6 +1395,17 @@ function preview() {
               f.bytes <= 0
             )
               continue;
+            const ktx2Raw = Array.isArray(f.variants)
+              ? f.variants.find(
+                  (v) =>
+                    v?.format === "ktx2" &&
+                    typeof v.sha256 === "string" &&
+                    /^[0-9a-f]{64}$/.test(v.sha256) &&
+                    typeof v.bytes === "number" &&
+                    Number.isSafeInteger(v.bytes) &&
+                    v.bytes > 0,
+                )
+              : undefined;
             files.set(f.path, {
               path: f.path,
               format: f.format,
@@ -1184,6 +1418,20 @@ function preview() {
                 f.sha256 +
                 "." +
                 f.format,
+              ...(ktx2Raw
+                ? {
+                    ktx2: {
+                      sha256: ktx2Raw.sha256!,
+                      bytes: ktx2Raw.bytes!,
+                      url:
+                        "/game-assets/objects/" +
+                        ktx2Raw.sha256!.slice(0, 2) +
+                        "/" +
+                        ktx2Raw.sha256! +
+                        ".ktx2",
+                    },
+                  }
+                : {}),
             });
           }
           bundles.set(b.name, { version: b.version, files });
@@ -1201,93 +1449,176 @@ function preview() {
         return;
       const activeIndex = sharedIndex;
       const origDownload = downloader.download.bind(downloader);
-      const remotePrefix = "https://xxz-xyzw-res.hortorgames.com/remote/";
       const imageExts = new Set([".png", ".webp", ".jpg", ".jpeg"]);
+      const ktx2Cap = detectKtx2Cap();
+      const texProto = client.cc?.Texture2D?.prototype;
+      if (ktx2Cap && texProto && typeof texProto.initWithData === "function") {
+        const desc = Object.getOwnPropertyDescriptor(texProto, "_nativeAsset");
+        if (desc?.set && !(desc.set as { __xyzwKtx2?: boolean }).__xyzwKtx2) {
+          const origSet = desc.set;
+          const wrappedSet = function (
+            this: { _format?: number },
+            value: { _compressed?: boolean; _xyzwPixelFormat?: number },
+          ) {
+            if (
+              value &&
+              value._compressed &&
+              typeof value._xyzwPixelFormat === "number"
+            ) {
+              this._format = value._xyzwPixelFormat;
+            }
+            return origSet.call(this, value);
+          };
+          (wrappedSet as { __xyzwKtx2?: boolean }).__xyzwKtx2 = true;
+          Object.defineProperty(texProto, "_nativeAsset", {
+            ...desc,
+            set: wrappedSet,
+          });
+        }
+      }
+      const fetchVerifiedBytes = async (
+        targetUrl: string,
+        expectedBytes: number,
+        expectedSha: string,
+        pageAbort?: AbortSignal,
+      ): Promise<ArrayBuffer | null> => {
+        const signals = [AbortSignal.timeout(sharedDefaults.objectTimeoutMs)];
+        if (pageAbort) signals.push(pageAbort);
+        const res = await fetch(targetUrl, {
+          method: "GET",
+          credentials: "same-origin",
+          redirect: "error",
+          signal: AbortSignal.any(signals),
+        });
+        if (pageAbort?.aborted || !res.ok) return null;
+        const buf = await res.arrayBuffer();
+        if (pageAbort?.aborted || buf.byteLength !== expectedBytes) return null;
+        const digest = new Uint8Array(
+          await crypto.subtle.digest("SHA-256", buf),
+        );
+        if (pageAbort?.aborted) return null;
+        let hex = "";
+        for (let i = 0; i < digest.length; i += 1)
+          hex += digest[i]!.toString(16).padStart(2, "0");
+        return hex === expectedSha ? buf : null;
+      };
       downloader.download = (id, url, ext, options, onComplete) => {
         const lowerExt = typeof ext === "string" ? ext.toLowerCase() : "";
-        if (
-          !imageExts.has(lowerExt) ||
-          typeof url !== "string" ||
-          url.includes("?") ||
-          url.includes("#") ||
-          url.includes("@") ||
-          url.includes("..") ||
-          url.includes("\\")
-        )
-          return origDownload(id, url, ext, options, onComplete);
-        let tail = "";
-        if (url.startsWith(remotePrefix)) tail = url.slice(remotePrefix.length);
-        else if (url.startsWith("assets/")) tail = url.slice(7);
-        else return origDownload(id, url, ext, options, onComplete);
-        const slash = tail.indexOf("/");
-        if (slash <= 0 || slash === tail.length - 1)
-          return origDownload(id, url, ext, options, onComplete);
-        const bundleName = tail.slice(0, slash);
-        const relPath = tail.slice(slash + 1);
-        if (bundleName === "internal")
+        if (!imageExts.has(lowerExt))
           return origDownload(id, url, ext, options, onComplete);
         const bundleVers =
           downloader.bundleVers ?? client._CCSettings?.bundleVers;
-        const bundleVer =
-          bundleVers && Object.prototype.hasOwnProperty.call(bundleVers, bundleName)
-            ? bundleVers[bundleName]
-            : undefined;
-        const bundle = activeIndex.bundles.get(bundleName);
+        const parsed = parsePublicImage(url, bundleVers);
+        if (!parsed) return origDownload(id, url, ext, options, onComplete);
+        const bundle = activeIndex.bundles.get(parsed.bundleName);
         const entry =
-          bundle && bundleVer === bundle.version
-            ? bundle.files.get(relPath)
+          bundle && parsed.bundleVersion === bundle.version
+            ? bundle.files.get(parsed.relativePath)
             : undefined;
         if (!entry || !globalThis.crypto?.subtle)
           return origDownload(id, url, ext, options, onComplete);
+        const pageAbort = client.__xyzwH5Abort?.signal;
+        if (pageAbort?.aborted) return;
         let done = false;
         const fallbackOnce = () => {
-          if (done) return;
+          if (done || pageAbort?.aborted) return;
           done = true;
           fallbacks += 1;
           scheduleAssetStatus();
           origDownload(id, url, ext, options, onComplete);
         };
         void (async () => {
+          let blobUrl: string | null = null;
+          const onPageAbort = () => {
+            done = true;
+            if (blobUrl) {
+              URL.revokeObjectURL(blobUrl);
+              blobUrl = null;
+            }
+          };
+          pageAbort?.addEventListener("abort", onPageAbort, { once: true });
           try {
-            const res = await fetch(entry.url, {
-              method: "GET",
-              credentials: "same-origin",
-              redirect: "error",
-            });
-            if (!res.ok) return fallbackOnce();
-            const buf = await res.arrayBuffer();
-            if (buf.byteLength !== entry.bytes) return fallbackOnce();
-            const digest = new Uint8Array(
-              await crypto.subtle.digest("SHA-256", buf),
+            // Tier 1: KTX2 variant via same-origin Basis Worker when GPU supports S3TC/ETC2
+            if (entry.ktx2 && ktx2Cap && !ktx2Disabled) {
+              try {
+                const ktxBuf = await fetchVerifiedBytes(
+                  entry.ktx2.url,
+                  entry.ktx2.bytes,
+                  entry.ktx2.sha256,
+                  pageAbort,
+                );
+                if (done || pageAbort?.aborted) return;
+                if (ktxBuf) {
+                  const decoded = await decodeKtx2InWorker(
+                    ktxBuf,
+                    ktx2Cap.basisFormat,
+                  );
+                  if (done || pageAbort?.aborted) return;
+                  pageAbort?.removeEventListener("abort", onPageAbort);
+                  done = true;
+                  hits += 1;
+                  ktx2Hits += 1;
+                  scheduleAssetStatus();
+                  onComplete?.(null, {
+                    _data: new Uint8Array(decoded.data),
+                    _compressed: true,
+                    width: decoded.width,
+                    height: decoded.height,
+                    _xyzwPixelFormat: ktx2Cap.cocosPixelFormat,
+                  });
+                  return;
+                }
+              } catch {
+                // Fall through to Tier 2 (verified same-release PNG/WebP/JPEG).
+              }
+            }
+            if (done || pageAbort?.aborted) return;
+            // Tier 2: Verified same-release PNG/WebP/JPEG shared object
+            const buf = await fetchVerifiedBytes(
+              entry.url,
+              entry.bytes,
+              entry.sha256,
+              pageAbort,
             );
-            let hex = "";
-            for (let i = 0; i < digest.length; i += 1)
-              hex += digest[i]!.toString(16).padStart(2, "0");
-            if (hex !== entry.sha256) return fallbackOnce();
+            if (done || pageAbort?.aborted) return;
+            if (!buf) return fallbackOnce();
             const mimeType =
               entry.format === "jpeg"
                 ? "image/jpeg"
                 : entry.format === "webp"
                   ? "image/webp"
                   : "image/png";
-            const blobUrl = URL.createObjectURL(
+            blobUrl = URL.createObjectURL(
               new Blob([buf], { type: mimeType }),
             );
             const img = new Image();
             img.onload = () => {
-              URL.revokeObjectURL(blobUrl);
-              if (done) return;
+              pageAbort?.removeEventListener("abort", onPageAbort);
+              if (blobUrl) {
+                URL.revokeObjectURL(blobUrl);
+                blobUrl = null;
+              }
+              if (done || pageAbort?.aborted) return;
               done = true;
               hits += 1;
               scheduleAssetStatus();
               onComplete?.(null, img);
             };
             img.onerror = () => {
-              URL.revokeObjectURL(blobUrl);
+              pageAbort?.removeEventListener("abort", onPageAbort);
+              if (blobUrl) {
+                URL.revokeObjectURL(blobUrl);
+                blobUrl = null;
+              }
               fallbackOnce();
             };
             img.src = blobUrl;
           } catch {
+            pageAbort?.removeEventListener("abort", onPageAbort);
+            if (blobUrl) {
+              URL.revokeObjectURL(blobUrl);
+              blobUrl = null;
+            }
             fallbackOnce();
           }
         })();
@@ -1389,4 +1720,103 @@ export function installH5Gestures() {
       typeof g.y !== "number" || !Number.isFinite(g.y) || g.y < 0 || g.y > 1) return;
     replay({ pointerId: g.pointerId, device: g.device, phase: g.phase, x: g.x, y: g.y });
   });
+}
+
+// Serialized as /game/basis-worker.js; decodes verified KTX2 buffers off the main thread.
+function basisWorkerMain() {
+  const scope = self as unknown as {
+    importScripts: (...urls: string[]) => void;
+    BASIS?: (opts?: Record<string, unknown>) => Promise<{
+      initializeBasis: () => void;
+      KTX2File: new (data: Uint8Array) => {
+        isValid: () => boolean;
+        getWidth: () => number;
+        getHeight: () => number;
+        startTranscoding: () => boolean;
+        getImageTranscodedSizeInBytes: (
+          level: number,
+          layer: number,
+          face: number,
+          format: number,
+        ) => number;
+        transcodeImage: (
+          dst: Uint8Array,
+          level: number,
+          layer: number,
+          face: number,
+          format: number,
+          unused: number,
+          channel0: number,
+          channel1: number,
+        ) => boolean;
+        close: () => void;
+        delete: () => void;
+      };
+    }>;
+    postMessage: (msg: unknown, transfer?: Transferable[]) => void;
+    onmessage: ((event: MessageEvent) => void) | null;
+  };
+  type BasisMod = Awaited<ReturnType<NonNullable<typeof scope.BASIS>>>;
+  let readyPromise: Promise<BasisMod> | null = null;
+  function ensureBasis(): Promise<BasisMod> {
+    if (readyPromise) return readyPromise;
+    readyPromise = (async () => {
+      scope.importScripts("/game/basis/basis_transcoder.js");
+      if (typeof scope.BASIS !== "function") {
+        throw new Error("BASIS loader unavailable");
+      }
+      const mod = await scope.BASIS({
+        locateFile: () => "/game/basis/basis_transcoder.wasm",
+      });
+      mod.initializeBasis();
+      return mod;
+    })();
+    return readyPromise;
+  }
+  scope.onmessage = async (event: MessageEvent) => {
+    const req = event.data as {
+      id?: number;
+      buffer?: ArrayBuffer;
+      targetFormat?: number;
+    };
+    const id = req?.id;
+    if (
+      typeof id !== "number" ||
+      !req.buffer ||
+      Object.prototype.toString.call(req.buffer) !== "[object ArrayBuffer]" ||
+      typeof req.targetFormat !== "number"
+    ) {
+      return;
+    }
+    let ktx: InstanceType<BasisMod["KTX2File"]> | null = null;
+    try {
+      const mod = await ensureBasis();
+      ktx = new mod.KTX2File(new Uint8Array(req.buffer));
+      if (!ktx.isValid()) throw new Error("invalid ktx2");
+      const width = ktx.getWidth();
+      const height = ktx.getHeight();
+      if (!width || !height || !ktx.startTranscoding()) {
+        throw new Error("transcode init failed");
+      }
+      const size = ktx.getImageTranscodedSizeInBytes(0, 0, 0, req.targetFormat);
+      if (!size || size <= 0) throw new Error("invalid transcoded size");
+      const dst = new Uint8Array(size);
+      if (!ktx.transcodeImage(dst, 0, 0, 0, req.targetFormat, 0, -1, -1)) {
+        throw new Error("transcode failed");
+      }
+      scope.postMessage(
+        { id, ok: true, width, height, data: dst.buffer },
+        [dst.buffer],
+      );
+    } catch {
+      scope.postMessage({ id, ok: false });
+    } finally {
+      try {
+        ktx?.close();
+        ktx?.delete();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  };
 }

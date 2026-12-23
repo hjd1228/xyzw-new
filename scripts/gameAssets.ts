@@ -48,7 +48,7 @@ async function main(args: string[]) {
   }
   if (command === "sample") {
     check(!input);
-    mkdirSync(root, { mode: 0o750 }); // Never grant approval inside an existing store.
+    mkdirSync(root, { mode: 0o710 }); // Never grant approval inside an existing store.
     const { a, b } = sampleSources(root);
     return [a, b].map((index) => ({
       releaseId: index.releaseId,
@@ -74,6 +74,8 @@ async function main(args: string[]) {
       "rollback",
       "enable",
       "disable",
+      "enable-ktx2",
+      "disable-ktx2",
       "revoke",
     ].includes(command),
   );
@@ -105,6 +107,12 @@ async function main(args: string[]) {
       });
     if (command === "rollback")
       return store.change(Number(rev), { op: "rollback" });
+    if (command === "enable-ktx2" || command === "disable-ktx2") {
+      return store.change(Number(rev), {
+        op: "mapping",
+        variantsEnabled: command === "enable-ktx2",
+      });
+    }
     return store.change(Number(rev), {
       op: "mapping",
       enabled: command === "enable",

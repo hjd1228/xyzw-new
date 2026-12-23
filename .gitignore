@@ -43,6 +43,7 @@ screenshots/
 *.db-*
 *.sqlite-*
 *.sqlite3-*
+/data/
 apps/api/data/
 
 # 运行日志与测试报告产物

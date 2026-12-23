@@ -11,6 +11,7 @@ import {
 } from "../../plugins/errorHandler.js";
 import { response } from "../auth/auth.routes.js";
 import { AssetFailure } from "./files.js";
+import { detectKtx2Encoder, type Ktx2Runner, type Ktx2ToolName } from "./ktx2Transcode.js";
 import { GameAssetStore, emptyAssetState } from "./store.js";
 
 const unavailable = () =>
@@ -34,12 +35,24 @@ export function gameAssetRoutes(
   instance: FastifyInstance,
   root: string | undefined,
   activeWindows: () => boolean,
+  options: {
+    remoteSyncEnabled?: boolean;
+    ktx2Encoder?: Ktx2ToolName | null;
+    remoteFetch?: typeof fetch;
+    ktx2Runner?: Ktx2Runner;
+  } = {},
 ) {
   const app = instance.withTypeProvider<ZodTypeProvider>();
   function open() {
     if (!root) return;
     try {
-      return new GameAssetStore(root, { activeWindows });
+      return new GameAssetStore(root, {
+        activeWindows,
+        remoteSyncEnabled: options.remoteSyncEnabled,
+        ktx2Encoder: options.ktx2Encoder,
+        remoteFetch: options.remoteFetch,
+        ktx2Runner: options.ktx2Runner,
+      });
     } catch {
       // Do not take down account, lease or game routes with the optional store.
       instance.log.error("共享资源目录不可用，已停止资源映射");
@@ -47,7 +60,14 @@ export function gameAssetRoutes(
     }
   }
   const store = open();
-  if (store) app.addHook("onClose", async () => store.close());
+  if (store) {
+    app.addHook("onClose", async () => store.close());
+    if (options.ktx2Encoder === undefined) {
+      void detectKtx2Encoder()
+        .then((probe) => store.setKtx2Encoder(probe.tool))
+        .catch(() => {});
+    }
+  }
   const service = () => {
     if (!store) throw unavailable();
     return store;
@@ -149,6 +169,50 @@ export function gameAssetRoutes(
       const job = managed(() => service().catalog.job(req.params.jobId));
       if (!job) throw missing();
       return success(req, job);
+    },
+  );
+  app.get(
+    admin + "/upstream",
+    {
+      config: { admin: true, auditRead: true, ...accountRateLimit(10) },
+      schema: {
+        querystring: empty,
+        response: response(c.GameAssetUpstreamSchema),
+      },
+    },
+    async (req) => {
+      try {
+        return success(req, await service().inspectUpstream());
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        if (error instanceof AssetFailure) {
+          if (error.reason === "storage" || error.reason === "capacity")
+            throw unavailable();
+          throw conflict();
+        }
+        throw unavailable();
+      }
+    },
+  );
+  app.post(
+    admin + "/sync",
+    {
+      config: { admin: true, recheckAfterBody: true, ...accountRateLimit(5) },
+      schema: {
+        headers,
+        querystring: empty,
+        body: c.GameAssetRemoteSyncRequestSchema,
+        response: response(c.GameAssetJobSchema),
+      },
+    },
+    async (req) => {
+      const reviewer = req.actorId
+        ? `admin-${req.actorId.slice(0, 12)}`
+        : "admin-web";
+      return success(
+        req,
+        managed(() => service().startRemoteSync(req.body, reviewer, req.id)),
+      );
     },
   );
   app.post(
@@ -269,7 +333,11 @@ export function gameAssetRoutes(
         managed(() =>
           service().change(
             req.body.revision,
-            { op: "mapping", enabled: req.body.enabled },
+            {
+              op: "mapping",
+              enabled: req.body.enabled,
+              variantsEnabled: req.body.variantsEnabled,
+            },
             req.id,
           ),
         ),

@@ -7,13 +7,17 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   statfsSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { GameAssetJob } from "@xyzw/contracts";
+import {
+  GameAssetObjectParamsSchema,
+  type GameAssetJob,
+} from "@xyzw/contracts";
 
 type Failure = NonNullable<GameAssetJob["reason"]>;
 export class AssetFailure extends Error {
@@ -31,7 +35,7 @@ export function digest(bytes: Buffer | string) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 export const maxImage = 16 * 1024 * 1024;
-export const maxBatch = 512 * 1024 * 1024;
+export const maxBatch = 2 * 1024 * 1024 * 1024;
 export const maxManifest = 8 * 1024 * 1024;
 export const defaultReserve = 256 * 1024 * 1024;
 export function freeBytes(root: string) {
@@ -41,19 +45,24 @@ export function freeBytes(root: string) {
 
 // Treat the configured parent as the trust boundary. Reject links at the
 // store itself and at every component below it, including the final filename.
-export function storageRoot(input: string, create = false) {
+export function storageRoot(input: string, create = false, mode = 0o710) {
   check(isAbsolute(input) && resolve(input) !== sep && !input.includes("\0"));
-  if (create) mkdirSync(input, { recursive: true, mode: 0o750 });
+  if (create) mkdirSync(input, { recursive: true, mode });
   check(lstatSync(input).isDirectory());
   return realpathSync(input);
 }
-export function directory(root: string, sub: string, create = false) {
+export function directory(
+  root: string,
+  sub: string,
+  create = false,
+  mode = 0o700,
+) {
   let path = root;
   for (const segment of sub.split("/")) {
     check(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(segment));
     path = join(path, segment);
     if (create && !lstatSync(path, { throwIfNoEntry: false }))
-      mkdirSync(path, { recursive: true, mode: 0o750 });
+      mkdirSync(path, { recursive: true, mode });
     check(lstatSync(path).isDirectory());
   }
   check(realpathSync(path) === path);
@@ -164,4 +173,25 @@ export function parseJson(bytes: Buffer): unknown {
 }
 export function readJson(root: string, name: string, limit = maxManifest) {
   return parseJson(readFile(root, name, limit));
+}
+
+export function scanUnreferencedObjects(root: string, keep: Set<string>) {
+  const objects: string[] = [];
+  let bytes = 0;
+  const dir = directory(root, "objects");
+  for (const prefix of readdirSync(dir)) {
+    if (!/^[0-9a-f]{2}$/.test(prefix)) continue;
+    for (const file of readdirSync(directory(dir, prefix))) {
+      if (
+        keep.has(file) ||
+        !GameAssetObjectParamsSchema.safeParse({ prefix, file }).success
+      )
+        continue;
+      const stat = lstatSync(filePath(dir, prefix + "/" + file));
+      if (!stat.isFile() || stat.nlink !== 1) continue;
+      bytes += stat.size;
+      objects.push(file);
+    }
+  }
+  return { objects: objects.sort(), bytes };
 }

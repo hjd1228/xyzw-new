@@ -59,6 +59,10 @@ const envSchema = z
           !path.includes("\0") && isAbsolute(path) && resolve(path) !== sep,
       )
       .optional(),
+    GAME_ASSETS_REMOTE_SYNC: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     H5_FEATURE_MANIFEST: z.string().trim().min(1).optional(),
     IMPORT_ALLOWED_HOSTS: z
       .string()

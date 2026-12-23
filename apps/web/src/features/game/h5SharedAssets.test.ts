@@ -208,4 +208,157 @@ test("loadSharedImageWithSingleFallback verifies bytes & sha256 and falls back a
     fallbackUrl,
     "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png"
   );
+
+  // 3. Timeout triggers single fallback with reason "timeout"
+  const timeoutResult = await loadSharedImageWithSingleFallback({
+    originalUrl: "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+    sharedEntry,
+    timeoutMs: 25,
+    fetchFn: ((_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError")),
+          { once: true }
+        );
+      })) as typeof fetch,
+    digestHex,
+    decodeImage: async () => "should-not-decode",
+    fallbackLoad: async (url) => {
+      fallbackCalls += 1;
+      fallbackUrl = url;
+      return "timeout-origin-image";
+    },
+  });
+  assert.equal(timeoutResult.source, "fallback");
+  assert.equal(timeoutResult.fallbackReason, "timeout");
+  assert.equal(timeoutResult.value, "timeout-origin-image");
+  assert.equal(fallbackCalls, 2);
+
+  // 4. Caller abort stops cleanly without triggering origin fallback
+  const callerAbort = new AbortController();
+  const abortPromise = loadSharedImageWithSingleFallback({
+    originalUrl: "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+    sharedEntry,
+    signal: callerAbort.signal,
+    timeoutMs: 5000,
+    fetchFn: ((_url: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true }
+        );
+      })) as typeof fetch,
+    digestHex,
+    decodeImage: async () => "should-not-decode",
+    fallbackLoad: async () => {
+      fallbackCalls += 1;
+      return "should-not-fallback";
+    },
+  });
+  callerAbort.abort();
+  await assert.rejects(abortPromise);
+  assert.equal(fallbackCalls, 2);
+});
+
+test("V11 two-tier KTX2 loader uses KTX2 when valid, falls back to same-release PNG on KTX2 failure, and falls back once to origin if both fail", async () => {
+  const KTX2_BYTES = new Uint8Array([0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb]);
+  const KTX2_SHA = createHash("sha256").update(KTX2_BYTES).digest("hex");
+  const ktxIndex: GameAssetIndex = {
+    ...SAMPLE_INDEX,
+    bundles: [
+      {
+        name: "game",
+        version: "abc123",
+        files: [
+          {
+            path: "native/01/hero.png",
+            format: "png",
+            sha256: PNG_SHA256,
+            bytes: PNG_BYTES.byteLength,
+            variants: [
+              {
+                format: "ktx2",
+                encoding: "etc1s",
+                sha256: KTX2_SHA,
+                bytes: KTX2_BYTES.byteLength,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const resolver = createSharedImageAssetResolver(
+    ktxIndex,
+    DEFAULT_H5_ASSET_TARGET,
+    { game: "abc123" },
+  );
+  const entry = resolver(
+    "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+  )!;
+  const ktxUrl = `/game-assets/objects/${KTX2_SHA.slice(0, 2)}/${KTX2_SHA}.ktx2`;
+  const digestHex = async (buf: ArrayBuffer) =>
+    createHash("sha256").update(Buffer.from(buf)).digest("hex");
+
+  // 1. Valid KTX2 hit
+  let originCalls = 0;
+  const ktxOk = await loadSharedImageWithSingleFallback({
+    originalUrl: "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+    sharedEntry: entry,
+    fetchFn: (async (url: unknown) =>
+      url === ktxUrl
+        ? new Response(KTX2_BYTES, { status: 200 })
+        : new Response(PNG_BYTES, { status: 200 })) as typeof fetch,
+    digestHex,
+    decodeKtx2: async (bytes) => `ktx2:${bytes.byteLength}`,
+    decodeImage: async (bytes) => `png:${bytes.byteLength}`,
+    fallbackLoad: async () => {
+      originCalls += 1;
+      return "origin";
+    },
+  });
+  assert.equal(ktxOk.source, "ktx2");
+  assert.equal(ktxOk.value, `ktx2:${KTX2_BYTES.byteLength}`);
+  assert.equal(originCalls, 0);
+
+  // 2. KTX2 decode failure falls back to same-release verified PNG (not origin)
+  const ktxFallbackToPng = await loadSharedImageWithSingleFallback({
+    originalUrl: "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+    sharedEntry: entry,
+    fetchFn: (async (url: unknown) =>
+      url === ktxUrl
+        ? new Response(KTX2_BYTES, { status: 200 })
+        : new Response(PNG_BYTES, { status: 200 })) as typeof fetch,
+    digestHex,
+    decodeKtx2: async () => {
+      throw new Error("worker failed");
+    },
+    decodeImage: async (bytes) => `png:${bytes.byteLength}`,
+    fallbackLoad: async () => {
+      originCalls += 1;
+      return "origin";
+    },
+  });
+  assert.equal(ktxFallbackToPng.source, "shared");
+  assert.equal(ktxFallbackToPng.value, `png:${PNG_BYTES.byteLength}`);
+  assert.equal(originCalls, 0);
+
+  // 3. Both KTX2 and same-release PNG missing -> falls back once to origin
+  const bothMissing = await loadSharedImageWithSingleFallback({
+    originalUrl: "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png",
+    sharedEntry: entry,
+    fetchFn: (async () => new Response("", { status: 404 })) as typeof fetch,
+    digestHex,
+    decodeKtx2: async () => "ktx2",
+    decodeImage: async () => "png",
+    fallbackLoad: async () => {
+      originCalls += 1;
+      return "origin-once";
+    },
+  });
+  assert.equal(bothMissing.source, "fallback");
+  assert.equal(bothMissing.value, "origin-once");
+  assert.equal(originCalls, 1);
 });

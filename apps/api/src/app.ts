@@ -153,7 +153,9 @@ export function buildApp(
       async (req) => success(req, { items: assets.features }),
     );
     h5AuthRoutes(api, tasks, env.NODE_ENV === "production");
-    gameAssetRoutes(api, env.GAME_ASSETS_ROOT, tasks.hasH5Players);
+    gameAssetRoutes(api, env.GAME_ASSETS_ROOT, tasks.hasH5Players, {
+      remoteSyncEnabled: env.GAME_ASSETS_REMOTE_SYNC,
+    });
     accountRoutes(
       api,
       db,
