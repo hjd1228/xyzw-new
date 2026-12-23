@@ -28,6 +28,7 @@ const MORE_ACTION_ITEMS: readonly {
   { actionId: "lineup", label: "云端阵容" },
   { actionId: "push", label: "推图" },
   { actionId: "monthly", label: "月度任务" },
+  { actionId: "arena", label: "竞技场" },
   { actionId: "club-pvp", label: "切磋/俱乐部" },
   { actionId: "salt-report", label: "盐场战报" },
   { actionId: "camp", label: "营地挑战" },

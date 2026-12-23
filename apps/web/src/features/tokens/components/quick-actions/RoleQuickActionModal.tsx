@@ -12,6 +12,7 @@ import {
   SwitchServerContent,
 } from "./CoreQuickActionsContent";
 import { H5LaunchModalContent } from "./H5LaunchModalContent";
+import { ArenaQuickContent } from "./arena/ArenaQuickContent";
 import type { RoleSummary } from "@xyzw/contracts";
 
 export type RoleQuickActionId =
@@ -19,6 +20,7 @@ export type RoleQuickActionId =
   | "lineup"
   | "push"
   | "monthly"
+  | "arena"
   | "resource-use"
   | "switch-server"
   | "logs"
@@ -47,6 +49,11 @@ const ACTION_META: Record<
     title: "月度任务",
     subtitle: "钓鱼 320 / 竞技场 240",
     maxWidth: "sm:max-w-[620px]",
+  },
+  arena: {
+    title: "竞技场",
+    subtitle: "榜单 / 策略选敌 / 对战记录",
+    maxWidth: "sm:max-w-[840px]",
   },
   "club-pvp": {
     title: "切磋",
@@ -124,6 +131,9 @@ export function RoleQuickActionModal({
       {actionId === "push" && <PushStageContent role={role} onClose={onClose} />}
       {actionId === "monthly" && (
         <MonthlyTaskContent key={role.id} role={role} onClose={onClose} />
+      )}
+      {actionId === "arena" && (
+        <ArenaQuickContent key={role.id} role={role} onClose={onClose} />
       )}
       {actionId === "resource-use" && (
         <ResourceConsumeContent key={role.id} role={role} onClose={onClose} />

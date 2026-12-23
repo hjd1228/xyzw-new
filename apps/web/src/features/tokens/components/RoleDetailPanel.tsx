@@ -22,12 +22,7 @@ import {
   Settings,
   ShieldAlert,
   SlidersHorizontal,
-  Swords,
-  Ticket,
-  Trash2,
-  TrendingUp,
-  Users,
-  X,
+  Swords, Ticket, Trash2, TrendingUp, Trophy, Users, X,
 } from "lucide-react";
 import type { ResourceKey, RoleSummary } from "@xyzw/contracts";
 import { Badge } from "@/components/ui/Badge";
@@ -108,6 +103,7 @@ const MONSTER_QUICK_FEATURES: readonly QuickFeatureButton[] = [
   { actionId: "lineup", label: "云端阵容", icon: Users },
   { actionId: "push", label: "推图", icon: Compass, badge: "NEW" },
   { actionId: "monthly", label: "月度任务", icon: CalendarDays },
+  { actionId: "arena", label: "竞技场", icon: Trophy },
   { actionId: "club-pvp", label: "切磋/俱乐部", icon: Swords },
   { actionId: "salt-report", label: "盐场战报", icon: BarChart3 },
   { actionId: "camp", label: "营地挑战", icon: Home },

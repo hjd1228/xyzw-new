@@ -27,11 +27,7 @@ import {
   RefreshCw,
   Settings,
   ShieldAlert,
-  Swords,
-  Ticket,
-  Trash2,
-  TrendingUp,
-  Users,
+  Swords, Ticket, Trash2, TrendingUp, Trophy, Users,
 } from "lucide-react";
 import type { ResourceKey, RoleSummary } from "@xyzw/contracts";
 import { Badge } from "@/components/ui/Badge";
@@ -95,7 +91,8 @@ const QUICK_FEATURES: QuickFeatureItem[] = [
   { actionId: "resource-use", label: "资源消耗", icon: TrendingUp },
   { actionId: "monthly", label: "月度任务", icon: CalendarDays },
   { actionId: "weird-tower", label: "怪异塔", icon: Layers },
-  { actionId: "club-pvp", label: "切磋/竞技场", icon: Swords },
+  { actionId: "arena", label: "竞技场", icon: Trophy },
+  { actionId: "club-pvp", label: "切磋/俱乐部", icon: Swords },
   { actionId: "camp", label: "营地挑战", icon: Home },
   { actionId: "apex", label: "逐鹿盐山", icon: Mountain },
   { actionId: "logs", label: "日志", icon: FileText },

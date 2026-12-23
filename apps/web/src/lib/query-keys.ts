@@ -84,6 +84,10 @@ export const queryKeys = {
   gamePeachLive: (roleId: string) => ["game", roleId, "peach", "live"] as const,
   gameContacts: (roleId: string, source: string, targetId?: number) =>
     ["game", roleId, "contacts", source, targetId ?? "list"] as const,
+  gameArenaPreferences: (roleId: string) =>
+    ["game", roleId, "arena", "preferences"] as const,
+  gameArenaRecords: (roleId: string) =>
+    ["game", roleId, "arena", "records"] as const,
   adminUsers: ["admin", "users"] as const,
   adminInvites: ["admin", "invites"] as const,
   adminActivationCodes: ["admin", "activation-codes"] as const,

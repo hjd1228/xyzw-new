@@ -22,3 +22,4 @@ export * from "./resourceBatches.js";
 
 export * from "./gameAssets.js";
 export * from "./automation.js";
+export * from "./arena/arenaWorkspace.js";
