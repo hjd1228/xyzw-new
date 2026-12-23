@@ -1,10 +1,13 @@
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
+  Calendar,
+  CheckCircle2,
   Clock,
   Coins,
   Flame,
   Gift,
+  PlayCircle,
   PlusCircle,
   RefreshCw,
   Settings,
@@ -24,10 +27,10 @@ import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
 import { ResourceLogsSection } from "@/features/game/components/ResourceLogsSection";
 import {
   ResourceBatchCard,
+  ResourceBatchReceiptsSlot,
   useResourceBatchController,
 } from "@/features/game/components/ResourceBatchCard";
 import { isResourceBatchStartLocked } from "@/features/game/resourceBatches";
-import { OperationLogsSection } from "@/features/task-control/components/OperationLogsSection";
 import {
   CORE_ASSET_METRICS,
   GROWTH_MATERIAL_METRICS,
@@ -105,27 +108,22 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
     tone: "ok" | "warn" | "danger";
     message: string;
   } | null>(null);
-  const [activeBatchId, setActiveBatchId] = useState("");
-  const [clearDateToken, setClearDateToken] = useState(0);
-  const [opLogsRefreshToken, setOpLogsRefreshToken] = useState(0);
   const [showReceipts, setShowReceipts] = useState(false);
   const batchCardRef = useRef<HTMLDivElement | null>(null);
   const opLogsRef = useRef<HTMLDivElement | null>(null);
 
-  const { viewState: batchState, controllerRef: batchControllerRef } =
-    useResourceBatchController({
-      roleId: role.id,
-      onBatchStarted: (batch) => {
-        setActiveBatchId(batch.batchId);
-        setClearDateToken((n) => n + 1);
-        setOpLogsRefreshToken((n) => n + 1);
-        setShowReceipts(true);
-      },
-      onBatchTerminal: (batch) => {
-        setActiveBatchId((prev) => prev || batch.batchId);
-        setOpLogsRefreshToken((n) => n + 1);
-      },
-    });
+  const {
+    viewState: batchState,
+    controllerRef: batchControllerRef,
+    receipts,
+    bindReceipts,
+    clearReceiptsFilter,
+  } = useResourceBatchController({
+    roleId: role.id,
+    onBatchStarted: () => {
+      setShowReceipts(true);
+    },
+  });
   const batchStartLocked = isResourceBatchStartLocked(batchState);
 
   const resourceMap = useMemo(() => {
@@ -150,6 +148,91 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
     arenaProgress !== null
       ? Math.min(100, Math.round((arenaProgress / ARENA_TARGET) * 100))
       : 0;
+
+  const monthPeriod = useMemo(() => {
+    if (monthlyRes?.period) {
+      return {
+        day: monthlyRes.period.day,
+        days: monthlyRes.period.days,
+        remainingDays: Math.max(0, monthlyRes.period.days - monthlyRes.period.day),
+      };
+    }
+    const now = new Date();
+    const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const day = now.getDate();
+    return { day, days, remainingDays: Math.max(0, days - day) };
+  }, [monthlyRes?.period]);
+
+  const handleOneClickFullMonthly = (kind: "fish" | "arena") => {
+    setNotice(null);
+    if (kind === "fish") {
+      const targetCount =
+        fishRemaining !== null && fishRemaining > 0
+          ? fishRemaining
+          : parseDailyStrictInt(fishFill, 1, 320);
+      if (targetCount === null || targetCount <= 0) {
+        setNotice({
+          tone: "warn",
+          message:
+            fishRemaining === 0
+              ? "本月钓鱼任务已满额（320 / 320）。"
+              : "请输入有效的钓鱼补齐次数（1–320）。",
+        });
+        return;
+      }
+      setFishFill(String(targetCount));
+      const ok =
+        batchControllerRef.current?.requestConfirmation({
+          actionId: "monthly.fill",
+          fish: targetCount,
+          arena: 0,
+        }) ?? false;
+      if (ok) {
+        batchCardRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest",
+        });
+      }
+      return;
+    }
+
+    if (monthlyRes?.period?.arenaOpen === false) {
+      setNotice({
+        tone: "warn",
+        message: "当前处于竞技场休赛时段（每日 06:00–22:00 开放）。",
+      });
+      return;
+    }
+    const targetCount =
+      arenaRemaining !== null && arenaRemaining > 0
+        ? arenaRemaining
+        : parseDailyStrictInt(arenaFill, 1, 240);
+    if (targetCount === null || targetCount <= 0) {
+      setNotice({
+        tone: "warn",
+        message:
+          arenaRemaining === 0
+            ? "本月竞技场任务已满额（240 / 240）。"
+            : "请输入有效的竞技场补齐次数（1–240）。",
+      });
+      return;
+    }
+    const parsedTeamId = teamId ? parseDailyStrictInt(teamId, 1, 6) : undefined;
+    setArenaFill(String(targetCount));
+    const ok =
+      batchControllerRef.current?.requestConfirmation({
+        actionId: "monthly.fill",
+        fish: 0,
+        arena: targetCount,
+        ...(typeof parsedTeamId === "number" ? { teamId: parsedTeamId } : {}),
+      }) ?? false;
+    if (ok) {
+      batchCardRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  };
 
   const hangupPct =
     hangupState && hangupState.hangUpTime > 0
@@ -232,9 +315,7 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
   };
 
   const handleViewBatchReceipts = (batchId: string) => {
-    setActiveBatchId(batchId);
-    setClearDateToken((n) => n + 1);
-    setOpLogsRefreshToken((n) => n + 1);
+    bindReceipts(batchId);
     setShowReceipts(true);
     setTimeout(() => {
       opLogsRef.current?.scrollIntoView({
@@ -302,230 +383,372 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
 
       <DailyTaskStatusCard roleId={role.id} compact />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        {/* 1. 真实月度任务进度与受控补齐 */}
-        <Panel className="flex flex-col justify-between p-4 gap-4 lg:col-span-2">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink-primary)]">
-                <span>月度任务进度</span>
+      {/* 1. 月度任务（怪兽脚本风格：本月进度概览 + 01 钓鱼 + 02 竞技场 + 执行日志） */}
+      <div className="space-y-4">
+        {/* Card 1: 任务概览 / 本月进度 */}
+        <Panel className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-[12px] font-semibold text-[var(--accent-primary)]">
+                任务概览
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                <h3 className="text-[18px] font-bold tracking-tight text-[var(--ink-primary)]">
+                  本月进度
+                </h3>
                 {monthlyRes?.period && (
-                  <>
-                    <Badge tone="neutral" className="font-mono">
-                      {monthlyRes.period.date}（第 {monthlyRes.period.day}/
-                      {monthlyRes.period.days} 天）
-                    </Badge>
-                    <Badge tone={monthlyRes.period.arenaOpen ? "ok" : "warn"}>
-                      {monthlyRes.period.arenaOpen ? "竞技场开放" : "竞技场休赛"}
-                    </Badge>
-                  </>
+                  <Badge tone={monthlyRes.period.arenaOpen ? "ok" : "warn"}>
+                    {monthlyRes.period.arenaOpen ? "竞技场开放" : "竞技场休赛"}
+                  </Badge>
                 )}
               </div>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={actionMutation.isPending}
-                onClick={() => void handleQueryMonthly()}
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${actionMutation.isPending ? "animate-spin" : ""}`}
-                />
-                查询实时进度
-              </Button>
             </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="rounded-[12px] bg-[var(--surface-fill)]/55 p-3 space-y-2">
-                <div className="flex justify-between text-[13px]">
-                  <span className="text-[var(--ink-secondary)]">月度钓鱼</span>
-                  <span className="font-mono font-semibold text-[var(--ink-primary)] tabular-nums">
-                    {fishProgress !== null
-                      ? `${fishProgress} / ${FISH_TARGET} (${fishPct}%)`
-                      : `— / ${FISH_TARGET}`}
-                  </span>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
-                  <div
-                    className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-300"
-                    style={{ width: `${fishPct}%` }}
-                  />
-                </div>
-                {fishRemaining !== null && (
-                  <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
-                    <span>本月剩余 {fishRemaining} 次</span>
-                    {fishRemaining > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setFishFill(String(fishRemaining))}
-                        className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline"
-                      >
-                        填入剩余
-                      </button>
-                    )}
-                  </div>
-                )}
-                <div className="flex items-center gap-2 pt-1">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={320}
-                    value={fishFill}
-                    onChange={(e) => setFishFill(e.target.value)}
-                    aria-label="本次钓鱼补齐上限"
-                    className="h-8 font-mono text-xs"
-                  />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={batchStartLocked}
-                    onClick={() => handleRequestFillMonthly("fish")}
-                  >
-                    钓鱼补齐
-                  </Button>
-                </div>
-              </div>
-
-              <div className="rounded-[12px] bg-[var(--surface-fill)]/55 p-3 space-y-2">
-                <div className="flex justify-between text-[13px]">
-                  <span className="text-[var(--ink-secondary)]">月度竞技场</span>
-                  <span className="font-mono font-semibold text-[var(--ink-primary)] tabular-nums">
-                    {arenaProgress !== null
-                      ? `${arenaProgress} / ${ARENA_TARGET} (${arenaPct}%)`
-                      : `— / ${ARENA_TARGET}`}
-                  </span>
-                </div>
-                <div className="h-2 overflow-hidden rounded-full bg-[var(--surface-panel)]">
-                  <div
-                    className="h-full rounded-full bg-[var(--status-ok-fill)] transition-[width] duration-300"
-                    style={{ width: `${arenaPct}%` }}
-                  />
-                </div>
-                {arenaRemaining !== null && (
-                  <div className="flex items-center justify-between text-[11px] text-[var(--ink-secondary)]">
-                    <span>
-                      {monthlyRes?.period?.arenaOpen === false
-                        ? "当前休赛（06:00–22:00 开放）"
-                        : `本月剩余 ${arenaRemaining} 次`}
-                    </span>
-                    {arenaRemaining > 0 && monthlyRes?.period?.arenaOpen !== false && (
-                      <button
-                        type="button"
-                        onClick={() => setArenaFill(String(arenaRemaining))}
-                        className="cursor-pointer font-medium text-[var(--accent-primary)] hover:underline"
-                      >
-                        填入剩余
-                      </button>
-                    )}
-                  </div>
-                )}
-                <div className="flex items-center gap-1.5 pt-1">
-                  <Input
-                    type="number"
-                    min={1}
-                    max={240}
-                    disabled={monthlyRes?.period?.arenaOpen === false}
-                    value={arenaFill}
-                    onChange={(e) => setArenaFill(e.target.value)}
-                    aria-label="本次竞技场补齐上限"
-                    className="h-8 w-20 font-mono text-xs"
-                  />
-                  <select
-                    aria-label="月度竞技场临时切换卡槽"
-                    disabled={monthlyRes?.period?.arenaOpen === false}
-                    value={teamId}
-                    onChange={(e) => setTeamId(e.target.value)}
-                    className="h-8 min-w-[88px] shrink-0 whitespace-nowrap rounded-[8px] bg-[var(--surface-panel)] px-2 text-xs text-[var(--ink-primary)]"
-                  >
-                    <option value="">原卡槽</option>
-                    {[1, 2, 3, 4, 5, 6].map((slot) => (
-                      <option key={slot} value={String(slot)}>
-                        {slot} 号槽
-                      </option>
-                    ))}
-                  </select>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={
-                      batchStartLocked ||
-                      monthlyRes?.period?.arenaOpen === false
-                    }
-                    onClick={() => handleRequestFillMonthly("arena")}
-                  >
-                    补齐
-                  </Button>
-                </div>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-[var(--ink-muted)]">
-                月度补齐已接入持久化长批次（分别统计普通鱼竿与竞技场挑战券，保留所选卡槽）。
-              </span>
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={batchStartLocked}
-                onClick={() => handleRequestFillMonthly("both")}
-              >
-                双项联合补齐
-              </Button>
-            </div>
-            <div ref={batchCardRef}>
-              <ResourceBatchCard
-                roleId={role.id}
-                roleName={`${role.name} · ${role.server}`}
-                state={batchState}
-                compact
-                onRefreshLatest={() => {
-                  const current = batchControllerRef.current?.getState().batch;
-                  if (
-                    current &&
-                    (current.status === "running" ||
-                      current.status === "stopping")
-                  ) {
-                    void batchControllerRef.current?.pollNow();
-                  } else {
-                    void batchControllerRef.current?.loadLatest();
-                  }
-                }}
-                onConfirmStart={() =>
-                  void batchControllerRef.current?.confirmStart()
-                }
-                onCancelConfirmation={() =>
-                  batchControllerRef.current?.cancelConfirmation()
-                }
-                onRecoverPendingStart={() =>
-                  void batchControllerRef.current?.recoverPendingStart()
-                }
-                onDismissPendingStart={() =>
-                  batchControllerRef.current?.dismissPendingStart()
-                }
-                onStopBatch={() =>
-                  void batchControllerRef.current?.stopCurrentBatch()
-                }
-                onVerifyBatch={() =>
-                  void batchControllerRef.current?.verifyCurrentBatch()
-                }
-                onViewReceipts={handleViewBatchReceipts}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={actionMutation.isPending}
+              onClick={() => void handleQueryMonthly()}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[var(--accent-primary)] ${
+                  actionMutation.isPending ? "animate-spin" : ""
+                }`}
               />
-            </div>
-            {showReceipts && (
-              <div ref={opLogsRef}>
-                <OperationLogsSection
-                  roleId={role.id}
-                  batchIdFilter={activeBatchId}
-                  clearDateToken={clearDateToken}
-                  onClearExternalFilter={() => setActiveBatchId("")}
-                  refreshToken={opLogsRefreshToken}
-                  compact
-                  title="月度补齐操作回执"
-                />
+              刷新
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-muted)]">
+                <Calendar className="h-3.5 w-3.5" />
+                <span>本月进度</span>
               </div>
-            )}
+              <div className="font-mono text-[22px] font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+                {monthPeriod.day} / {monthPeriod.days}
+                <span className="ml-1 text-[12px] font-normal text-[var(--ink-muted)]">
+                  天
+                </span>
+              </div>
+              <div className="text-[12px] font-medium text-[var(--accent-primary)]">
+                剩余 {monthPeriod.remainingDays} 天
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[12px] text-[var(--ink-muted)]">钓鱼任务</div>
+              <div className="font-mono text-[22px] font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+                {fishProgress !== null ? `${fishProgress} / ${FISH_TARGET}` : `— / ${FISH_TARGET}`}
+              </div>
+              <div className="text-[12px] text-[var(--ink-muted)]">
+                {fishProgress !== null ? `${fishPct}% 已完成` : "点击刷新同步"}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[12px] text-[var(--ink-muted)]">竞技场任务</div>
+              <div className="font-mono text-[22px] font-bold tracking-tight text-[var(--ink-primary)] tabular-nums">
+                {arenaProgress !== null
+                  ? `${arenaProgress} / ${ARENA_TARGET}`
+                  : `— / ${ARENA_TARGET}`}
+              </div>
+              <div className="text-[12px] text-[var(--ink-muted)]">
+                {arenaProgress !== null ? `${arenaPct}% 已完成` : "点击刷新同步"}
+              </div>
+            </div>
           </div>
         </Panel>
 
-        {/* 2. 挂机状态、加钟与领取 */}
+        {/* Card 2 & 3: 01 月度钓鱼 + 02 月度竞技场 */}
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* 01 月度钓鱼 */}
+          <Panel className="flex flex-col justify-between p-4 sm:p-5 gap-4">
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-sky-500/12 font-mono text-[13px] font-bold text-sky-700 dark:text-sky-300">
+                    01
+                  </span>
+                  <div>
+                    <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      月度钓鱼
+                    </div>
+                    <div className="text-[12px] text-[var(--ink-muted)]">
+                      目标 {FISH_TARGET} 次，可一键补齐
+                    </div>
+                  </div>
+                </div>
+                <span className="rounded-full bg-sky-500/12 px-2.5 py-0.5 font-mono text-[12px] font-semibold text-sky-700 tabular-nums dark:text-sky-300">
+                  {fishPct}%
+                </span>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                <div
+                  className="h-full rounded-full bg-sky-600 transition-[width] duration-300 dark:bg-sky-400"
+                  style={{ width: `${fishPct}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-canvas)]">
+                  <div className="text-[11px] text-[var(--ink-muted)]">当前进度</div>
+                  <div className="mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)] tabular-nums">
+                    {fishProgress !== null ? `${fishProgress} / ${FISH_TARGET}` : `— / ${FISH_TARGET}`}
+                  </div>
+                </div>
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-canvas)]">
+                  <div className="text-[11px] text-[var(--ink-muted)]">剩余次数</div>
+                  <div className="mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)] tabular-nums">
+                    {fishRemaining !== null ? fishRemaining : "—"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  min={1}
+                  max={320}
+                  value={fishFill}
+                  onChange={(e) => setFishFill(e.target.value)}
+                  aria-label="本次钓鱼补齐上限"
+                  className="h-9 flex-1 font-mono text-xs"
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={batchStartLocked}
+                  onClick={() => handleRequestFillMonthly("fish")}
+                >
+                  自定义补齐
+                </Button>
+              </div>
+            </div>
+
+            <Button
+              size="lg"
+              variant="primary"
+              className="w-full"
+              disabled={batchStartLocked || fishRemaining === 0}
+              onClick={() => handleOneClickFullMonthly("fish")}
+            >
+              <PlayCircle className="h-4 w-4" />
+              {fishRemaining === 0 ? "本月钓鱼已满额" : "一键满额"}
+            </Button>
+          </Panel>
+
+          {/* 02 月度竞技场 */}
+          <Panel className="flex flex-col justify-between p-4 sm:p-5 gap-4">
+            <div className="space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-amber-500/14 font-mono text-[13px] font-bold text-amber-700 dark:text-amber-300">
+                    02
+                  </span>
+                  <div>
+                    <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                      月度竞技场
+                    </div>
+                    <div className="text-[12px] text-[var(--ink-muted)]">
+                      每日 06:00-22:00 开放
+                    </div>
+                  </div>
+                </div>
+                <span className="rounded-full bg-amber-500/14 px-2.5 py-0.5 font-mono text-[12px] font-semibold text-amber-700 tabular-nums dark:text-amber-300">
+                  {arenaPct}%
+                </span>
+              </div>
+
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+                <div
+                  className="h-full rounded-full bg-amber-600 transition-[width] duration-300 dark:bg-amber-400"
+                  style={{ width: `${arenaPct}%` }}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-canvas)]">
+                  <div className="text-[11px] text-[var(--ink-muted)]">当前进度</div>
+                  <div className="mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)] tabular-nums">
+                    {arenaProgress !== null
+                      ? `${arenaProgress} / ${ARENA_TARGET}`
+                      : `— / ${ARENA_TARGET}`}
+                  </div>
+                </div>
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-canvas)]">
+                  <div className="text-[11px] text-[var(--ink-muted)]">剩余次数</div>
+                  <div className="mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)] tabular-nums">
+                    {arenaRemaining !== null ? arenaRemaining : "—"}
+                  </div>
+                </div>
+              </div>
+
+              {/* 切换主线阵容 */}
+              <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-3 space-y-2.5 dark:bg-[var(--surface-canvas)]">
+                <div>
+                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                    切换主线阵容
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">
+                    {teamId
+                      ? `当前使用 ${teamId} 号阵容进行竞技场 PK`
+                      : "当前保持原激活阵容进行竞技场 PK"}
+                  </div>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+                  {[
+                    { value: "", label: "原槽" },
+                    { value: "1", label: "1号" },
+                    { value: "2", label: "2号" },
+                    { value: "3", label: "3号" },
+                    { value: "4", label: "4号" },
+                    { value: "5", label: "5号" },
+                    { value: "6", label: "6号" },
+                  ].map((opt) => {
+                    const active = teamId === opt.value;
+                    return (
+                      <button
+                        key={opt.value || "default"}
+                        type="button"
+                        disabled={monthlyRes?.period?.arenaOpen === false}
+                        onClick={() => setTeamId(opt.value)}
+                        className={`flex h-9 items-center justify-center gap-1 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
+                          active
+                            ? "border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white"
+                            : "border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[var(--ink-primary)] hover:bg-[var(--surface-fill)]"
+                        }`}
+                      >
+                        {active && <CheckCircle2 className="h-3.5 w-3.5" />}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  min={1}
+                  max={240}
+                  disabled={monthlyRes?.period?.arenaOpen === false}
+                  value={arenaFill}
+                  onChange={(e) => setArenaFill(e.target.value)}
+                  aria-label="本次竞技场补齐上限"
+                  className="h-9 flex-1 font-mono text-xs"
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={
+                    batchStartLocked || monthlyRes?.period?.arenaOpen === false
+                  }
+                  onClick={() => handleRequestFillMonthly("arena")}
+                >
+                  自定义补齐
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={batchStartLocked}
+                  onClick={() => handleRequestFillMonthly("both")}
+                >
+                  联合补齐
+                </Button>
+              </div>
+            </div>
+
+            <Button
+              size="lg"
+              variant="primary"
+              className="w-full"
+              disabled={
+                batchStartLocked ||
+                monthlyRes?.period?.arenaOpen === false ||
+                arenaRemaining === 0
+              }
+              onClick={() => handleOneClickFullMonthly("arena")}
+            >
+              <PlayCircle className="h-4 w-4" />
+              {monthlyRes?.period?.arenaOpen === false
+                ? "竞技场休赛中"
+                : arenaRemaining === 0
+                  ? "本月竞技场已满额"
+                  : "一键满额"}
+            </Button>
+          </Panel>
+        </div>
+
+        {/* Card 4: 执行日志 & 长批次确认回执 */}
+        <Panel className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+              执行日志
+            </span>
+            <span className="rounded-full bg-[var(--surface-canvas)] px-2.5 py-0.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+              {batchState.batch ? "活跃批次" : "0 条"}
+            </span>
+          </div>
+          <div ref={batchCardRef}>
+            <ResourceBatchCard
+              roleId={role.id}
+              roleName={`${role.name} · ${role.server}`}
+              state={batchState}
+              compact
+              onRefreshLatest={() => {
+                const current = batchControllerRef.current?.getState().batch;
+                if (
+                  current &&
+                  (current.status === "running" || current.status === "stopping")
+                ) {
+                  void batchControllerRef.current?.pollNow();
+                } else {
+                  void batchControllerRef.current?.loadLatest();
+                }
+              }}
+              onConfirmStart={() =>
+                void batchControllerRef.current?.confirmStart()
+              }
+              onCancelConfirmation={() =>
+                batchControllerRef.current?.cancelConfirmation()
+              }
+              onRecoverPendingStart={() =>
+                void batchControllerRef.current?.recoverPendingStart()
+              }
+              onDismissPendingStart={() =>
+                batchControllerRef.current?.dismissPendingStart()
+              }
+              onStopBatch={() =>
+                void batchControllerRef.current?.stopCurrentBatch()
+              }
+              onVerifyBatch={() =>
+                void batchControllerRef.current?.verifyCurrentBatch()
+              }
+              onViewReceipts={handleViewBatchReceipts}
+            />
+          </div>
+          {!batchState.batch && !batchState.confirmation && !showReceipts && (
+            <div className="py-4 text-center text-[12px] text-[var(--ink-muted)]">
+              暂无执行日志，可先刷新进度或发起补齐
+            </div>
+          )}
+          {(showReceipts || receipts.suspended) && (
+            <div ref={opLogsRef}>
+              <ResourceBatchReceiptsSlot
+                roleId={role.id}
+                receipts={receipts}
+                onClearExternalFilter={clearReceiptsFilter}
+                compact
+                title="月度补齐操作回执"
+              />
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* 2. 挂机状态、加钟与领取 */}
+      <div className="grid gap-4 lg:grid-cols-1">
         <Panel className="flex flex-col justify-between p-4 gap-3.5">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">

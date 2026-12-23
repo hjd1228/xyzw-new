@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { WebSocket } from "ws";
 import { and, eq, isNull, gt } from "drizzle-orm";
-import { WsEventSchema, type WsEvent } from "@xyzw/contracts";
+import { WS_CLOSE_CODES, WsEventSchema, type WsEvent } from "@xyzw/contracts";
 import { identity, iso } from "../plugins/auth.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import { sessions, users } from "../db/schema/auth.js";
@@ -11,22 +11,26 @@ type Peer = {
   socket: WebSocket;
   userId: string;
   sessionId: string;
+  family: string;
   alive: boolean;
 };
 export function createHub(app: FastifyInstance, db: Db) {
   const peers = new Set<Peer>();
   function valid(peer: Peer) {
     const now = iso();
-    const ok =
-      peer.socket.readyState === 1 &&
-      peer.socket.bufferedAmount < 262144 &&
+    const connected =
+      peer.socket.readyState === 1 && peer.socket.bufferedAmount < 262144;
+    const active = (by: "session" | "family") =>
+      connected &&
       db
         .select({ id: sessions.id })
         .from(sessions)
         .innerJoin(users, eq(sessions.userId, users.id))
         .where(
           and(
-            eq(sessions.id, peer.sessionId),
+            by === "session"
+              ? eq(sessions.id, peer.sessionId)
+              : eq(sessions.family, peer.family),
             eq(sessions.userId, peer.userId),
             isNull(sessions.revokedAt),
             gt(sessions.expiresAt, now),
@@ -35,11 +39,14 @@ export function createHub(app: FastifyInstance, db: Db) {
           ),
         )
         .get();
-    if (!ok) {
-      peers.delete(peer);
-      peer.socket.close(1008);
-    }
-    return !!ok;
+    if (active("session")) return true;
+    // The old socket never inherits a replacement login. Distinguish a
+    // successful rotation so reconnecting does not rotate the family again.
+    peers.delete(peer);
+    peer.socket.close(
+      active("family") ? WS_CLOSE_CODES.rotated : WS_CLOSE_CODES.policy,
+    );
+    return false;
   }
   function emit(
     userId: string,
@@ -92,6 +99,7 @@ export function createHub(app: FastifyInstance, db: Db) {
         socket,
         userId: session.userId,
         sessionId: session.id,
+        family: session.family,
         alive: true,
       };
       peers.add(peer);
@@ -102,7 +110,8 @@ export function createHub(app: FastifyInstance, db: Db) {
       });
       socket.on("message", (raw, binary) => {
         try {
-          if (binary || !valid(peer)) return socket.close(1008);
+          if (binary) return socket.close(WS_CLOSE_CODES.policy);
+          if (!valid(peer)) return;
           const event = WsEventSchema.parse(JSON.parse(raw.toString()));
           if (event.type === "system.ping")
             socket.send(
@@ -114,9 +123,10 @@ export function createHub(app: FastifyInstance, db: Db) {
                 }),
               ),
             );
-          else if (event.type !== "system.pong") socket.close(1008);
+          else if (event.type !== "system.pong")
+            socket.close(WS_CLOSE_CODES.policy);
         } catch {
-          socket.close(1008);
+          socket.close(WS_CLOSE_CODES.policy);
         }
       });
     },

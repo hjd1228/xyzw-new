@@ -8,6 +8,7 @@ import {
   type GameProtocolAdapter,
 } from "@xyzw/shared";
 import { fixture, account, key, env } from "../../test/client.js";
+import { shanghaiDay } from "./reports.js";
 
 async function setup(t: TestContext) {
   const trace: string[] = [];
@@ -17,7 +18,12 @@ async function setup(t: TestContext) {
     wrongClub: false,
     announcement: "本周 龍盟",
     kills: 8,
+    deaths: 9 as number | undefined,
+    opponentDeaths: 0 as number | undefined,
     missing: false,
+    battlefield: true,
+    opponentFailure: false,
+    historyScore: {} as Record<string, unknown>,
   };
   const adapter: GameProtocolAdapter = {
     ...createStubProtocolAdapter(),
@@ -90,20 +96,21 @@ async function setup(t: TestContext) {
                 roleId: 7,
                 name: "甲",
                 winCnt: state.missing ? undefined : state.kills,
-                loseCnt: 9,
+                loseCnt: state.deaths,
                 buildingCnt: 0,
               },
             ],
           };
           break;
         case "legion_getbattlefieldid":
-          data = { battleFieldId: "field" };
+          data = state.battlefield ? { battleFieldId: "field" } : {};
           break;
         case "legionwar_getkillrecord":
+          if (state.opponentFailure) throw new Error("upstream failure");
           data = {
             recordsMap: {
               10: [{ roleInfo: { roleId: 7 }, killCnt: 3 }],
-              20: [{ roleInfo: { roleId: 9 }, killCnt: 0, dieCnt: 0 }],
+              20: [{ roleInfo: { roleId: 9 }, killCnt: 0, dieCnt: state.opponentDeaths }],
             },
           };
           break;
@@ -114,6 +121,10 @@ async function setup(t: TestContext) {
               { id: state.duplicate ? 10 : 20, name: "队乙", score: 2 },
             ],
           };
+          break;
+        case "warguess_getlegionwarresult":
+          assert.deepEqual(payload, { battlefieldId: "field" });
+          data = state.historyScore;
           break;
         default:
           throw Error("unexpected command");
@@ -199,11 +210,13 @@ test("B3 HTTP resync replaces one Shanghai date, announcement opt-in, local cale
   assert.equal(monthly.matchCount, 2);
   assert.equal(monthly.clubTotals[0]?.kills, 24);
   assert.equal(monthly.clubTotals[0]?.pills, 3);
+  assert.equal(monthly.clubTotals[0]?.pillEstimateYuan, 90);
   assert.equal(monthly.memberRankings[0]?.buildings, 0);
   assert.equal(monthly.alliances.length, 2);
   assert.equal(monthly.missingDates.length, 4);
   assert.equal(monthly.calendar[0]?.reportId, first.id);
   assert.ok(monthly.csv?.includes("龍盟"));
+  assert.ok(monthly.csv?.includes("用丹折算（参考元）"));
   assert.ok(!JSON.stringify(monthly).includes("本周"));
   assert.deepEqual(await get(), { ...monthly, csv: null });
   assert.equal(trace.length, n);
@@ -212,6 +225,103 @@ test("B3 HTTP resync replaces one Shanghai date, announcement opt-in, local cale
       "本周",
     ),
   );
+});
+test("salt K/D uses explicit deaths and preserves zero for a known denominator", async (t) => {
+  const { a, b, guest, reports, trace, sync, state } = await setup(t);
+  state.opponentDeaths = 4;
+  const first = await sync("salt", "2026-01-03");
+  assert.equal(first.own.killDeathRatio, 8 / 9);
+  assert.equal(first.own.members[0]?.killDeathRatio, 8 / 9);
+  assert.equal(first.opponent?.killDeathRatio, 0);
+  assert.equal(first.opponent?.members[0]?.killDeathRatio, 0);
+  const n = trace.length;
+  await b.call(`${reports}/${first.id}`, 404, undefined, "GET");
+  await guest.call(`${reports}/${first.id}`, 401, undefined, "GET");
+  const list = c.ReportsSchema.parse(await a.call(reports, 200, undefined, "GET"));
+  const item = list.items[0];
+  assert.ok(item && "kind" in item);
+  assert.equal(item.own.killDeathRatio, 8 / 9);
+  assert.equal(item.opponent?.killDeathRatio, 0);
+  assert.equal(trace.length, n);
+
+  state.deaths = undefined;
+  state.opponentDeaths = 0;
+  const missing = await sync("salt", "2026-01-10");
+  assert.equal(missing.own.killDeathRatio, null);
+  assert.equal(missing.own.members[0]?.killDeathRatio, null);
+  assert.equal(missing.opponent?.killDeathRatio, null);
+  assert.equal(missing.opponent?.members[0]?.killDeathRatio, null);
+  const peach = await sync("peach", "2026-01-04");
+  assert.equal(peach.own.killDeathRatio, undefined);
+  assert.equal(peach.own.members[0]?.killDeathRatio, undefined);
+});
+test("salt reports distinguish unavailable opponent data from a failed read", async (t) => {
+  const { sync, state } = await setup(t);
+  const complete = await sync("salt", "2026-01-03");
+  assert.equal(complete.opponentStatus, "available");
+  assert.ok(complete.opponent);
+  state.battlefield = false;
+  const missing = await sync("salt", "2026-01-10");
+  assert.equal(missing.opponentStatus, "no_record");
+  assert.equal(missing.opponent, null);
+  state.battlefield = true;
+  state.opponentFailure = true;
+  const failed = await sync("salt", "2026-01-17");
+  assert.equal(failed.opponentStatus, "read_failed");
+  assert.equal(failed.opponent, null);
+  assert.equal(failed.own.kills, complete.own.kills);
+});
+test("historical salt scores join only verified clubs and aggregate complete months", async (t) => {
+  const { a, id, trace, reports, sync, state } = await setup(t);
+  const fromMonth = async () => c.MonthlyReportsSchema.parse(
+    await a.call(reports + `/monthly?roleId=${id}&mode=club_war&month=2026-01&includeCsv=true`, 200, undefined, "GET"),
+  );
+  state.historyScore = {
+    date: "2026/01/03",
+    battlefieldId: "field",
+    list: [{ id: 10, score: 0 }, { id: 20, score: 17 }, { id: 30, score: 600 }],
+  };
+  const first = await sync("salt", "2026-01-03", true);
+  assert.equal(first.own.battleScore, 0);
+  assert.equal(first.opponent?.battleScore, 17);
+  state.historyScore = {
+    date: "260110",
+    battlefieldId: "field",
+    list: [{ id: 10, score: 12 }, { id: 20, score: 5 }],
+  };
+  await sync("salt", "2026-01-10", true);
+  const complete = await fromMonth();
+  assert.equal(complete.calendar[0]?.ownBattleScore, 0);
+  assert.equal(complete.calendar[1]?.opponentBattleScore, 5);
+  assert.equal(complete.clubTotals.find((row) => row.id === "10")?.battleScore, 12);
+  assert.equal(complete.clubTotals.find((row) => row.id === "20")?.battleScore, 22);
+  assert.equal(complete.alliances.find((row) => row.name === "龙盟")?.battleScore, 12);
+  assert.ok(!complete.clubTotals.some((row) => row.id === "30"));
+  assert.match(complete.csv ?? "", /历史战场总分/u);
+  assert.ok(!trace.includes("legion_getlegionwarscore"));
+  assert.ok(!trace.includes("war_getbattlefieldinfo"));
+
+  const date = "2026-01-17";
+  for (const response of [
+    { date: "2026/01/10", battlefieldId: "field", list: [{ id: 10, score: 12 }] },
+    { date, battlefieldId: "other", list: [{ id: 10, score: 12 }] },
+    { date, battlefieldId: "field", list: [{ id: 10, score: 12 }, { id: 10, score: 3 }] },
+  ]) {
+    state.historyScore = response;
+    const rejected = await sync("salt", date, true);
+    assert.equal(rejected.own.battleScore, undefined);
+    assert.equal(rejected.opponent?.battleScore, undefined);
+    assert.equal(rejected.opponentStatus, "available");
+  }
+  const incomplete = await fromMonth();
+  assert.equal(incomplete.calendar[2]?.ownBattleScore, null);
+  assert.equal(incomplete.clubTotals.find((row) => row.id === "10")?.battleScore, null);
+  assert.equal(incomplete.alliances.find((row) => row.name === "龙盟")?.battleScore, null);
+
+  const lastHistoricalRead = trace.length;
+  const sameDay = await sync("salt", shanghaiDay(), true);
+  assert.equal(sameDay.own.battleScore, undefined);
+  assert.ok(!trace.slice(lastHistoricalRead).includes("warguess_getlegionwarresult"));
 });
 test("B3 HTTP preserves empty announcements without inferring an alliance or treating skipped reads as empty", async (t) => {
   const { a, base, sync, state } = await setup(t);

@@ -27,7 +27,10 @@ function setup(t: TestContext) {
   const state = {
     used: 6,
     advance: 1,
+    nodeAdvance: 1,
+    failAdvance: 0,
     first: defender(101),
+    phase: "261214",
     teamId: 102,
     onTeam: () => {},
     onRead: () => {},
@@ -36,6 +39,15 @@ function setup(t: TestContext) {
   const calls: string[] = [],
     attacks: number[] = [],
     messages: string[] = [];
+  const nodeProgress = new Map<number, { challenges: number; failures: number }>();
+  const withProgress = (node: number, entry: ReturnType<typeof defender>) => {
+    const progress = nodeProgress.get(node);
+    return {
+      ...entry,
+      challengeCnt: entry.challengeCnt + (progress?.challenges ?? 0),
+      failCnt: entry.failCnt + (progress?.failures ?? 0),
+    };
+  };
   const send: Send = async (command, payload) => {
     calls.push(command);
     commands[command].payload.parse(payload ?? {});
@@ -46,14 +58,15 @@ function setup(t: TestContext) {
           siege: { attackMap: { 261215: { attackCnt: state.used } } },
           club: {
             dan: 4,
+            phase: state.phase,
             oppoMap: {
               1: { defenders: { 1: defender(999) } },
               2: {
                 defenders: {
-                  1: state.first,
-                  2: defender(102),
-                  3: defender(103),
-                  4: defender(104),
+                  1: withProgress(1, state.first),
+                  2: withProgress(2, defender(102)),
+                  3: withProgress(3, defender(103)),
+                  4: withProgress(4, defender(104)),
                 },
               },
             },
@@ -67,16 +80,26 @@ function setup(t: TestContext) {
         };
       case "presetteam_getinfo":
         return {
-          presetTeamInfo: { presetTeamInfo: { 1: { teamInfo: { 0: 108 } } } },
+          presetTeamInfo: {
+            useTeamId: 1,
+            presetTeamInfo: { 1: { teamInfo: { 0: 108 } } },
+          },
         };
       case "role_getroleinfo":
         return { role: { lordWeaponId: 3 } };
-      case "club_attack":
+      case "club_attack": {
         attacks.push(Number(payload?.targetId));
         assert.equal(payload?.useItem, false);
         state.used += state.advance;
+        const node = Number(payload?.nodeId);
+        const previous = nodeProgress.get(node);
+        nodeProgress.set(node, {
+          challenges: (previous?.challenges ?? 0) + state.nodeAdvance,
+          failures: (previous?.failures ?? 0) + state.failAdvance,
+        });
         state.onAttack();
         return {};
+      }
       default:
         throw Error("unexpected command");
     }
@@ -91,14 +114,14 @@ function setup(t: TestContext) {
   return { run, stored, settings, state, calls, attacks, messages };
 }
 
-test("B1 disabled retains original scheduler, enabled uses only today and at most three unique candidates", async (t) => {
+test("default and custom strategies use only today and at most three unique candidates", async (t) => {
   const s = setup(t);
   await s.run();
   assert.deepEqual(s.attacks, [101, 102, 103]);
   s.state.used = 9;
   s.stored.strategy.enabled = false;
   await s.run();
-  assert.deepEqual(s.attacks, [101, 102, 103, 999]);
+  assert.deepEqual(s.attacks, [101, 102, 103, 101]);
 });
 test("B1 never falls back after empty filters, insufficient attempts or disabled automation", async (t) => {
   const s = setup(t);
@@ -174,4 +197,42 @@ test("B1 plan never substitutes a new target after the first confirmed attempt",
   await s.run();
   assert.deepEqual(s.attacks, [101]);
   assert.equal(s.state.used, 7);
+});
+test("camp stops when the week or selected target cannot be read back", async (t) => {
+  for (const [nodeAdvance, failAdvance] of [[0, 0], [2, 0], [1, 2]]) {
+    await t.test(`node/failure counters ${nodeAdvance}/${failAdvance}`, async (child) => {
+      const { run, state, attacks } = setup(child);
+      Object.assign(state, { nodeAdvance, failAdvance });
+      await assert.rejects(run(), /Unconfirmed camp progress/);
+      assert.deepEqual(attacks, [101]);
+    });
+  }
+  await t.test("node identity changes", async (child) => {
+    const current = setup(child);
+    current.state.onAttack = () => {
+      current.state.first.roleId = 150;
+    };
+    await assert.rejects(current.run(), /Unconfirmed camp progress/);
+    assert.deepEqual(current.attacks, [101]);
+  });
+  await t.test("the read explicitly belongs to the previous week", async (child) => {
+    const stale = setup(child);
+    stale.state.phase = "261207";
+    await stale.run();
+    assert.deepEqual(stale.attacks, []);
+    assert.ok(stale.messages.some((message) => message.includes("资料已过期")));
+  });
+});
+test("camp logs the selected node and result once personal and node counters agree", async (t) => {
+  const { run, state, attacks, messages } = setup(t);
+  state.used = 8;
+  state.onAttack = () => {
+    state.failAdvance = 1;
+  };
+  await run();
+  assert.deepEqual(attacks, [101, 102]);
+  assert.deepEqual(messages, [
+    "营地节点 1 目标 101 已确认胜利",
+    "营地节点 2 目标 102 已确认失败",
+  ]);
 });

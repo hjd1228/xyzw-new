@@ -3,21 +3,34 @@ import {
   CloudLineupSchema,
   LineupAssetDiffSchema,
   LineupAssetReasonSchema,
+  LineupInterruptionSchema,
   LineupPreviewRequestSchema,
   LineupPreviewSchema,
   LineupReviewSchema,
   LineupsSchema,
+  LineupStepSchema,
   TeamsSchema,
   TeamSnapshotSchema,
   type ApplyLineupRequest,
   type CloudLineup,
   type LineupAssetDiff,
+  type LineupInterruption,
   type LineupPreview,
   type LineupPreviewRequest,
   type LineupReview,
+  type LineupStep,
   type TeamSnapshot,
 } from "@xyzw/contracts";
 import type { z } from "zod";
+import {
+  formatFishLabel,
+  formatHeroLabel,
+  formatLegionTechLabel,
+  formatPearlSkillLabel,
+  formatPearlSlotColor,
+  formatWeaponLabel,
+  getPearlSkillName,
+} from "@xyzw/shared";
 import { ApiClientError } from "@/lib/api-client";
 import { isAbortError } from "./campPreview";
 import { isTimeoutError } from "./campStrategy";
@@ -43,9 +56,11 @@ export type {
   ApplyLineupRequest,
   CloudLineup,
   LineupAssetDiff,
+  LineupInterruption,
   LineupPreview,
   LineupPreviewRequest,
   LineupReview,
+  LineupStep,
   TeamSnapshot,
 };
 
@@ -54,19 +69,87 @@ export {
   CloudLineupSchema,
   LineupAssetDiffSchema,
   LineupAssetReasonSchema,
+  LineupInterruptionSchema,
   LineupPreviewRequestSchema,
   LineupPreviewSchema,
   LineupReviewSchema,
   LineupsSchema,
+  LineupStepSchema,
   TeamsSchema,
   TeamSnapshotSchema,
 };
+
+export function isOptionalAssetLineupStep(step: LineupStep): boolean {
+  return (
+    step.operation === "switch_toy" ||
+    step.operation === "load_fish" ||
+    step.operation === "load_pair" ||
+    step.operation === "switch_crystal" ||
+    step.operation === "switch_quench"
+  );
+}
+
+export function formatLineupStepLabel(step: LineupStep): string {
+  switch (step.operation) {
+    case "switch_team":
+      return `切换至 ${step.teamId} 号卡槽`;
+    case "deploy_hero":
+      return `上阵 ${formatHeroLabel(step.heroId)} → 位置 ${step.position}`;
+    case "remove_hero":
+      return `下阵位置 ${step.position} 的 ${formatHeroLabel(step.heroId)}`;
+    case "switch_toy":
+      return `切换玩具 ${formatWeaponLabel(step.toyId)}`;
+    case "load_fish":
+      return `为 ${formatHeroLabel(step.heroId)} 装配空闲鱼灵`;
+    case "load_pair":
+      return `为 ${formatHeroLabel(step.heroId)} 鱼灵+鱼珠成对装配`;
+    case "switch_crystal":
+      return `为 ${formatHeroLabel(step.heroId)} 切换至水晶面 ${step.face}（#${step.crystalId}）`;
+    case "switch_quench":
+      return `为 ${formatHeroLabel(step.heroId)} 的部位 ${step.part} 切换至洗练面 ${step.face + 1}`;
+  }
+}
+
+/**
+ * Extracts and validates structured interruption details from HTTP 409/502 apply errors.
+ * Verifies roleId, lineupId, updatedAt, and teamId before accepting.
+ */
+export function parseLineupInterruptionError(
+  error: unknown,
+  expected: {
+    roleId: string;
+    lineupId: string;
+    updatedAt: string;
+    teamId: number;
+  }
+): LineupInterruption | null {
+  if (
+    !(error instanceof ApiClientError) ||
+    (error.status !== 409 && error.status !== 502)
+  ) {
+    return null;
+  }
+  const candidate = error.details?.[0];
+  if (!candidate) return null;
+  const parsed = LineupInterruptionSchema.safeParse(candidate);
+  if (!parsed.success) return null;
+  const data = parsed.data;
+  if (
+    data.roleId !== expected.roleId ||
+    data.lineupId !== expected.lineupId ||
+    data.updatedAt !== expected.updatedAt ||
+    data.teamId !== expected.teamId
+  ) {
+    return null;
+  }
+  return data;
+}
 
 export const CLOUD_LINEUP_CONNECT_WARNING =
   "预览与应用将连接游戏服并可能顶号；仅主动点击时请求，不自动重试、不自动覆盖冲突，且不会修改任务模板、排程或推图卡槽配置。";
 
 export const CLOUD_LINEUP_RESTORE_NOTE =
-  "装备、赐福和俱乐部科技仅做差异比对，绝不自动拆卸占用资产、交换、重置或重生。";
+  "装备恢复限已核实的洗练面切换。赐福和俱乐部科技仅比对。";
 
 export const DEFAULT_CLOUD_LINEUP_TIMEOUT_MS = 45_000;
 
@@ -77,6 +160,8 @@ export const ASSET_FIELD_LABELS: Record<LineupAssetField, string> = {
   fish: "鱼灵",
   pearls: "鱼珠",
   enchant: "赐福",
+  crystal: "水晶面",
+  quench: "装备洗练面",
 };
 
 export const ASSET_STATUS_META: Record<
@@ -124,6 +209,8 @@ export const ASSET_OPERATION_LABELS: Record<LineupAssetOperation, string> = {
   switch_toy: "切换玩具",
   load_fish: "装配空闲鱼灵",
   load_pair: "鱼灵+鱼珠成对装配",
+  switch_crystal: "切换已拥有的水晶面",
+  switch_quench: "切换已核实的装备洗练面",
 };
 
 export const ASSET_RESULT_META: Record<
@@ -170,7 +257,7 @@ function sortNumericKeys(keys: string[]): string[] {
 }
 
 export function formatPositionHero(heroId: number | null): string {
-  return heroId === null ? "空位" : `武将 ${heroId}`;
+  return heroId === null ? "空位" : formatHeroLabel(heroId);
 }
 
 export function formatPositionTransition(row: LineupPositionRow): string {
@@ -236,22 +323,48 @@ export function formatPearlSnapshot(
     return isUnknownNull(status, reason) ? "未知（无法核实）" : "空位（未装配）";
   }
   const parts: string[] = [`ID ${pearl.id}`];
-  parts.push(
-    pearl.skillId !== undefined ? `技能 ${pearl.skillId}` : "技能 未提供"
-  );
+  if (pearl.skillId === undefined) {
+    parts.push("技能 未提供");
+  } else {
+    const skillName = getPearlSkillName(pearl.skillId);
+    parts.push(
+      skillName
+        ? `技能 ${formatPearlSkillLabel(pearl.skillId)}`
+        : `技能 ${pearl.skillId}`
+    );
+  }
   if (pearl.slotMap !== undefined) {
     const keys = sortNumericKeys(Object.keys(pearl.slotMap));
     if (keys.length === 0) {
       parts.push("槽位 空");
     } else {
       parts.push(
-        `槽位 ${keys.map((k) => `${k}:${pearl.slotMap![k]}`).join(" / ")}`
+        `槽位 ${keys.map((k) => `${k}:${formatPearlSlotColor(pearl.slotMap![k]!)}`).join(" / ")}`
       );
     }
   } else {
     parts.push("槽位 未提供");
   }
   return parts.join(" · ");
+}
+
+export function formatPearlBadgeLabel(pearl: PearlSnapshot): string {
+  if (pearl.skillId !== undefined) {
+    const skillName = getPearlSkillName(pearl.skillId);
+    if (skillName) {
+      return `鱼珠 ${skillName} (#${pearl.id})`;
+    }
+    return `鱼珠 #${pearl.id}（技能 ${pearl.skillId}）`;
+  }
+  return `鱼珠 #${pearl.id}`;
+}
+
+export function formatClubTechEntries(
+  map: Record<string, number> | null
+): string[] | null {
+  if (map === null) return null;
+  const keys = sortNumericKeys(Object.keys(map));
+  return keys.map((k) => `${formatLegionTechLabel(k)}: ${map[k]}`);
 }
 
 export function formatNumericMap(
@@ -270,7 +383,9 @@ export function formatScalarAssetValue(
   reason?: LineupAssetReason
 ): string {
   if (value !== null) {
-    return field === "toyId" ? `玩具 ${value}` : `鱼灵 ${value}`;
+    return field === "toyId"
+      ? formatWeaponLabel(value)
+      : formatFishLabel(value);
   }
   return isUnknownNull(status, reason) ? "未知（无法核实）" : "空位（未装配）";
 }
@@ -304,6 +419,8 @@ export function summarizePlannedOperations(
   let switchToyCount = 0;
   const loadFishHeroSet = new Set<number>();
   const loadPairHeroSet = new Set<number>();
+  const crystalHeroIds: number[] = [];
+  const switches: Extract<LineupAssetDiff, { field: "quench" }>[] = [];
 
   for (const row of assets) {
     if (row.operation === "switch_toy") {
@@ -312,6 +429,10 @@ export function summarizePlannedOperations(
       loadFishHeroSet.add(row.heroId);
     } else if (row.operation === "load_pair" && "heroId" in row) {
       loadPairHeroSet.add(row.heroId);
+    } else if (row.operation === "switch_crystal" && row.field === "crystal") {
+      crystalHeroIds.push(row.heroId);
+    } else if (row.operation === "switch_quench" && row.field === "quench") {
+      switches.push(row);
     }
   }
 
@@ -323,15 +444,22 @@ export function summarizePlannedOperations(
     descriptions.push("切换玩具（1 次）");
   }
   for (const heroId of loadFishHeroIds) {
-    descriptions.push(`武将 ${heroId} 装配空闲鱼灵（1 次）`);
+    descriptions.push(`${formatHeroLabel(heroId)} 装配空闲鱼灵（1 次）`);
   }
   for (const heroId of loadPairHeroIds) {
-    descriptions.push(`武将 ${heroId} 鱼灵+鱼珠成对装配（1 次）`);
+    descriptions.push(`${formatHeroLabel(heroId)} 鱼灵+鱼珠成对装配（1 次）`);
+  }
+  for (const heroId of crystalHeroIds.sort((a, b) => a - b)) {
+    descriptions.push(`${formatHeroLabel(heroId)} 切换水晶面（1 次）`);
+  }
+  for (const row of switches) {
+    descriptions.push(`${formatHeroLabel(row.heroId)} 部位 ${row.part} 切换至洗练面 ${row.saved.face + 1}`);
   }
 
   return {
     totalCount:
-      switchToyCount + loadFishHeroIds.length + loadPairHeroIds.length,
+      switchToyCount + loadFishHeroIds.length + loadPairHeroIds.length +
+      crystalHeroIds.length + switches.length,
     switchToyCount,
     loadFishHeroIds,
     loadPairHeroIds,
@@ -380,7 +508,7 @@ export function groupAssetDiffs(
     sections.push({
       key: `hero-${heroId}`,
       heroId,
-      title: `武将 ID ${heroId}`,
+      title: formatHeroLabel(heroId),
       rows: byHero.get(heroId)!,
     });
   }
@@ -816,6 +944,7 @@ export interface CloudLineupReviewState {
   preview: LineupPreview | null;
   restoreAssets: boolean;
   applyResult: CloudLineupApplyResult | null;
+  interruption?: LineupInterruption | null;
   error: string | null;
   errorStatus: number | null;
   staleNotice: string | null;
@@ -835,6 +964,7 @@ export function createInitialCloudLineupReviewState(
     preview: null,
     restoreAssets: false,
     applyResult: null,
+    interruption: null,
     error: null,
     errorStatus: null,
     staleNotice: null,
@@ -1325,6 +1455,12 @@ export function createCloudLineupReviewController(options: {
         ? new DOMException("Timeout", "TimeoutError")
         : error;
       const message = formatCloudLineupError(effectiveError, "apply");
+      const interruption = parseLineupInterruptionError(error, {
+        roleId: reqRoleId,
+        lineupId,
+        updatedAt: preview.updatedAt,
+        teamId: preview.saved.teamId,
+      });
 
       if (status === 404) {
         options.onLineupNotFound?.(lineupId);
@@ -1336,6 +1472,7 @@ export function createCloudLineupReviewController(options: {
       emit({
         ...createInitialCloudLineupReviewState(reqRoleId),
         phase: "apply_error",
+        interruption,
         error: message,
         errorStatus: status,
       });

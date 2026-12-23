@@ -3,6 +3,7 @@
   "version": "3.0.0",
   "private": true,
   "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "XYZW Web Workbench — React 19 + Fastify 5 + Drizzle + Zod full-stack TypeScript monorepo",
   "engines": {
     "node": ">=24 <25",
@@ -19,10 +20,19 @@
     "build:web": "npm -w @xyzw/web run build",
     "build:api": "npm -w @xyzw/api run build",
     "typecheck": "tsc -p scripts/tsconfig.json && npm -w @xyzw/shared run typecheck && npm -w @xyzw/contracts run typecheck && npm -w @xyzw/protocol run typecheck && npm -w @xyzw/web run typecheck && npm -w @xyzw/api run typecheck",
-    "test": "node --test scripts/sourceRelease.test.ts deploy/h5Dev.test.ts && npm --workspaces --if-present run test",
+    "test": "node --test scripts/sourceRelease.test.ts scripts/structureCheck.test.ts deploy/h5Dev.test.ts && npm --workspaces --if-present run test",
+    "check:structure": "node scripts/structureCheck.ts",
     "release:check": "node scripts/sourceRelease.ts check",
     "release:source": "node scripts/sourceRelease.ts archive",
     "lint": "npm --workspaces --if-present run lint",
     "clean": "rm -rf apps/*/dist packages/*/dist"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    }
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.1"
   }
 }

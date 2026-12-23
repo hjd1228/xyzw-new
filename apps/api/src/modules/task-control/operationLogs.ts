@@ -20,7 +20,11 @@ import {
   type OperationLogsQuery,
   type ResourceLogsQuery,
 } from "@xyzw/contracts";
-import { parseReceipt, type CommandName } from "@xyzw/protocol";
+import {
+  parseReceipt,
+  isRoleOperation,
+  type CommandName,
+} from "@xyzw/protocol";
 import type { Db } from "../../db/client.js";
 import { changes, operations } from "../../db/schema/game.js";
 import { runs } from "../../db/schema/workbench.js";
@@ -143,7 +147,26 @@ const tracked = new Set<CommandName>([
   "artifact_lottery",
   "item_batchclaimboxpointreward",
   "club_taskclaim",
+  "club_signup",
+  "club_upgradelevel",
+  "club_claimlevelreward",
+  "club_draw",
+  "legion_claimwarrankreward",
+  "warguess_startguess",
+  "system_buyitem",
+  "activity_buystoregoods",
+  "apex_taskclaim",
+  "apex_guessclaim",
+  "apex_buy",
+  "activity_claimrolluppack",
+  "activity_recyclewarorderrewardclaim",
+  "system_mysharecallback",
+  "gacha_claimstagereward",
+  "activity_upgradequenchcarnivallevel",
+  "study_unlockskin",
   "club_attack",
+  "club_attackmonster",
+  "item_consume",
   "task_claimachievement",
   "system_claimhangupreward",
   "legion_signin",
@@ -216,12 +239,14 @@ export function operationBatch(
   db: Db,
   roleId: string,
   run?: { id: string; trigger: "manual" | "schedule" },
+  requestId?: string,
 ) {
-  const batchId = run?.id ?? randomUUID();
+  const batchId = run?.id ?? requestId ?? randomUUID();
   let sequence = 0;
   function wrap(send: Send, action: string): Send {
     return async (command, payload) => {
-      if (!tracked.has(command)) return send(command, payload);
+      if (!tracked.has(command) && !isRoleOperation(command))
+        return send(command, payload);
       const seq = ++sequence;
       const request = requested(command, payload);
       const record = (status: "responded" | "unconfirmed", data?: unknown) => {

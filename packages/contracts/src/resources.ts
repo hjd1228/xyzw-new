@@ -52,6 +52,7 @@ export const ResourcesSchema = z.object({
     .refine((items) => new Set(items.map((i) => i.key)).size === 23),
   sampledAt: z.iso.datetime(),
 });
+export const ResourcesRefreshRequestSchema = z.strictObject({});
 
 export const LogPageQuerySchema = z.strictObject({
   page: z

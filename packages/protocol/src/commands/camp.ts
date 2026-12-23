@@ -5,6 +5,7 @@ const defender = z.object({
   nodeId: uint.optional(),
   roleId: z.int().positive().optional(),
   defeated: z.boolean().optional(),
+  mirror: z.boolean().optional(),
   challengeCnt: uint.optional(),
   failCnt: uint.optional(),
 });
@@ -29,6 +30,7 @@ const reply = z.object({
     .optional(),
   club: z
     .object({
+      phase: z.union([z.string().regex(/^\d{6}$/), z.literal("")]).nullish(),
       oppoMap: z.record(z.string().max(32), z.unknown()).optional(),
     })
     .optional(),
@@ -36,12 +38,19 @@ const reply = z.object({
 const opponent = z.object({ defenders: roster.optional() });
 
 // Only today's roster is relevant. Array indices do not identify camp nodes.
-function readCamp(data: unknown, day: string, weekday: number) {
+function readCamp(
+  data: unknown,
+  day: string,
+  weekday: number,
+  expectedPhase?: string,
+) {
   const { siege, club } = reply.parse(data);
   const map = siege?.attackMap;
   const used = map?.[day]?.attackCnt ?? null;
   const stale =
-    !!map && !Object.hasOwn(map, day) && Object.keys(map).length > 0;
+    (!!expectedPhase && !!club?.phase && club.phase !== expectedPhase) ||
+    (!!map && !Object.hasOwn(map, day) && Object.keys(map).length > 0);
+  if (stale) return { used, stale, targets: null };
   const raw = club?.oppoMap?.[weekday];
   const defenders =
     raw === undefined ? undefined : opponent.parse(raw).defenders;
@@ -69,13 +78,19 @@ function readCamp(data: unknown, day: string, weekday: number) {
       challengeCnt: row.challengeCnt ?? null,
       failCnt: row.failCnt ?? null,
       defeated: row.defeated === true || wins >= 5,
+      ...(row.mirror === undefined ? {} : { mirror: row.mirror }),
     });
   }
   return { used, stale, targets };
 }
 
-export function parseCampPreview(data: unknown, day: string, weekday: number) {
-  const { used, stale, targets } = readCamp(data, day, weekday);
+export function parseCampPreview(
+  data: unknown,
+  day: string,
+  weekday: number,
+  expectedPhase?: string,
+) {
+  const { used, stale, targets } = readCamp(data, day, weekday, expectedPhase);
   return {
     used,
     stale,
@@ -90,9 +105,17 @@ export function parseCampPreview(data: unknown, day: string, weekday: number) {
 const tier = z.object({
   club: z.object({ dan: z.int().min(1).max(7).catch(0) }).optional(),
 });
-export function parseCampRoster(data: unknown, day: string, weekday: number) {
+export function parseCampRoster(
+  data: unknown,
+  day: string,
+  weekday: number,
+  expectedPhase?: string,
+) {
   const { club } = tier.parse(data);
-  return { ...readCamp(data, day, weekday), dan: club?.dan || null };
+  return {
+    ...readCamp(data, day, weekday, expectedPhase),
+    dan: club?.dan || null,
+  };
 }
 
 const id = z.int().positive();
@@ -170,4 +193,48 @@ export function parseCampTeam(data: unknown, targetId: number) {
     heroes: heroes.sort((a, b) => a - b),
     teamPower: total?.toString() ?? null,
   };
+}
+
+const memberKey = z
+  .union([
+    z.int().positive(),
+    z.bigint().positive(),
+    z.string().regex(/^[1-9]\d{0,30}$/),
+  ])
+  .transform(String);
+const participant = z.object({
+  club: z.object({
+    legionId: memberKey,
+    phase: z.string().regex(/^\d{6}$/),
+    members: z
+      .record(z.string(), z.object({ roleId: memberKey }))
+      .refine((m) => Object.keys(m).length <= 100),
+  }),
+  siege: z.object({
+    roleId: memberKey,
+    attackMap: z.record(
+      z.string().regex(/^\d{6}$/),
+      z.object({ attackCnt: uint, aSuccessCnt: uint, buyCnt: uint }),
+    ),
+  }),
+});
+export function parseCampParticipant(
+  data: unknown,
+  day: string,
+  phase: string,
+) {
+  const parsed = participant.safeParse(data);
+  if (!parsed.success) return;
+  const { club, siege } = parsed.data,
+    record = siege.attackMap[day];
+  if (
+    !record ||
+    record.aSuccessCnt > record.attackCnt ||
+    record.buyCnt > record.attackCnt ||
+    club.phase !== phase ||
+    Object.values(club.members).filter((m) => m.roleId === siege.roleId)
+      .length !== 1
+  )
+    return;
+  return { roleId: siege.roleId, legionId: club.legionId, ...record };
 }

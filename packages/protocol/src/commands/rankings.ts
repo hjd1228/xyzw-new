@@ -33,11 +33,13 @@ const ranked = identity.extend({
     .nullish()
     .transform((v) => v ?? null),
 });
-const player = ranked.extend({ roleId: id });
+const redCount = uint.nullish().catch(undefined);
+const player = ranked.extend({ roleId: id, red: redCount });
 const club = ranked.extend({
   id: id.optional(),
   legionId: id.optional(),
   announcement: z.string().trim().max(2000).nullish(),
+  redQuench: redCount,
 });
 function rows<T extends z.ZodType>(item: T, limit: number) {
   return z.union([
@@ -71,13 +73,14 @@ export function parsePlayerRanking(data: unknown, board: "server" | "peak") {
   if (board === "peak" && body.rankType !== undefined && body.rankType !== 1)
     throw new Error("Unexpected arena rank type");
   return sorted(
-    body.list.map(({ roleId, name, serverId, power, rank, score }) => ({
+    body.list.map(({ roleId, name, serverId, power, rank, score, red }) => ({
       playerId: roleId,
       name,
       serverId: serverId ?? null,
       power,
       rank,
       score,
+      redQuench: red ?? null,
     })),
     (r) => r.playerId,
   );
@@ -97,7 +100,9 @@ export function parseClubRanking(
     : z.object({ list: rows(club, 1000) }).parse(data).list;
   return sorted(
     list.map(
-      ({ id, legionId, rank, name, serverId, power, score, announcement }) => {
+      ({
+        id, legionId, rank, name, serverId, power, score, announcement, redQuench,
+      }) => {
         const clubId = id ?? legionId;
         if (!clubId || (legionId && legionId !== clubId))
           throw new Error("Invalid club rank identity");
@@ -114,6 +119,7 @@ export function parseClubRanking(
           serverId: serverId ?? null,
           power,
           score,
+          redQuench: redQuench ?? null,
           announcement,
         };
       },

@@ -1,19 +1,37 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
-import type {
-  AccessCodeItem,
-  AdminSystemStatusSchema,
-  AdminTaskLogsSchema,
-  AdminUserSummary,
-  BroadcastRequestSchema,
-  ChangelogEntry,
-  CodeBatchType,
-  ContactSchema,
-  FeedbackTicket,
-  GenerateAccessCodesRequest,
-  MaintenanceConfig,
-  ReplyFeedbackRequest,
-  UpdateAdminUserRequest,
+import {
+  EditReleaseSchema,
+  GameAssetChangeSchema,
+  GameAssetCleanupRequestSchema,
+  GameAssetCleanupSchema,
+  GameAssetDiffSchema,
+  GameAssetImportSchema,
+  GameAssetJobSchema,
+  GameAssetMappingSchema,
+  GameAssetRevisionSchema,
+  GameAssetStateSchema,
+  GameAssetVerifySchema,
+  ManagedReleaseListSchema,
+  ManagedReleaseSchema,
+  NotificationConfirmationListSchema,
+  ReleaseVersionSchema,
+  type AccessCodeItem,
+  type AdminSystemStatusSchema,
+  type AdminTaskLogsSchema,
+  type AdminUserSummary,
+  type BroadcastRequestSchema,
+  type ChangelogEntry,
+  type CodeBatchType,
+  type ContactSchema,
+  type FeedbackTicket,
+  type GameAssetCleanup,
+  type GameAssetJob,
+  type GameAssetState,
+  type GenerateAccessCodesRequest,
+  type MaintenanceConfig,
+  type ReplyFeedbackRequest,
+  type UpdateAdminUserRequest,
 } from "@xyzw/contracts";
 import { apiFetch } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
@@ -205,6 +223,13 @@ export function useUpdateMaintenanceMutation() {
   });
 }
 
+export type ManagedRelease = z.infer<typeof ManagedReleaseSchema>;
+export type EditReleasePayload = z.infer<typeof EditReleaseSchema>;
+export type NotificationConfirmationList = z.infer<
+  typeof NotificationConfirmationListSchema
+>;
+export type GameAssetDiff = z.infer<typeof GameAssetDiffSchema>;
+
 export function useBroadcastChangelogMutation() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -217,8 +242,248 @@ export function useBroadcastChangelogMutation() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.announcements });
       void queryClient.invalidateQueries({ queryKey: queryKeys.changelogs });
       void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminReleases });
     },
   });
+}
+
+export function useAdminReleasesQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.adminReleases,
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>("/api/v1/admin/changelog", {
+        cache: "no-store",
+      });
+      return ManagedReleaseListSchema.parse(raw);
+    },
+    enabled,
+    retry: false,
+  });
+}
+
+export function useEditReleaseMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: EditReleasePayload;
+    }): Promise<ManagedRelease> => {
+      const body = EditReleaseSchema.parse(payload);
+      const raw = await apiFetch<unknown>(
+        `/api/v1/admin/changelog/${encodeURIComponent(id)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(body),
+          cache: "no-store",
+        }
+      );
+      return ManagedReleaseSchema.parse(raw);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminReleases });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.changelogs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    },
+  });
+}
+
+export function useWithdrawReleaseMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      expectedUpdatedAt,
+    }: {
+      id: string;
+      expectedUpdatedAt: string;
+    }): Promise<ManagedRelease> => {
+      const body = ReleaseVersionSchema.parse({ expectedUpdatedAt });
+      const raw = await apiFetch<unknown>(
+        `/api/v1/admin/changelog/${encodeURIComponent(id)}/withdraw`,
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+          cache: "no-store",
+        }
+      );
+      return ManagedReleaseSchema.parse(raw);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.adminReleases });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.announcements });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.changelogs });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    },
+  });
+}
+
+export async function fetchReleaseConfirmations(
+  id: string,
+  cursor?: string,
+  signal?: AbortSignal
+): Promise<NotificationConfirmationList> {
+  const qs = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  const raw = await apiFetch<unknown>(
+    `/api/v1/admin/changelog/${encodeURIComponent(id)}/confirmations${qs}`,
+    { cache: "no-store", signal }
+  );
+  return NotificationConfirmationListSchema.parse(raw);
+}
+
+/* ==================== H5 Shared Game Assets Admin (S4) ==================== */
+
+export async function fetchAdminGameAssetsState(
+  signal?: AbortSignal
+): Promise<GameAssetState> {
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets", {
+    cache: "no-store",
+    signal,
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export function useAdminGameAssetsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.adminGameAssets,
+    queryFn: ({ signal }) => fetchAdminGameAssetsState(signal),
+    enabled,
+    retry: false,
+  });
+}
+
+export async function fetchAdminGameAssetDiff(
+  releaseId: string,
+  signal?: AbortSignal
+): Promise<GameAssetDiff> {
+  const raw = await apiFetch<unknown>(
+    `/api/v1/admin/game-assets/diff?releaseId=${encodeURIComponent(releaseId)}`,
+    { cache: "no-store", signal }
+  );
+  return GameAssetDiffSchema.parse(raw);
+}
+
+export async function startAdminGameAssetImport(
+  sourceId: string
+): Promise<GameAssetJob> {
+  const body = GameAssetImportSchema.parse({ sourceId });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/imports", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetJobSchema.parse(raw);
+}
+
+export async function fetchAdminGameAssetJob(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<GameAssetJob> {
+  const raw = await apiFetch<unknown>(
+    `/api/v1/admin/game-assets/jobs/${encodeURIComponent(jobId)}`,
+    { cache: "no-store", signal }
+  );
+  return GameAssetJobSchema.parse(raw);
+}
+
+export async function cancelAdminGameAssetJob(
+  jobId: string
+): Promise<GameAssetJob> {
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/jobs/cancel", {
+    method: "POST",
+    body: JSON.stringify({ jobId }),
+    cache: "no-store",
+  });
+  return GameAssetJobSchema.parse(raw);
+}
+
+export async function startAdminGameAssetVerify(
+  releaseId: string,
+  repair: boolean
+): Promise<GameAssetJob> {
+  const body = GameAssetVerifySchema.parse({ releaseId, repair });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/verify", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetJobSchema.parse(raw);
+}
+
+export async function publishAdminGameAssetRelease(
+  releaseId: string,
+  revision: number
+): Promise<GameAssetState> {
+  const body = GameAssetChangeSchema.parse({ releaseId, revision });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/publish", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export async function revokeAdminGameAssetRelease(
+  releaseId: string,
+  revision: number
+): Promise<GameAssetState> {
+  const body = GameAssetChangeSchema.parse({ releaseId, revision });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/revoke", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export async function rollbackAdminGameAssetRelease(
+  revision: number
+): Promise<GameAssetState> {
+  const body = GameAssetRevisionSchema.parse({ revision });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/rollback", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export async function toggleAdminGameAssetMapping(
+  revision: number,
+  enabled: boolean
+): Promise<GameAssetState> {
+  const body = GameAssetMappingSchema.parse({ revision, enabled });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/mapping", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetStateSchema.parse(raw);
+}
+
+export async function previewAdminGameAssetCleanup(
+  signal?: AbortSignal
+): Promise<GameAssetCleanup> {
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/cleanup", {
+    cache: "no-store",
+    signal,
+  });
+  return GameAssetCleanupSchema.parse(raw);
+}
+
+export async function executeAdminGameAssetCleanup(
+  planId: string
+): Promise<GameAssetCleanup> {
+  const body = GameAssetCleanupRequestSchema.parse({ planId });
+  const raw = await apiFetch<unknown>("/api/v1/admin/game-assets/cleanup", {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  return GameAssetCleanupSchema.parse(raw);
 }
 
 export function useAdminWechatContactsQuery(enabled: boolean) {

@@ -52,6 +52,11 @@ function renderWithProviders(
 }
 
 test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, club alliances without duel button, and gold groups", () => {
+  function redQuenchCell(markup: string, name: string) {
+    const row = markup.match(/<tr\b[^>]*>[\s\S]*?<\/tr>/g)?.find((row) => row.includes(name));
+    assert.ok(row);
+    return Array.from(row.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/g))[4]?.[1];
+  }
   const peakData: Ranking = {
     roleId: ROLE_A_ID,
     checkedAt: "2026-12-15T09:17:44.708Z",
@@ -63,6 +68,7 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
         power: "9007199254741003",
         rank: 1,
         score: 1850,
+        redQuench: 0,
         playerId: "21",
       },
       {
@@ -111,6 +117,9 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
   assert.ok(peakHtml.includes("9007199254741003"));
   assert.ok(peakHtml.includes("未知"));
   assert.ok(peakHtml.includes("填入切磋"));
+  assert.match(peakHtml, /<th[^>]*>红淬<\/th>/);
+  assert.equal(redQuenchCell(peakHtml, "南风"), "0");
+  assert.equal(redQuenchCell(peakHtml, "北川"), "未知");
   // Unsafe playerId exceeding MAX_SAFE_INTEGER cannot fill duel target
   assert.ok(peakHtml.includes("不可切磋"));
 
@@ -125,6 +134,7 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
         power: null,
         rank: 3,
         score: null,
+        redQuench: 17,
         clubId: "8",
         alliance: {
           status: "ambiguous",
@@ -166,6 +176,8 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
   assert.ok(clubHtml.includes("待确认（战盟（战盟）、梦盟（梦盟））"));
   assert.ok(clubHtml.includes("公告推测 · 龙盟（命中 龍盟）"));
   assert.ok(clubHtml.includes("9007199254741003"));
+  assert.equal(redQuenchCell(clubHtml, "青岚"), "17");
+  assert.equal(redQuenchCell(clubHtml, "月照"), "未知");
   // Club rows MUST NEVER have duel fill button
   assert.equal(clubHtml.includes("填入切磋"), false);
 
@@ -183,6 +195,7 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
         power: null,
         rank: 101,
         score: 899,
+        redQuench: 8,
         clubId: "141",
         alliance: { status: "unknown", hits: [] },
       },
@@ -205,6 +218,7 @@ test("B4 RankingBoardsSection renders peak ties/gaps/unknown/lossless power, clu
   );
   assert.ok(goldHtml.includes("第 2 组 · 名次 101–200"));
   assert.ok(goldHtml.includes("#101"));
+  assert.equal(redQuenchCell(goldHtml, "山海101"), "8");
   assert.equal(goldHtml.includes("填入切磋"), false);
 });
 
@@ -448,6 +462,8 @@ test("B4 workbench panels and quick modals mount cleanly without misnomer 全服
   assert.ok(pvpHtml.includes("黄金积分榜"));
   assert.ok(pvpHtml.includes("伟大航路"));
   assert.ok(pvpHtml.includes("本俱乐部成员"));
+  assert.ok(pvpHtml.includes("执行挑战"));
+  assert.ok(pvpHtml.includes("刷新最近批次"));
 
   const towerHtml = renderWithProviders(
     React.createElement(TowerAndLineupPanel, { role: roleA }),

@@ -1,9 +1,11 @@
 import { z } from "zod";
-import type { RoleSettingValues } from "@xyzw/contracts";
+import type { AutomationOptions, RoleSettingValues } from "@xyzw/contracts";
+import { dataVersion, hasVerifiedPrices } from "./automation/definitions.js";
 import type { Send } from "../modules/game/actions.js";
 
 type ShopKey = Extract<keyof RoleSettingValues, `club.shop.${string}`>;
 export type Settings = () => RoleSettingValues;
+export type ReadOptions = () => AutomationOptions;
 const uint = z.int().nonnegative();
 const purchases = z.object({
   buyGoods: z.record(z.string().regex(/^\d+$/), uint),
@@ -88,33 +90,95 @@ const single = z.object({
     }),
   ),
 });
-const fallbackIds = { bronze: 1, iron: 5, stone: 4, wood: null };
+// GoodsConf and StoreConf 1, version da6870e190. Only diamond purchases
+// with one purchase allowed per entry are supported. No wooden box exists.
+export const fallbackGoods = {
+  bronze: [1, 400],
+  gold: [2, 375],
+  platinum: [3, 625],
+  stone: [4, 300],
+  iron: [5, 200],
+  recruit: [6, 2500],
+  redShard: [7, 400],
+  orangeShard: [8, 300],
+  purpleShard: [9, 200],
+  nightmare: [10, 1000],
+  rod: [11, 1000],
+  goldRod: [12, 2500],
+  arenaTicket: [13, 300],
+  whiteJade: [14, 1600],
+  colorJade: [15, 500],
+  wrench: [16, 800],
+  wood: null,
+} as const satisfies Record<
+  | RoleSettingValues["daily.blackMarketFallbackItem"]
+  | NonNullable<AutomationOptions["daily.blackMarketFallbackItem"]>["item"],
+  readonly [number, number] | null
+>;
+const fallbackWallet = z.object({
+  role: z.object({
+    diamond: uint,
+    levelId: uint,
+    dailyTask: z.object({ dailyTime: uint }),
+  }),
+});
 export async function fallbackBuy(
   send: Send,
   settings: Settings,
   reserve: () => boolean,
   log: (message: string, level: "warn") => void,
+  stamp: number,
+  options: ReadOptions = () => ({}),
 ) {
-  const item = settings()["daily.blackMarketFallbackItem"];
-  const goodsId = fallbackIds[item];
-  if (goodsId === null) {
+  const override = options()["daily.blackMarketFallbackItem"];
+  const item = override?.item ?? settings()["daily.blackMarketFallbackItem"];
+  const goods = fallbackGoods[item];
+  if (!goods) {
     log("黑市没有已核实的木质宝箱商品，跳过兜底", "warn");
+    return false;
+  }
+  const [goodsId, price] = goods;
+  const version = dataVersion.safeParse(
+    await send("system_getdatabundlever"),
+  ).data;
+  if (!version || !hasVerifiedPrices(version.dataBundleVer)) {
+    log("黑市商品版本未经核实，跳过兜底", "warn");
     return false;
   }
   const read = async () =>
     single.parse(await send("store_goodslist", { storeId: 1 })).goodsList[
       goodsId
-    ]?.buy_quantity;
-  if ((await read()) !== 0) return false;
+    ];
+  const row = await read();
+  if (!row || row.buy_quantity !== 0 || row.discount === undefined)
+    return false;
+  const cost = Math.round(
+    price * (Math.round(row.discount * 10) === 0 ? 1 : row.discount),
+  );
+  const before = fallbackWallet.parse(await send("role_getroleinfo")).role;
   const v = settings();
+  const actual = options()["daily.blackMarketFallbackItem"];
   if (
     !v["daily.blackMarket"] ||
     !v["daily.blackMarketFallbackBuy"] ||
-    v["daily.blackMarketFallbackItem"] !== item ||
+    (actual?.item ?? v["daily.blackMarketFallbackItem"]) !== item ||
+    actual?.maxCost !== override?.maxCost ||
+    (override && cost > override.maxCost) ||
+    before.dailyTask.dailyTime !== stamp ||
+    before.levelId < 30 ||
+    cost < 1 ||
+    before.diamond < cost ||
     !reserve()
   )
     return false;
   await send("store_buy", { goodsId });
-  if ((await read()) !== 1) throw new Error("Fallback purchase not confirmed");
+  const next = await read();
+  const after = fallbackWallet.parse(await send("role_getroleinfo")).role;
+  if (
+    next?.buy_quantity !== 1 ||
+    after.dailyTask.dailyTime !== stamp ||
+    after.diamond !== before.diamond - cost
+  )
+    throw new Error("Fallback purchase not confirmed");
   return true;
 }

@@ -52,7 +52,7 @@ const TECH_GROUPS: TechGroup[] = [
     items: [
       {
         name: "React",
-        version: "19.1",
+        version: "19.3",
         role: "并发渲染与组件模型",
         color: "#38BDF8",
         logoSrc: "/icons/tech/react.svg",
@@ -66,35 +66,35 @@ const TECH_GROUPS: TechGroup[] = [
       },
       {
         name: "Vite",
-        version: "7.0",
+        version: "7.3",
         role: "极速 HMR 与产物构建",
         color: "#F59E0B",
         logoSrc: "/icons/tech/si-vite.svg",
       },
       {
         name: "Tailwind CSS",
-        version: "4.1",
+        version: "4.3",
         role: "CSS 变量令牌驱动样式",
         color: "#22D3EE",
         logoSrc: "/icons/tech/tailwindcss-icon.svg",
       },
       {
         name: "React Router",
-        version: "7.6",
+        version: "7.18",
         role: "嵌套路由与鉴权守卫",
         color: "#F43F5E",
         logoSrc: "/icons/tech/reactrouter.svg",
       },
       {
         name: "TanStack Query",
-        version: "5.81",
+        version: "5.108",
         role: "服务端状态缓存与重试",
         color: "#FB923C",
         logoSrc: "/icons/tech/reactquery.svg",
       },
       {
         name: "Zustand",
-        version: "5.0",
+        version: "5.1",
         role: "轻量级全局工作区状态",
         color: "#EAB308",
         icon: Boxes,
@@ -125,7 +125,7 @@ const TECH_GROUPS: TechGroup[] = [
       },
       {
         name: "Fastify",
-        version: "5.3",
+        version: "5.12",
         role: "低开销插件化 HTTP 框架",
         color: "#E2E8F0",
         logoSrc: "/icons/tech/fastify.svg",
@@ -133,21 +133,21 @@ const TECH_GROUPS: TechGroup[] = [
       },
       {
         name: "Drizzle ORM",
-        version: "0.44",
+        version: "0.45",
         role: "类型安全 SQL 与迁移",
         color: "#A3E635",
         logoSrc: "/icons/tech/drizzle.svg",
       },
       {
         name: "better-sqlite3",
-        version: "12.0",
+        version: "12.11",
         role: "本地零运维 / 兼容 PG",
         color: "#60A5FA",
         logoSrc: "/icons/tech/si-sqlite.svg",
       },
       {
         name: "Zod",
-        version: "4.1",
+        version: "4.6",
         role: "跨端 Schema 运行时校验",
         color: "#38BDF8",
         logoSrc: "/icons/tech/zod.svg",
@@ -161,17 +161,24 @@ const TECH_GROUPS: TechGroup[] = [
       },
       {
         name: "node-cron",
-        version: "4.0",
+        version: "4.6",
         role: "受控队列定时任务引擎",
         color: "#FBBF24",
         icon: Clock,
       },
       {
         name: "Pino",
-        version: "9.7",
+        version: "9.14",
         role: "脱敏结构化高性能日志",
         color: "#94A3B8",
         icon: ScrollText,
+      },
+      {
+        name: "Sharp",
+        version: "0.35",
+        role: "游戏资源图片安全解码与校验",
+        color: "#99CC00",
+        logoSrc: "/icons/tech/sharp.svg",
       },
     ],
   },
@@ -251,25 +258,25 @@ interface RibbonTech {
 }
 
 const RIBBON_STACK: RibbonTech[] = [
-  { label: "React 19.1", color: "#38BDF8", logoSrc: "/icons/tech/react.svg" },
+  { label: "React 19.3", color: "#38BDF8", logoSrc: "/icons/tech/react.svg" },
   {
     label: "TypeScript 5.9",
     color: "#3178C6",
     logoSrc: "/icons/tech/typescript-icon.svg",
   },
-  { label: "Vite 7.0", color: "#F59E0B", logoSrc: "/icons/tech/si-vite.svg" },
+  { label: "Vite 7.3", color: "#F59E0B", logoSrc: "/icons/tech/si-vite.svg" },
   {
     label: "Tailwind CSS v4",
     color: "#22D3EE",
     logoSrc: "/icons/tech/tailwindcss-icon.svg",
   },
   {
-    label: "Fastify 5.3",
+    label: "Fastify 5.12",
     color: "#E2E8F0",
     logoSrc: "/icons/tech/fastify.svg",
     invertLogo: true,
   },
-  { label: "Drizzle ORM", color: "#A3E635", logoSrc: "/icons/tech/drizzle.svg" },
+  { label: "Drizzle 0.45", color: "#A3E635", logoSrc: "/icons/tech/drizzle.svg" },
   { label: "Zod v4", color: "#38BDF8", logoSrc: "/icons/tech/zod.svg" },
   {
     label: "Node.js 24",
@@ -307,6 +314,11 @@ const RIBBON_STACK: RibbonTech[] = [
   { label: "Argon2", color: "#34D399", icon: Fingerprint },
   { label: "AES-256-GCM", color: "#22D3EE", icon: KeyRound },
   { label: "TOTP MFA", color: "#F43F5E", icon: ShieldCheck },
+  {
+    label: "Sharp 0.35",
+    color: "#99CC00",
+    logoSrc: "/icons/tech/sharp.svg",
+  },
   { label: "Zustand v5", color: "#EAB308", icon: Boxes },
   {
     label: "npm Workspaces",
@@ -471,7 +483,7 @@ export function TechStackSection() {
           return (
             <RevealOnScroll key={group.category} delayMs={idx * 85}>
               <SpotlightCard className="h-full p-6">
-                <div className="flex h-full flex-col justify-between gap-5">
+                <div className="flex h-full flex-col gap-5">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">

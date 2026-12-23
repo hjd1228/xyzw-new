@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { AuthUser, MfaMethod } from "@xyzw/contracts";
+import { clearGameOperationPendingStore } from "@/features/game/gameOperations";
 
 export interface PendingMfaChallenge {
   mfaChallengeToken: string;
@@ -21,5 +22,8 @@ export const useAuthStore = create<AuthStore>((set) => ({
   pendingMfa: null,
   setUser: (user) => set({ user, pendingMfa: null }),
   setPendingMfa: (pendingMfa) => set({ pendingMfa }),
-  clearSession: () => set({ user: null, pendingMfa: null }),
+  clearSession: () => {
+    clearGameOperationPendingStore();
+    set({ user: null, pendingMfa: null });
+  },
 }));

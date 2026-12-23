@@ -1,0 +1,1 @@
+ALTER TABLE `automation_approvals` ADD `options` text DEFAULT '{}' NOT NULL;

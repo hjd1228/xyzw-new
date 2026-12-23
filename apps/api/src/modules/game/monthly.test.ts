@@ -11,6 +11,14 @@ function setup() {
     commands[command].payload.parse(payload ?? {});
     calls.push(command);
     switch (command) {
+      case "role_getroleinfo":
+        return {
+          role: {
+            items: { 1011: 320 - state.fish, 1007: 240 - state.arena },
+            diamond: 0,
+            gold: 0,
+          },
+        };
       case "activity_get":
         return {
           body: {
@@ -25,12 +33,16 @@ function setup() {
       case "presetteam_saveteam":
         state.active = Number(payload?.teamId);
         break;
+      case "fight_startlevel":
+        return { battleData: { version: 11 } };
+      case "arena_startarea":
+        return { areaArena: { phase: 1 } };
       case "arena_getareatarget":
         return { list: [{ roleId: 123 }] };
       case "fight_startareaarena":
         assert.equal(state.active, 4);
-        state.arena++;
-        break;
+        assert.deepEqual(payload, { targetId: 123, battleVersion: 11 });
+        return { battleId: ++state.arena };
       case "artifact_lottery":
         state.fish += state.partial ? 3 : Number(payload?.lotteryNumber);
         break;
@@ -79,7 +91,13 @@ test("partial progress is reported once without resending or switching teams", a
   const result = await fillMonthly(send, request);
   assert.deepEqual(result.completed, { fish: 3, arena: 0 });
   assert.equal(result.stoppedReason, "progress_mismatch");
-  assert.deepEqual(calls, ["activity_get", "artifact_lottery", "activity_get"]);
+  assert.deepEqual(calls, [
+    "activity_get",
+    "role_getroleinfo",
+    "artifact_lottery",
+    "activity_get",
+    "role_getroleinfo",
+  ]);
 });
 test("arena closes during target lookup and the original team is restored", async (t) => {
   t.mock.timers.enable({
@@ -115,5 +133,70 @@ test("month change after sending halts consumption without counting unconfirmed 
   assert.equal(result.stoppedReason, "period_changed");
   assert.equal(result.progress.fish, 302);
   assert.equal(result.completed.fish, 0);
-  assert.deepEqual(calls, ["activity_get", "artifact_lottery"]);
+  assert.deepEqual(calls, [
+    "activity_get",
+    "role_getroleinfo",
+    "artifact_lottery",
+  ]);
+});
+
+test("monthly fishing combines zero-cost singles and paid inventory, then stops if the paid debit is missing", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-14T12:00:00+08:00"),
+  });
+  let used = 1,
+    fish = 300,
+    rods = 12;
+  const groups: number[] = [];
+  const send: Send = async (command, payload) => {
+    if (command === "activity_get")
+      return { myMonthInfo: { 2: { num: fish } }, myArenaInfo: { num: 0 } };
+    if (command === "role_getroleinfo")
+      return {
+        role: {
+          gold: 0,
+          diamond: 0,
+          items: { 1011: rods },
+          statistics: {
+            "artifact:normal:lottery:time": Date.now(),
+            "ar:normal:lo:cnt": used,
+          },
+        },
+      };
+    assert.equal(command, "artifact_lottery");
+    const n = Number(payload?.lotteryNumber);
+    groups.push(n);
+    if (used < 3) used++;
+    else if (groups.length === 3) rods -= n;
+    fish += n;
+    return {};
+  };
+  const result = await fillMonthly(send, { ...request, fish: 14, arena: 0 });
+  assert.deepEqual(groups, [1, 1, 10, 2]);
+  assert.equal(result.completed.fish, 12);
+  assert.equal(result.stoppedReason, "balance_mismatch");
+  assert.equal(result.progress.fish, 314);
+});
+test("a bad battle version, empty area or ambiguous first target cannot spend a ticket", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-14T12:00:00+08:00"),
+  });
+  for (const [stage, bad] of [
+    ["fight_startlevel", { version: 0 }],
+    ["arena_startarea", { areaArena: {} }],
+    ["arena_getareatarget", { target: [{}, { id: 45 }] }],
+    ["arena_getareatarget", { targets: [{ roleId: 1, id: 2 }] }],
+  ] as const) {
+    const { state, calls, send } = setup();
+    await assert.rejects(
+      fillMonthly(
+        async (cmd, payload) => (cmd === stage ? bad : send(cmd, payload)),
+        { ...request, fish: 0 },
+      ),
+    );
+    assert.equal(state.active, 2);
+    assert.equal(calls.includes("fight_startareaarena"), false);
+  }
 });

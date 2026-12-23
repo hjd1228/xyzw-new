@@ -1,3 +1,7 @@
+import { shareRoutes } from "./modules/task-control/shares.routes.js";
+import { taskShares } from "./db/schema/persistence.js";
+import { automationRoutes } from "./modules/roles/automation.routes.js";
+import { automationDefinitions } from "./scheduler/automation/definitions.js";
 import Fastify from "fastify";
 import swagger from "@fastify/swagger";
 import websocket from "@fastify/websocket";
@@ -20,9 +24,13 @@ import { createGameProtocolAdapter, battlefieldHost } from "@xyzw/protocol";
 import { roleRoutes } from "./modules/roles/roles.routes.js";
 import { exchange, type Exchange } from "./modules/roles/remote.js";
 import { settingsRoutes } from "./modules/roles/settings.routes.js";
+import { gameAssetRoutes } from "./modules/game-assets/gameAssets.routes.js";
 import { gameRoutes } from "./modules/game/game.routes.js";
+import { gameOperationRoutes } from "./modules/game/operations/operations.routes.js";
+import { duelSeriesRoutes } from "./modules/game/duelSeries.js";
 import { h5AuthRoutes } from "./modules/game/h5Auth.routes.js";
 import { secureTransport } from "./modules/wechat/transport.js";
+import { directRenewal } from "./modules/wechat/renewal.js";
 import { accountRoutes } from "./modules/account/account.routes.js";
 import { binRoutes } from "./modules/bins/bins.routes.js";
 import { adminRoutes } from "./modules/admin/admin.routes.js";
@@ -35,7 +43,7 @@ import { openDatabase, type Db } from "./db/client.js";
 import { challenges, sessions, resets } from "./db/schema/auth.js";
 import { createSessions, iso } from "./plugins/auth.js";
 import { installErrors, success } from "./plugins/errorHandler.js";
-import { installSecurity } from "./plugins/security.js";
+import { installSecurity, accountRateLimit } from "./plugins/security.js";
 import { authRoutes, response } from "./modules/auth/auth.routes.js";
 import { smtp, type Deliver } from "./modules/auth/passwordReset.service.js";
 
@@ -89,7 +97,7 @@ export function buildApp(
   app.setSerializerCompiler(serializerCompiler);
   installErrors(app);
   const cleanup = setInterval(() => {
-    for (const table of [sessions, challenges, resets])
+    for (const table of [sessions, challenges, resets, taskShares])
       db.delete(table).where(lte(table.expiresAt, iso())).run();
   }, 3600000).unref();
   app.addHook("onClose", async () => {
@@ -107,6 +115,8 @@ export function buildApp(
     });
     const readMaintenance = installMaintenance(api, db);
     const hub = createHub(api, db);
+    const definitions = automationDefinitions(options.dailyConfigTransport);
+    const wechat = options.wechatTransport ?? secureTransport;
     const tasks = createScheduler(
       api,
       db,
@@ -117,25 +127,57 @@ export function buildApp(
       env.TASK_CRON_ENABLED,
       assets,
       !!env.GAME_WS_ALLOWED_HOSTS?.includes(battlefieldHost),
+      definitions,
+      env.GAME_DIRECT_RENEWAL &&
+        env.WECHAT_DIRECT_SCAN &&
+        !env.AUTHORIZED_GAME_ORIGIN &&
+        env.GAME_WS_ENDPOINT === "wss://xxz-xyzw.hortorgames.com/agent"
+        ? directRenewal(db, env.TOKEN_ENCRYPTION_KEY, adapter, wechat)
+        : undefined,
     );
     taskRoutes(api, db, tasks, options.dailyConfigTransport);
+    shareRoutes(api, db, env.JWT_REFRESH_SECRET);
     settingsRoutes(api, db, tasks);
+    automationRoutes(api, db, tasks, definitions);
+    gameOperationRoutes(api, db, tasks, auth, options.dailyConfigTransport);
+    duelSeriesRoutes(api, db, tasks, auth);
     gameRoutes(api, db, tasks, {
       secureCookies: env.NODE_ENV === "production",
     });
     api.get(
       "/api/v1/game/h5/features",
-      { schema: { response: response(H5FeaturesSchema) } },
+      {
+        config: accountRateLimit(60),
+        schema: { response: response(H5FeaturesSchema) },
+      },
       async (req) => success(req, { items: assets.features }),
     );
-    h5AuthRoutes(api, tasks);
-    accountRoutes(api, db, tasks, hub, () => readMaintenance().enabled, {
-      gameConfigured: !!env.GAME_WS_ENDPOINT,
-      smtpConfigured: !!env.SMTP_URL,
-      authorizationConfigured:
-        !!env.AUTHORIZED_GAME_ORIGIN || env.WECHAT_DIRECT_SCAN,
-      importConfigured: !!env.IMPORT_ALLOWED_HOSTS?.length,
-    });
+    h5AuthRoutes(api, tasks, env.NODE_ENV === "production");
+    gameAssetRoutes(api, env.GAME_ASSETS_ROOT, tasks.hasH5Players);
+    accountRoutes(
+      api,
+      db,
+      tasks,
+      hub,
+      () => readMaintenance().enabled,
+      {
+        gameConfigured: !!env.GAME_WS_ENDPOINT,
+        smtpConfigured: !!env.SMTP_URL,
+        authorizationConfigured:
+          !!env.AUTHORIZED_GAME_ORIGIN || env.WECHAT_DIRECT_SCAN,
+        importConfigured: !!env.IMPORT_ALLOWED_HOSTS?.length,
+      },
+      {
+        publishedH5Scripts: assets.bundles.size,
+        localQuizQuestions: [...assets.answers.values()].filter(
+          (answer) => answer === 1 || answer === 2,
+        ).length,
+        saltMapConfigured:
+          env.GAME_WS_ENDPOINT === "wss://xxz-xyzw.hortorgames.com/agent" &&
+          !!env.GAME_WS_ALLOWED_HOSTS?.includes(battlefieldHost),
+        assetRootConfigured: !!env.GAME_ASSETS_ROOT,
+      },
+    );
     releaseRoutes(api, db, hub);
     adminRoutes(
       api,
@@ -150,8 +192,10 @@ export function buildApp(
       if (
         req.method === "POST" &&
         req.routeOptions.url?.startsWith("/api/v1/auth/")
-      )
+      ) {
+        if (req.actorId) tasks.revalidatePlayers(req.actorId);
         hub.revalidate();
+      }
     });
     api.register(
       async (routes) =>
@@ -190,10 +234,10 @@ export function buildApp(
       tasks,
       auth,
       options.exchange ?? exchange,
-      options.wechatTransport ?? secureTransport,
+      wechat,
     );
     api.register(async (child) =>
-      binRoutes(child, db, env.TOKEN_ENCRYPTION_KEY, auth),
+      binRoutes(child, db, env.TOKEN_ENCRYPTION_KEY, auth, tasks.forgetBin),
     );
     if (env.NODE_ENV !== "production")
       api.get(

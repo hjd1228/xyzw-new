@@ -1,49 +1,35 @@
 import { z } from "zod";
 import {
   CAMP_DAILY_LIMIT,
+  defaultCampStrategy,
   CAMP_ROUND_LIMIT,
   type CampPreview,
   type CampStrategyRecord,
   type RoleSettingValues,
 } from "@xyzw/contracts";
-import { parseCampPreview } from "@xyzw/protocol";
+import {
+  automationDefinitions,
+  dataVersion,
+  table,
+  type Definitions,
+} from "./automation/definitions.js";
+import { parseCampPreview, parsePushSlots } from "@xyzw/protocol";
 import { iso } from "../plugins/auth.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import type { Send } from "../modules/game/actions.js";
 import { shanghaiDay } from "../modules/game/reports.js";
+import { dayNumber, weekStart } from "./automation/inspect.js";
+import type { ReadOptions } from "./shops.js";
 import { campWindow, runStrategy } from "./campStrategy.js";
 
 const uint = z.int().nonnegative();
-const defender = z.object({
-  roleId: uint.positive(),
-  defeated: z.boolean().default(false),
-  challengeCnt: uint.default(0),
-  failCnt: uint.default(0),
-});
-const camp = z.object({
-  siege: z.object({
-    attackMap: z.record(z.string(), z.object({ attackCnt: uint })),
-  }),
-  club: z.object({
-    oppoMap: z.record(
-      z.string(),
-      z.object({
-        defenders: z.record(z.string().regex(/^\d+$/), defender).optional(),
-      }),
-    ),
-  }),
-});
 const progress = z.object({
+  taskResetTime: uint.positive().max(253402300799),
   taskProgress: z.record(z.string(), uint),
   taskClaimedMap: z.record(z.string(), z.unknown()),
 });
-const hero = z.union([
-  uint,
-  z.object({ heroId: uint }),
-  z.object({ id: uint }),
-]);
 function excluded(
-  target: Pick<z.infer<typeof defender>, "roleId" | "defeated">,
+  target: { roleId: number; defeated: boolean },
   visited: ReadonlySet<number>,
 ) {
   if (target.defeated) return "defeated";
@@ -79,7 +65,7 @@ export async function previewCamp(
   const day = result.date.slice(2).replaceAll("-", "");
   let snapshot: ReturnType<typeof parseCampPreview>;
   try {
-    snapshot = parseCampPreview(info, day, weekday);
+    snapshot = parseCampPreview(info, day, weekday, dayNumber(weekStart(start)));
   } catch (error) {
     if (!(error instanceof z.ZodError)) throw error;
     throw new ApiError(502, "PROTOCOL_ERROR", "营地预览数据格式异常");
@@ -117,27 +103,18 @@ export async function previewCamp(
 }
 
 async function formation(send: Send, slot: string) {
-  const teams = z
-    .object({
-      presetTeamInfo: z.object({
-        presetTeamInfo: z.record(z.string(), z.unknown()),
-      }),
-    })
-    .parse(await send("presetteam_getinfo")).presetTeamInfo.presetTeamInfo;
-  const { teamInfo } = z
-    .object({ teamInfo: z.record(z.string().regex(/^[0-4]$/), hero) })
-    .parse(teams[slot]);
-  const battleTeam: Record<string, number> = {};
-  for (const [pos, item] of Object.entries(teamInfo)) {
-    const id =
-      typeof item === "number"
-        ? item
-        : "heroId" in item
-          ? item.heroId
-          : item.id;
-    if (id) battleTeam[pos] = id;
-  }
-  if (!Object.keys(battleTeam).length) throw new Error("Empty camp formation");
+  const teams = parsePushSlots(await send("presetteam_getinfo"));
+  const index = slot === "current" ? teams.active : Number(slot);
+  const selected = teams.slots[index - 1];
+  if (
+    selected?.status !== "usable" ||
+    !selected.heroes?.length ||
+    selected.heroes.some((h) => h.position > 4)
+  )
+    throw Error("Camp formation unavailable");
+  const battleTeam = Object.fromEntries(
+    selected.heroes.map((h) => [h.position, h.heroId]),
+  );
   const { role } = z
     .object({ role: z.object({ lordWeaponId: uint.default(0) }) })
     .parse(await send("role_getroleinfo"));
@@ -146,89 +123,104 @@ async function formation(send: Send, slot: string) {
 export async function runCamp(
   send: Send,
   settings: () => RoleSettingValues,
-  readStrategy?: () => CampStrategyRecord,
+  readStrategy: () => CampStrategyRecord,
   log: (message: string) => void = () => {},
+  definitions: Definitions = automationDefinitions(),
+  options: ReadOptions = () => ({}),
+  reservePet?: (gameRoleId: string, day: string) => boolean,
 ) {
   const start = Date.now(),
-    initial = readStrategy?.();
-  const date = shanghaiDay(start),
-    day = date.slice(2).replaceAll("-", "");
+    initial = readStrategy();
+  const date = shanghaiDay(start);
   let info = await send("club_getinfo");
-  const formationId = settings()["club.campFormation"];
-  const unchanged = () =>
-    !initial || readStrategy?.().updatedAt === initial.updatedAt;
-  if (settings()["club.campAutoChallenge"] && initial?.strategy.enabled) {
+  const slot = () =>
+    options()["club.campFormation"] ?? settings()["club.campFormation"];
+  const formationId = slot();
+  const unchanged = () => readStrategy().updatedAt === initial.updatedAt;
+  if (settings()["club.campAutoChallenge"] && unchanged()) {
     info = await runStrategy({
       roleId: initial.roleId,
-      strategy: initial.strategy,
+      // Turning off custom filters must not select another day's opponent.
+      strategy: initial.strategy.enabled
+        ? initial.strategy
+        : defaultCampStrategy(),
       info,
       start,
       send,
       log,
+      reservePet,
       active: () => {
         const value = settings();
         return (
           unchanged() &&
           value["club.campAutoChallenge"] &&
-          value["club.campFormation"] === formationId
+          slot() === formationId
         );
       },
       formation: () => formation(send, formationId),
     });
-  } else if (settings()["club.campAutoChallenge"] && unchanged()) {
-    const used = (state: z.infer<typeof camp>) =>
-      state.siege.attackMap[day]?.attackCnt ?? 0;
-    const visited = new Set<number>();
-    let team: Awaited<ReturnType<typeof formation>> | undefined;
-    for (let i = 0; i < CAMP_ROUND_LIMIT; i++) {
-      const state = camp.parse(info);
+  }
+  if (settings()["club.campClaimTasks"]) {
+    const version = dataVersion.safeParse(
+      await send("system_getdatabundlever"),
+    ).data;
+    const config =
+      version &&
+      (await definitions(version.dataBundleVer).catch(() => undefined));
+    if (!config) {
+      log("缺少营地任务表，跳过领奖");
+      return info;
+    }
+    const rows = table(
+      config.ClubWarTaskConf,
+      z.object({
+        id: uint.positive(),
+        ClubWarTaskType: uint.positive(),
+        taskTeam: uint.positive(),
+        completeValue: uint.positive(),
+        ifAbandon: z.literal([0, 1]),
+      }),
+      64,
+    ).filter((row) => !row.ifAbandon);
+    const read = (data: unknown) =>
+      z.object({ siege: progress }).parse(data).siege;
+    const seen = new Set<number>();
+    for (let n = 0; n < 10; n++) {
+      const before = read(info);
       if (
-        used(state) >= CAMP_DAILY_LIMIT ||
-        !settings()["club.campAutoChallenge"]
+        shanghaiDay(before.taskResetTime * 1000) !== date ||
+        before.taskResetTime * 1000 > Date.now()
       )
         break;
-      const target = Object.values(state.club.oppoMap)
-        .flatMap((o) => Object.entries(o.defenders ?? {}))
-        .find(([, d]) => !excluded(d, visited));
-      if (!target) break;
-      const [node, d] = target;
-      team ??= await formation(send, formationId);
-      await send("club_gettargetteam", { targetId: d.roleId });
-      const v = settings();
+      const groups = new Set<number>();
+      const next = rows.find((row) => {
+        if (
+          Object.hasOwn(before.taskClaimedMap, row.id) ||
+          groups.has(row.taskTeam)
+        )
+          return false;
+        groups.add(row.taskTeam);
+        return (
+          (before.taskProgress[row.ClubWarTaskType] ?? 0) >= row.completeValue
+        );
+      });
       if (
-        !unchanged() ||
-        !v["club.campAutoChallenge"] ||
-        v["club.campFormation"] !== formationId ||
+        !next ||
+        seen.has(next.id) ||
+        !settings()["club.campClaimTasks"] ||
         shanghaiDay() !== date
       )
         break;
-      await send("club_attack", {
-        nodeId: Number(node),
-        targetId: d.roleId,
-        challengeCnt: d.challengeCnt,
-        failCnt: d.failCnt,
-        useItem: false,
-        teamSetParams: team,
-      });
-      visited.add(d.roleId);
+      seen.add(next.id);
+      await send("club_taskclaim", { confId: next.id });
       info = await send("club_getinfo");
-      if (used(camp.parse(info)) <= used(state))
-        throw new Error("Camp progress did not increase");
-    }
-  }
-  if (settings()["club.campClaimTasks"]) {
-    const { role } = z
-      .object({ role: z.object({ siege: progress.optional() }) })
-      .parse(await send("role_getroleinfo"));
-    const { taskProgress, taskClaimedMap } =
-      role.siege ?? z.object({ siege: progress }).parse(info).siege;
-    for (const confId of [1, 2, 3, 4]) {
-      if (!settings()["club.campClaimTasks"] || shanghaiDay() !== date) break;
+      const after = read(info);
       if (
-        (taskProgress[confId] ?? 0) >= (confId === 4 ? 3 : 1) &&
-        !Object.hasOwn(taskClaimedMap, confId)
+        shanghaiDay() !== date ||
+        after.taskResetTime !== before.taskResetTime ||
+        !Object.hasOwn(after.taskClaimedMap, next.id)
       )
-        await send("club_taskclaim", { confId });
+        throw Error("Camp task not confirmed");
     }
   }
   return info;

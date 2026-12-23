@@ -52,12 +52,7 @@ test("login conflict cooldown survives restart and cannot be cleared by changing
     other = await create("second");
   const path = "/roles/" + id + "/settings";
   const action = "/game/roles/" + id + "/actions";
-  await a.call(
-    path,
-    200,
-    { values: { "login.kickReconnectDelay": "3" } },
-    "PUT",
-  );
+  await a.saveSettings(path, { values: { "login.kickReconnectDelay": "3" } });
   await a.call(
     "/tasks/configs/" + id,
     200,
@@ -76,17 +71,13 @@ test("login conflict cooldown survives restart and cannot be cleared by changing
   assert.equal(state.reconnectAfter, deadline);
   assert.equal(state.pausedUntil, null);
   await a.call(path, 400, { reconnectAfter: null }, "PUT");
-  await a.call(
+  await a.saveSettings(
     path,
-    200,
     { pausedUntil: new Date(Date.now() + 600000).toISOString() },
-    "PUT",
   );
-  await a.call(
+  await a.saveSettings(
     path,
-    200,
     { pausedUntil: null, values: { "login.kickReconnectDelay": "1" } },
-    "PUT",
   );
   await a.call("/game/roles/" + other + "/actions", 200, { actionId: "level" });
   await a.app.close();
@@ -152,7 +143,10 @@ test("the editor catalog and settings contract agree on every key, default and o
       );
     } else assert.ok(field instanceof z.ZodBoolean, key);
     for (const value of item.options?.map((o) => o.value) ?? [false, true]) {
-      const patch = { values: { [key]: value } };
+      const patch = {
+        values: { [key]: value },
+        expectedUpdatedAt: "2026-12-14T04:00:00.000Z",
+      };
       assert.deepEqual(
         c.UpdateRoleSettingsRequestSchema.parse(patch),
         patch,
@@ -201,24 +195,32 @@ test("settings merge, atomic ownership, scheduled pause and metadata-only restor
     ).statusCode,
     403,
   );
-  assert.equal(Object.keys((await read()).values).length, 155);
+  const initial = await read();
+  assert.equal(Object.keys(initial.values).length, 155);
+  await a.call(path, 400, { groupLabel: "一组" }, "PUT");
   for (const values of [
     { unknown: true },
     { "daily.loginOnce": "true" },
     { "daily.recruitTimes": "9" },
     {},
   ])
-    await a.call(path, 400, { values }, "PUT");
-  await a.call(
+    await a.call(path, 400, { values, expectedUpdatedAt: initial.updatedAt }, "PUT");
+  await a.saveSettings(
     path,
-    200,
     {
       values: { "daily.loginOnce": true, "daily.recruitTimes": "3" },
       groupLabel: "一组",
     },
-    "PUT",
   );
-  await a.call(batch, 404, { roleIds: [id, foreign], groupLabel: null }, "PUT");
+  const edited = await read();
+  const second = c.RoleSettingsSchema.parse(
+    await a.call(`/roles/${two}/settings`, 200, undefined, "GET"),
+  );
+  await a.call(batch, 404, {
+    roleIds: [id, foreign], groupLabel: null,
+    expectedUpdatedAt: { [id]: edited.updatedAt, [foreign]: initial.updatedAt },
+  }, "PUT");
+  assert.equal(edited.groupLabel, "一组");
   assert.equal((await read()).groupLabel, "一组");
   await a.call(
     batch,
@@ -226,6 +228,7 @@ test("settings merge, atomic ownership, scheduled pause and metadata-only restor
     {
       roleIds: [id, two],
       pausedUntil: new Date(Date.now() + 86400000).toISOString(),
+      expectedUpdatedAt: { [id]: edited.updatedAt, [two]: second.updatedAt },
     },
     "PUT",
   );
@@ -237,7 +240,7 @@ test("settings merge, atomic ownership, scheduled pause and metadata-only restor
   assert.deepEqual(await a.call("/tasks/runs", 200, undefined, "GET"), {
     items: [],
   });
-  await a.call(path, 200, { pausedUntil: null }, "PUT");
+  await a.saveSettings(path, { pausedUntil: null });
   for (const timer of cron.getTasks().values()) await timer.execute();
   await next();
   assert.equal(
@@ -310,11 +313,9 @@ test("a failed restore rolls back both roles and timers, successful restore surv
   assert.ok(one && two);
   const pausedUntil = new Date(Date.now() + 3600000).toISOString();
   const path = "/roles/" + one.id + "/settings";
-  await first.call(
+  await first.saveSettings(
     path,
-    200,
     { pausedUntil, groupLabel: "initial", values: { "club.sign": true } },
-    "PUT",
   );
   const plan = {
     enabled: false,

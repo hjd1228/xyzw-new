@@ -36,6 +36,7 @@ async function setup(t: TestContext) {
     teams: slots,
     afterCalc: () => {},
     win: false,
+    advanceOnWin: true,
   };
   const client = fixture(t, undefined, {
     env: { ...env(), TASK_CRON_ENABLED: "false" },
@@ -81,8 +82,10 @@ async function setup(t: TestContext) {
             fought.push(state.active);
             data = { success: state.win };
             if (state.win) {
-              state.level++;
-              state.boss = "关羽";
+              if (state.advanceOnWin) {
+                state.level++;
+                state.boss = "关羽";
+              }
               state.win = false;
             }
             break;
@@ -430,6 +433,24 @@ test("B2 changes to strategy and live level during wait stop further writes", as
   assert.deepEqual(changes, [2, 3]);
   assert.deepEqual(fought, []);
 });
+test("default push rechecks the stage before a fight and never repeats an unconfirmed win", async (t) => {
+  const { start, status, state, fought, changes, logs } = await setup(t);
+  await start();
+  state.level++;
+  const changed = await waitUntilFinished(status);
+  assert.match(changed.run?.summary ?? "", /等待期间关卡变化/);
+  assert.deepEqual(fought, []);
+
+  state.win = true;
+  state.advanceOnWin = false;
+  await start();
+  const unconfirmed = await waitUntilFinished(status);
+  assert.match(unconfirmed.run?.summary ?? "", /挑战后关卡进度未确认/);
+  assert.equal(unconfirmed.level, state.level);
+  assert.deepEqual(fought, [1]);
+  assert.deepEqual(changes, []);
+  assert.ok(!(await logs()).items.some((entry) => entry.message.startsWith("通过")));
+});
 test("B2 a loss restores the initial slot when main is null, with no second fight", async (t) => {
   const { save, start, status, state, changes, fought } = await setup(t);
   state.active = 3;
@@ -443,17 +464,15 @@ test("B2 a loss restores the initial slot when main is null, with no second figh
 test("B2 preview honors pauses, request limits and invalid game responses without any game writes", async (t) => {
   const { a, id, path, state, sent, changes, fought } = await setup(t);
   const settings = "/roles/" + id + "/settings";
-  await a.call(
+  await a.saveSettings(
     settings,
-    200,
     { pausedUntil: new Date(Date.now() + 120000).toISOString() },
-    "PUT",
   );
   const check = (status: number) =>
     a.call(path + "/preview", status, { lineups: mapping });
   await check(409);
   assert.equal(sent.length, 0);
-  await a.call(settings, 200, { pausedUntil: null }, "PUT");
+  await a.saveSettings(settings, { pausedUntil: null });
   state.active = 9;
   await check(502);
   state.active = 1;

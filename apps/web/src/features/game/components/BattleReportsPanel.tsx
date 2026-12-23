@@ -18,11 +18,13 @@ import {
   type ReportMode,
 } from "@/features/game/api";
 import { DuelReportDetailCard } from "@/features/game/components/DuelReportDetailCard";
+import { PeachLiveCard } from "@/features/game/components/GameReadQueriesPanel";
 import { WarMonthlyReportView } from "@/features/game/components/WarMonthlyReportView";
 import { WarStandingsDetail } from "@/features/game/components/WarStandingsDetail";
 import {
   formatDefeatedCount,
   formatDuelResult,
+  formatPowerCompact,
   formatPowerDisplay,
 } from "@/features/game/rankings";
 import { getTodayShanghaiDate } from "@/features/game/reportCanvasExport";
@@ -327,7 +329,10 @@ export function BattleReportsPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--ink-primary)]">
+          <label
+            title={ANNOUNCEMENT_SYNC_WARNING}
+            className="inline-flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--ink-primary)]"
+          >
             <input
               type="checkbox"
               aria-label="同步时查询俱乐部公告"
@@ -335,13 +340,13 @@ export function BattleReportsPanel({
               onChange={(e) => setIncludeAnnouncements(e.target.checked)}
               className="h-3.5 w-3.5 rounded accent-[var(--accent-primary)]"
             />
-            <span>同步盐场/蟠桃时查询俱乐部公告（可能顶号）</span>
+            <span>同步时含俱乐部公告</span>
           </label>
-          <span className="text-[11px] text-[var(--ink-muted)]">
-            {ANNOUNCEMENT_SYNC_WARNING}
-          </span>
         </div>
       </Panel>
+
+      {/* 蟠桃实时态势（独立于下方历史战报与月报，不覆盖旧战报） */}
+      <PeachLiveCard roleId={role.id} />
 
       <Panel className="overflow-hidden">
         <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -623,9 +628,15 @@ export function BattleReportsPanel({
                             </div>
                           </td>
                           <td className="px-4 py-3 font-mono text-xs text-[var(--ink-secondary)] tabular-nums">
-                            <div>
+                            <div
+                              title={
+                                item.powerSelf || item.powerOpponent
+                                  ? `${formatPowerDisplay(item.powerSelf)} vs ${formatPowerDisplay(item.powerOpponent)}`
+                                  : undefined
+                              }
+                            >
                               {item.powerSelf || item.powerOpponent
-                                ? `${formatPowerDisplay(item.powerSelf)} vs ${formatPowerDisplay(item.powerOpponent)}`
+                                ? `${formatPowerCompact(item.powerSelf)} vs ${formatPowerCompact(item.powerOpponent)}`
                                 : "—"}
                               {item.rounds ? ` · ${item.rounds} 回合` : ""}
                             </div>

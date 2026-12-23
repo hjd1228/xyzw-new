@@ -65,11 +65,9 @@ async function setup(t: TestContext, time = "2026-12-15T12:00:00+08:00") {
 test("camp preview is isolated from scheduled actions and reports, including when automation is enabled", async (t) => {
   const { a, id, preview, calls } = await setup(t);
   const settings = "/roles/" + id + "/settings";
-  const saved = await a.call(
+  const saved = await a.saveSettings(
     settings,
-    200,
     { values: { "club.campAutoChallenge": true, "club.campClaimTasks": true } },
-    "PUT",
   );
   const sample = await preview();
   assert.equal(sample.roleId, id);
@@ -168,11 +166,9 @@ test("camp preview checks ownership, CSRF, pause and strict input before connect
     { targetId: 1 },
   ])
     await a.call(path, 400, bad);
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { pausedUntil: new Date(Date.now() + 60000).toISOString() },
-    "PUT",
   );
   await a.call(path, 409, {});
   assert.ok(!calls.includes("connect"));

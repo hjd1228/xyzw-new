@@ -48,13 +48,19 @@ export function unpack(input: Uint8Array, limit: number) {
   return decompressLz4(buf, limit);
 }
 
-export function prepareH5Bin(input: Uint8Array) {
+export function prepareH5Bin(
+  input: Uint8Array,
+  validate?: (decoded: unknown) => void,
+) {
   const bytes = unpack(input, MAX_OUTPUT);
   try {
     // Validate the bounded BON map without rewriting its field order or types.
     const value = bon.decode(bytes);
     if (bytes[0] !== 8 || !value || !Object.keys(value).length)
       throw new RangeError("Invalid BIN object");
+    // Allow the API to check the pinned identity on this exact decoded map.
+    // Reuse the validated bytes rather than expanding the same frame twice.
+    validate?.(value);
     return input[1] === (PL & 255) ? Buffer.from(input) : pack(bytes, true);
   } finally {
     bytes.fill(0);

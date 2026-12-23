@@ -19,6 +19,7 @@ export function accountRoutes(
   hub: Hub,
   maintenance: () => boolean,
   integrations: c.IntegrationStatus,
+  gameCapabilities: c.GameCapabilities,
 ) {
   const app = instance.withTypeProvider<ZodTypeProvider>();
   const headers = c.CsrfHeaderSchema.loose(),
@@ -216,6 +217,7 @@ export function accountRoutes(
           .get()?.n ?? 0;
       return success(req, {
         integrations,
+        gameCapabilities,
         gameConnections: tasks.gameConnections(),
         database: {
           driver: "sqlite" as const,

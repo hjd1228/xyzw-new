@@ -7,7 +7,13 @@ import {
   type AllianceName,
 } from "@xyzw/contracts";
 import { shanghaiDay } from "./reports.js";
-import { guessAlliance, saltPills, warCalendar } from "./warRules.js";
+import {
+  guessAlliance,
+  pillEstimate,
+  saltKillDeathRatio,
+  saltPills,
+  warCalendar,
+} from "./warRules.js";
 import { warCsv } from "./warCsv.js";
 
 type War = Extract<Report, { kind: "standings" }>;
@@ -15,7 +21,9 @@ type Club = MonthlyReports["clubTotals"][number];
 type Member = MonthlyReports["memberRankings"][number];
 type Alliance = MonthlyReports["alliances"][number];
 const metrics = ["kills", "deaths", "buildings", "revives", "pills"] as const;
-type Counts = Pick<Club, (typeof metrics)[number] | "matches">;
+type Counts = Pick<Club, (typeof metrics)[number] | "matches" | "battleScore"> & {
+  incompleteRatio: boolean;
+};
 function add(a: number | null, b: number | null) {
   if (a === null || b === null) return null;
   const sum = a + b;
@@ -32,12 +40,15 @@ function accumulate<T extends Counts>(
     return;
   }
   current.matches++;
+  current.incompleteRatio ||= entry.incompleteRatio;
   for (const key of metrics) current[key] = add(current[key], entry[key]);
+  if (entry.battleScore !== undefined)
+    current.battleScore = add(current.battleScore ?? null, entry.battleScore);
 }
 function byKills(a: Counts, b: Counts) {
   return (b.kills ?? -1) - (a.kills ?? -1);
 }
-function byIdentity(a: Club, b: Club) {
+function byIdentity(a: Club & Counts, b: Club & Counts) {
   return byKills(a, b) || (a.id ?? "").localeCompare(b.id ?? "");
 }
 function memberCounts(report: War, member: War["own"]["members"][number]) {
@@ -92,9 +103,9 @@ export function monthlyReports(
     asOf,
     latest.keys(),
   );
-  const clubs = new Map<string, Club>(),
-    members = new Map<string, Member>();
-  const alliances = new Map<string, Alliance>(),
+  const clubs = new Map<string, Club & Counts>(),
+    members = new Map<string, Member & Counts>();
+  const alliances = new Map<string, Alliance & Counts>(),
     clubIds = new Map<AllianceName, Set<string>>();
   const legacyDates: string[] = [];
   for (const day of calendar) {
@@ -118,6 +129,7 @@ export function monthlyReports(
         buildings: 0,
         revives: 0,
         pills: 0,
+        incompleteRatio: report.counterSource !== "explicit",
       };
       club.members.forEach((m, i) => {
         const key = m.id ?? `${report.id}:${side}:${i}`;
@@ -126,6 +138,7 @@ export function monthlyReports(
           name: m.name,
           clubId: club.id,
           matches: 1,
+          incompleteRatio: report.counterSource !== "explicit",
           ...memberCounts(report, m),
         };
         const previous = members.get(key);
@@ -141,6 +154,12 @@ export function monthlyReports(
         for (const k of metrics) total[k] = add(total[k], entry[k]);
       });
       if (!complete) for (const k of metrics) total[k] = null;
+      if (mode === "club_war") {
+        total.incompleteRatio ||=
+          total.kills !== club.kills || total.deaths !== club.deaths;
+        total.battleScore = club.battleScore ?? null;
+        day[`${side}BattleScore`] = total.battleScore;
+      }
       const prior = clubs.get(clubKey);
       if (prior) prior.name = club.name ?? prior.name;
       accumulate(clubs, clubKey, { ...total, id: club.id, name: club.name });
@@ -166,6 +185,19 @@ export function monthlyReports(
       }
     }
   }
+  function present<T extends Counts>(entry: T) {
+    const { incompleteRatio, ...row } = entry;
+    const estimate = pillEstimate(row.pills);
+    return {
+      ...row,
+      ...(estimate !== undefined && { pillEstimateYuan: estimate }),
+      ...(mode === "club_war" && {
+        killDeathRatio: incompleteRatio
+          ? null
+          : saltKillDeathRatio(row.kills, row.deaths),
+      }),
+    };
+  }
   const result: MonthlyReports = {
     roleId,
     mode,
@@ -179,11 +211,11 @@ export function monthlyReports(
     missingDates: calendar
       .filter((d) => d.status === "missing")
       .map((d) => d.date),
-    clubTotals: [...clubs.values()].sort(byIdentity),
-    memberRankings: [...members.values()].sort(byIdentity),
+    clubTotals: [...clubs.values()].sort(byIdentity).map(present),
+    memberRankings: [...members.values()].sort(byIdentity).map(present),
     alliances: [...alliances.values()].sort(
       (a, b) => byKills(a, b) || a.name.localeCompare(b.name, "zh-CN"),
-    ),
+    ).map(present),
     csv: null,
   };
   if (query.includeCsv === "true" && result.matchCount)

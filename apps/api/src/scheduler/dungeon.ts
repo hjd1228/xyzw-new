@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseBattleId } from "@xyzw/protocol";
 import type { RoleSettingValues } from "@xyzw/contracts";
 import type { Send } from "../modules/game/actions.js";
 import { shanghaiDay } from "../modules/game/reports.js";
@@ -14,6 +15,7 @@ export async function claimTowerPass(
   send: Send,
   settings: Settings,
   reserve: () => boolean,
+  confirm: () => void,
 ) {
   const day = shanghaiDay();
   const date = day.slice(2).replaceAll("-", "");
@@ -25,21 +27,22 @@ export async function claimTowerPass(
     !pass ||
     !z.object({ purchased: z.boolean().optional() }).parse(pass).purchased
   )
-    return;
+    return "未核实已购买战令";
   const read = async () =>
     rewards.parse(await send("evotower_getinfo")).evoTower.orderPassReward;
-  if (Object.hasOwn(await read(), date)) return;
+  if (Object.hasOwn(await read(), date)) return "今日已领取";
   const current = settings();
   if (
     !current["dungeon.weirdTowerEnable"] ||
     !current["dungeon.weirdTowerPass"] ||
-    day !== shanghaiDay() ||
-    !reserve()
+    day !== shanghaiDay()
   )
-    return;
+    return "设置或日期已变化";
+  if (!reserve()) return "今日已尝试";
   await send("evotower_claimorderpassdailyreward");
   if (!Object.hasOwn(await read(), date))
     throw new Error("Tower pass claim unconfirmed");
+  confirm();
 }
 const stock = {
   1: [
@@ -132,6 +135,21 @@ const tower = z.object({
     rewardTowerId: z.int().nonnegative().optional(),
   }),
 });
+export const weirdTowerSteps = {
+  "dungeon.weirdTowerBox": "章节宝箱",
+  "dungeon.weirdTowerClimb": "爬塔",
+  "dungeon.weirdTowerPass": "战令奖励",
+  "dungeon.weirdTowerClubReward": "俱乐部奖励",
+  "dungeon.weirdTowerKey": "免费钥匙",
+  "dungeon.weirdTowerAutoMerge": "自动合成",
+  "dungeon.weirdTowerMergeReward": "合成奖励",
+} as const;
+export type TowerStep = keyof typeof weirdTowerSteps;
+export type TowerStepRunner = (
+  key: TowerStep,
+  work: (confirm: () => void) => Promise<string | void>,
+) => Promise<void>;
+
 type Formation = (
   send: Send,
   slot: string,
@@ -141,44 +159,65 @@ export async function weirdTower(
   send: Send,
   settings: Settings,
   formation: Formation,
+  step: TowerStepRunner,
 ) {
   const day = shanghaiDay();
   const active = () =>
     settings()["dungeon.weirdTowerEnable"] && shanghaiDay() === day;
   if (!active()) return;
   const read = async () => tower.parse(await send("evotower_getinfo")).evoTower;
-  let current = await read();
-  const collect = async () => {
-    if (!active() || !settings()["dungeon.weirdTowerBox"]) return;
-    const cleared = Math.floor(current.towerId / 10);
-    const claimed = current.rewardTowerId;
-    if (claimed === undefined || claimed >= cleared) return;
-    await send("evotower_claimreward");
-    current = await read();
-    if ((current.rewardTowerId ?? 0) <= claimed)
-      throw new Error("Tower reward not confirmed");
-  };
+  let current: Awaited<ReturnType<typeof read>> | undefined;
+  const observe = async () => (current ??= await read());
+  const collect = () =>
+    step("dungeon.weirdTowerBox", async (confirm) => {
+      const state = await observe();
+      const cleared = Math.floor(state.towerId / 10);
+      const claimed = state.rewardTowerId;
+      if (claimed === undefined) return "宝箱领取进度未知";
+      if (claimed >= cleared) return "没有可领取的章节宝箱";
+      if (!active() || !settings()["dungeon.weirdTowerBox"])
+        return "设置或日期已变化";
+      await send("evotower_claimreward");
+      current = await read();
+      if ((current.rewardTowerId ?? 0) <= claimed)
+        throw new Error("Tower reward not confirmed");
+      confirm();
+    });
   await collect();
   const slot = settings()["dungeon.weirdTowerFormation"];
   const canClimb = () =>
     active() &&
     settings()["dungeon.weirdTowerClimb"] &&
     settings()["dungeon.weirdTowerFormation"] === slot &&
-    (current.energy ?? 0) > 0;
-  if (!canClimb()) return;
-  await formation(send, slot, async () => {
-    for (let n = 0; n < 100 && canClimb(); n++) {
-      const before = current;
-      await send("evotower_readyfight");
-      if (!canClimb()) return;
-      await send("evotower_fight", { battleNum: 1, winNum: 1 });
-      current = await read();
-      if (before.energy === undefined || current.energy !== before.energy - 1)
-        throw new Error("Tower energy not confirmed");
-      if (current.towerId === before.towerId) return;
-      if (current.towerId !== before.towerId + 1)
-        throw new Error("Tower progress not confirmed");
-      await collect();
-    }
+    (current?.energy ?? 0) > 0;
+  await step("dungeon.weirdTowerClimb", async (confirm) => {
+    const initial = await observe();
+    if (initial.energy === undefined) return "体力未知";
+    if (!initial.energy) return "体力不足";
+    if (!canClimb()) return "设置或日期已变化";
+    let reason: string | undefined;
+    await formation(send, slot, async () => {
+      const battles = new Set<string>();
+      for (let n = 0; n < 100 && canClimb(); n++) {
+        const before = current!;
+        const id = parseBattleId(await send("evotower_readyfight"));
+        if (battles.has(id)) throw new Error("Repeated tower battle");
+        battles.add(id);
+        if (!canClimb()) return;
+        await send("evotower_fight", { battleNum: 1, winNum: 1, isSkip: false });
+        current = await read();
+        if (before.energy === undefined || current.energy !== before.energy - 1)
+          throw new Error("Tower energy not confirmed");
+        if (current.towerId === before.towerId) {
+          reason = "挑战已结算，未通过本层";
+          return;
+        }
+        if (current.towerId !== before.towerId + 1)
+          throw new Error("Tower progress not confirmed");
+        confirm();
+        await collect();
+      }
+    });
+    return reason;
   });
 }

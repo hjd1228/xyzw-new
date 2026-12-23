@@ -296,7 +296,7 @@ export function RoleOverviewCard({
   const queryClient = useQueryClient();
   const h5Session = useH5Window(role.id);
   const updateSettingsMutation = useUpdateRoleSettingsMutation();
-  const [resourcesOpen, setResourcesOpen] = useState(true);
+  const [resourcesOpen, setResourcesOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [featuresOpen, setFeaturesOpen] = useState(true);
   const [copiedId, setCopiedId] = useState(false);
@@ -498,6 +498,14 @@ export function RoleOverviewCard({
     await navigator.clipboard.writeText(gameRoleId);
     setCopiedId(true);
     window.setTimeout(() => setCopiedId(false), 1500);
+  };
+
+  const handleToggleResources = () => {
+    const nextOpen = !resourcesOpen;
+    setResourcesOpen(nextOpen);
+    if (nextOpen && !isRefreshing) {
+      void handleReloadResources();
+    }
   };
 
   return (
@@ -765,7 +773,11 @@ export function RoleOverviewCard({
       {/* Collapsible Resource Overview */}
       <div className="border-t border-[var(--border-subtle)]">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--ink-primary)]">
+          <button
+            type="button"
+            onClick={handleToggleResources}
+            className="flex items-center gap-2 text-left text-[14px] font-semibold text-[var(--ink-primary)] cursor-pointer"
+          >
             <Coins className="h-4 w-4 text-[var(--accent-primary)]" />
             <span>资源概览</span>
             <span className="text-[11px] font-normal text-[var(--ink-muted)] tabular-nums">
@@ -775,33 +787,37 @@ export function RoleOverviewCard({
                       ? ` · 采样 #${formatResourceSampleId(effectiveResources.sampleId)}`
                       : ""
                   }`
-                : "尚未同步 · 点击加载"}
+                : "展开自动刷新"}
             </span>
-          </div>
+          </button>
           <div className="flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setLogsOpen((v) => !v)}
-            >
-              <History className="h-3.5 w-3.5" />
-              {logsOpen ? "收起变动" : "变动日志"}
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={isRefreshing}
-              onClick={() => void handleReloadResources()}
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
-              />
-              {isRefreshing ? "同步中" : effectiveResources ? "刷新" : "加载"}
-            </Button>
+            {resourcesOpen && (
+              <>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setLogsOpen((v) => !v)}
+                >
+                  <History className="h-3.5 w-3.5" />
+                  {logsOpen ? "收起变动" : "变动日志"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={isRefreshing}
+                  onClick={() => void handleReloadResources()}
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${isRefreshing ? "animate-spin" : ""}`}
+                  />
+                  {isRefreshing ? "同步中" : "刷新"}
+                </Button>
+              </>
+            )}
             <button
               type="button"
-              onClick={() => setResourcesOpen((v) => !v)}
+              onClick={handleToggleResources}
               className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--accent-primary)] cursor-pointer"
             >
               {resourcesOpen ? "收起" : "展开"}

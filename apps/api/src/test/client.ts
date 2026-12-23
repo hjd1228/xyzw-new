@@ -3,7 +3,12 @@ import { WebSocket } from "ws";
 import { once } from "node:events";
 import { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { ApiErrorBodySchema, CsrfTokenResponseSchema } from "@xyzw/contracts";
+import {
+  ApiErrorBodySchema,
+  CsrfTokenResponseSchema,
+  RoleSettingsSchema,
+  type UpdateRoleSettingsRequest,
+} from "@xyzw/contracts";
 import { buildApp } from "../app.js";
 import { readEnv } from "../config/env.js";
 import { openDatabase, type Db } from "../db/client.js";
@@ -34,11 +39,13 @@ export function fixture(
   t: TestContext,
   deliver?: Deliver,
   options: Parameters<typeof buildApp>[0] = {},
+  beforeReady?: (app: ReturnType<typeof buildApp>) => void,
 ) {
   const source = options.env ?? env();
   const config = readEnv(source);
   const db = options.db ?? openDatabase(config.DB_PATH);
   const app = buildApp({ deliver, ...options, env: source, db });
+  beforeReady?.(app);
   let address: string | undefined;
   t.after(() => app.close());
   return async () => {
@@ -92,6 +99,17 @@ export function fixture(
       t.after(() => socket.terminate());
       return socket;
     }
-    return { app, call, cookies, token, connect };
+    async function saveSettings(
+      path: string,
+      patch: Omit<UpdateRoleSettingsRequest, "expectedUpdatedAt">,
+    ) {
+      const current = RoleSettingsSchema.parse(
+        await call(path, 200, undefined, "GET"),
+      );
+      return call(
+        path, 200, { ...patch, expectedUpdatedAt: current.updatedAt }, "PUT",
+      );
+    }
+    return { app, call, cookies, token, connect, saveSettings };
   };
 }

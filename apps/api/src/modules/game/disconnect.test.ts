@@ -37,10 +37,10 @@ test("role creation, WSS opening and first command failures stay distinct and re
   const { id } = RoleSummarySchema.parse(
     await call("/roles", 200, { name: "A", server: "1", rawToken: key() }),
   );
-  const path = "/game/roles/" + id + "/resources";
+  const path = "/game/roles/" + id + "/resources/refresh";
   const check = async (reason: string, message: string) => {
     stage = reason;
-    const result = await call(path, 502, undefined, "GET");
+    const result = await call(path, 502, {});
     assert.ok(!JSON.stringify(result).includes(marker));
     assert.deepEqual(result, { code: "PROTOCOL_ERROR", message });
   };
@@ -56,11 +56,15 @@ test("role creation, WSS opening and first command failures stay distinct and re
   assert.ok(!JSON.stringify(items).includes(marker));
   assert.ok(items.some((entry) => entry.message === "游戏 WSS 连接建立失败"));
   await check("连接已断开", "等待游戏回包时连接断开");
+  await check(
+    "游戏角色凭证已过期",
+    "游戏角色凭证已过期，请重新扫码导入该角色或更新角色凭证",
+  );
   await check("指令超时", "指令超时");
   await check("游戏服务拒绝请求", "游戏服务拒绝请求");
   await check("游戏回包解析失败", "游戏回包解析失败");
   await check(marker, "游戏指令执行失败");
-  assert.equal(sent, 5);
+  assert.equal(sent, 6);
 });
 
 test(
@@ -76,6 +80,18 @@ test(
         signals.emit("disconnected");
       },
       async sendCommand(_id, { command, payload }) {
+        if (command === "role_getroleinfo")
+          return {
+            command,
+            ok: true,
+            data: {
+              role: {
+                gold: 0,
+                diamond: 0,
+                items: { 2001: 40 - issued.reduce((a, b) => a + b, 0) },
+              },
+            },
+          };
         if (command === "item_openbox") {
           issued.push(Number(payload?.number));
           if (issued.length === 1) {

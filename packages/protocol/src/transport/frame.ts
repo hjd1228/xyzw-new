@@ -15,6 +15,10 @@ const loginPacket = packet.extend({
 });
 const serverFields = new Set(["roles"]);
 const serverEnvelope = new Set([...Object.keys(loginPacket.shape), "roles"]);
+const otherLogin = (message?: string | null) =>
+  /\b(?:kick(?:ed)?|other login|redirect)\b|重复登录|其他设备登录|异地登录|顶号/i.test(
+    message ?? "",
+  );
 
 export function encodeFrame(value: unknown) {
   return pack(bon.encode(value), false);
@@ -40,8 +44,7 @@ export function decodeLoginFrame(
   const { error, body, ...message } = parsed;
   const fatal = message.cmd === "_sys/fatal" || (message.code ?? 0) < 0;
   if ((message.code ?? 0) !== 0 || fatal || message.cmd === "_sys/error") {
-    const loginConflict =
-      fatal && /\b(?:kick(?:ed)?|other login|redirect)\b/i.test(error ?? "");
+    const loginConflict = fatal && otherLogin(error);
     return { ...message, terminal: true, loginConflict, body: {} };
   }
   let decodedBody = body ?? raw;
@@ -63,14 +66,26 @@ function decodeMessage(bytes: Uint8Array) {
   const { error, ...message } = packet.parse(bon.decode(bytes));
   const fatal = message.cmd === "_sys/fatal" || (message.code ?? 0) < 0;
   if (fatal || message.cmd === "_sys/error") {
-    const loginConflict =
-      fatal && /\b(?:kick(?:ed)?|other login|redirect)\b/i.test(error ?? "");
-    return { ...message, terminal: true, loginConflict, body: {} };
+    const loginConflict = otherLogin(error);
+    // Only expose a category. The server's error text may contain credentials.
+    const tokenExpired =
+      !loginConflict &&
+      /(?:token|令牌|凭证)[\s:_-]*(?:is\s+|has\s+)?(?:expired?\b|已?过期)|\bexpired[\s:_-]+(?:role[\s:_-]*)?token\b/i.test(
+        error ?? "",
+      );
+    return {
+      ...message,
+      terminal: true,
+      loginConflict,
+      tokenExpired,
+      body: {},
+    };
   }
   return {
     ...message,
     terminal: false,
     loginConflict: false,
+    tokenExpired: false,
     body: message.body?.length ? bon.decode(message.body) : {},
   };
 }

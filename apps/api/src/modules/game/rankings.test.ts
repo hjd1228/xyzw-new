@@ -15,10 +15,14 @@ async function setup(t: TestContext) {
   const state: {
     bad: boolean;
     empty: boolean;
+    profileId?: number;
+    attackerId?: number;
     roster?: Record<string, unknown>;
   } = {
     bad: false,
     empty: false,
+    profileId: 11,
+    attackerId: 11,
   };
   const adapter: GameProtocolAdapter = {
     ...createStubProtocolAdapter(),
@@ -42,6 +46,7 @@ async function setup(t: TestContext) {
                     name: "甲",
                     rank: 2,
                     power: 9007199254740993n,
+                    red: 0,
                     private: "omit-me",
                   },
                   { roleId: state.bad ? 8 : 9, rank: 1, score: 0 },
@@ -53,7 +58,9 @@ async function setup(t: TestContext) {
           break;
         case "legion_getarearank":
           data = {
-            list: [{ id: 5, announcement: "龍盟 不公开原文", power: 0 }],
+            list: [
+              { id: 5, announcement: "龍盟 不公开原文", power: 0, redQuench: 17 },
+            ],
           };
           break;
         case "legionwar_getgoldmonthwarrank":
@@ -95,10 +102,24 @@ async function setup(t: TestContext) {
             },
           };
           break;
+        case "fight_startlevel":
+          data = { battleVersion: 44 };
+          break;
+        case "role_getroleinfo":
+          data = { role: { roleId: state.profileId } };
+          break;
+        case "evotower_getinfo":
+          data = { evoTower: { towerId: 12, energy: 0 } };
+          break;
         case "fight_startpvp":
+          assert.equal(payload?.battleVersion, 44);
           data = {
             battleData: {
-              leftTeam: { name: "本方", power: 9007199254740993n },
+              leftTeam: {
+                roleId: state.attackerId,
+                name: "本方",
+                power: 9007199254740993n,
+              },
               rightTeam: {
                 roleId: state.bad ? 10 : 8,
                 name: "<g>&乙",
@@ -198,10 +219,13 @@ test("B4 rankings keep each board independent, read one group and make no club d
   const server = await query({ board: "server" });
   assert.ok(server.board === "server");
   assert.equal(server.items[0]?.playerId, "7");
+  assert.equal(server.items[0]?.redQuench, null);
+  assert.deepEqual(peak.items.map((raw) => raw.redQuench), [null, 0]);
   const club = await query({ board: "club" });
   assert.ok(club.board === "club");
   assert.equal(club.items[0]?.alliance.status, "inferred");
   assert.equal(club.items[0]?.rank, null);
+  assert.equal(club.items[0]?.redQuench, 17);
   for (const group of [1, 2, 3, 4, 5] as const) {
     const gold = await query({ board: "gold", group });
     assert.ok(gold.board === "gold");
@@ -271,6 +295,7 @@ test("B4 duel summary is a private local SVG download tied to the exact role and
   assert.equal(current.mode, "duel");
   assert.equal(current.duel?.selfDefeated, 0);
   assert.equal(current.duel?.opponentDefeated, 1);
+  assert.equal(current.duel?.selfVerified, true);
   assert.equal(current.duel?.targetVerified, true);
   assert.doesNotMatch(JSON.stringify(current), /omit-me|teamInfo/);
   const arena = await action({ actionId: "arena.records" });
@@ -338,6 +363,36 @@ test("B4 duel summary is a private local SVG download tied to the exact role and
     ).items.length,
     1,
   );
+});
+
+test("duel binds the receipt to the live initiator and rejects self targets before the fight", async (t) => {
+  const { a, action, base, state, trace } = await setup(t);
+  const duel = { actionId: "duel", targetId: 8 } as const;
+  await a.call(base + "/actions", 400, { ...duel, targetId: 11 });
+  state.profileId = undefined;
+  await a.call(base + "/actions", 502, duel);
+  assert.ok(!trace.includes("fight_startlevel"));
+
+  state.profileId = 11;
+  state.attackerId = 12;
+  await a.call(base + "/actions", 502, duel);
+  const reports = "/game/battle-reports";
+  assert.deepEqual(await a.call(reports, 200, undefined, "GET"), { items: [] });
+
+  state.attackerId = undefined;
+  const result = await action(duel);
+  const saved = c.MatchReportSchema.parse(
+    await a.call(reports + "/" + result.reportId, 200, undefined, "GET"),
+  );
+  assert.equal(saved.duel?.selfVerified, false);
+  assert.equal(saved.duel?.targetVerified, true);
+  assert.equal(trace.filter((name) => name === "fight_startpvp").length, 2);
+});
+
+test("tower status returns zero instead of missing energy for an empty reserve", async (t) => {
+  const { action } = await setup(t);
+  const result = await action({ actionId: "tower" });
+  assert.deepEqual(result.tower, { towerId: 12, chapter: 2, floor: 3, energy: 0 });
 });
 
 test("B4 the club quick action returns member IDs only and never rounds a target", async (t) => {

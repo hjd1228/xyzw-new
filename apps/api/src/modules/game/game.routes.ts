@@ -8,10 +8,11 @@ import {
   readResourceLogs,
   operationBatch,
 } from "../task-control/operationLogs.js";
-import { lineups, presets, reports } from "../../db/schema/game.js";
+import { lineups, presets, reports, samples } from "../../db/schema/game.js";
 import { roles } from "../../db/schema/roles.js";
 import type { Db } from "../../db/client.js";
 import { identity, iso } from "../../plugins/auth.js";
+import { accountRateLimit } from "../../plugins/security.js";
 import {
   success,
   missing,
@@ -19,8 +20,20 @@ import {
   ApiError,
 } from "../../plugins/errorHandler.js";
 import type { EnterBattlefield } from "@xyzw/shared";
-import { shanghaiDay, saltMap, liveAlliances } from "./reports.js";
+import {
+  shanghaiDay,
+  saltMap,
+  liveAlliances,
+  withSaltKillDeathRatios,
+} from "./reports.js";
 import { readRanking } from "./rankings.js";
+import {
+  campRecords,
+  saltGroups,
+  peachWindow,
+  peachLive,
+  gameContacts,
+} from "./gameQueries.js";
 import { duelImage } from "./duelImage.js";
 import { monthlyReports } from "./warMonthly.js";
 import { parseCampTeam } from "@xyzw/protocol";
@@ -37,12 +50,16 @@ import { previewStrategy } from "../../scheduler/campStrategy.js";
 import { previewCamp } from "../../scheduler/camp.js";
 import { resourceBatchService } from "./resourceBatches.js";
 import { verifyBatch } from "./resourceBatchExecution.js";
-import { sample } from "./resources.js";
+import { lastResources, sample } from "./resources.js";
 import { action, type Send } from "./actions.js";
+import { monthlyPeriod, monthlyStatus } from "./monthly.js";
+import { h5RequestConfig, h5Cookie } from "./h5Auth.routes.js";
+import { H5_TTL_SECONDS } from "./h5Runtime.js";
 
 import { currentLineups, readLineupAssets } from "./lineupAssets.js";
 import { previewLineup, stale } from "./lineupReview.js";
 import { applyReviewedLineup } from "./lineupApply.js";
+import { createLineupApplications } from "./lineupApplications.js";
 export function gameRoutes(
   instance: FastifyInstance,
   db: Db,
@@ -79,6 +96,7 @@ export function gameRoutes(
     app.log.error("资源批次终态写入失败"),
   );
   app.addHook("onClose", batches.close);
+  const applications = createLineupApplications(db);
   const collection = base + "/resource-batches";
   const batchPath = collection + "/:batchId";
   const batchResponse = response(c.ResourceBatchSchema);
@@ -156,8 +174,28 @@ export function gameRoutes(
     base + "/resources",
     {
       config,
-      exposeHeadRoute: false,
-      schema: { params, response: response(c.ResourcesSchema) },
+      schema: { params, response: response(c.ResourcesSchema.nullable()) },
+    },
+    async (req) => {
+      const role = own(req);
+      const row = db
+        .select()
+        .from(samples)
+        .where(eq(samples.roleId, role.id))
+        .get();
+      return success(req, lastResources(row ?? null));
+    },
+  );
+  app.post(
+    base + "/resources/refresh",
+    {
+      config: { ...config, recheckAfterBody: true },
+      schema: {
+        params,
+        headers,
+        body: c.ResourcesRefreshRequestSchema.optional(),
+        response: response(c.ResourcesSchema),
+      },
     },
     async (req, reply) => {
       const role = own(req);
@@ -354,6 +392,23 @@ export function gameRoutes(
       return success(req, preview);
     },
   );
+  async function runReviewedLineup(
+    req: Parameters<typeof lookup>[0],
+    reply: FastifyReply,
+    input: c.ApplyLineupRequest,
+    reportProgress?: (progress: c.LineupExecutionProgress) => void,
+  ) {
+    const { role, target, checkVersion } = lineupTarget(req, input.preview.expectedUpdatedAt);
+    return interactive(reply, role, async (send) => {
+      const guarded: Send = async (command, payload) => {
+        checkVersion();
+        const result = await send(command, payload);
+        checkVersion();
+        return result;
+      };
+      return applyReviewedLineup(guarded, target, input, reportProgress);
+    });
+  }
   app.post(
     one + "/apply",
     {
@@ -365,38 +420,54 @@ export function gameRoutes(
         response: response(c.TeamsSchema),
       },
     },
+    async (req, reply) => success(req, await runReviewedLineup(req, reply, req.body)),
+  );
+  app.post(
+    one + "/applications",
+    {
+      config: { ...accountRateLimit(12), recheckAfterBody: true },
+      schema: {
+        headers,
+        params: c.LineupParamsSchema,
+        body: c.ConfirmLineupApplicationSchema,
+        response: response(c.LineupApplicationReceiptSchema),
+      },
+    },
     async (req, reply) => {
-      const { role, target, checkVersion } = lineupTarget(
-        req,
-        req.body?.preview?.expectedUpdatedAt,
-      );
-      if (req.body?.restoreAssets && !req.body.expected)
-        throw stale("装配前请先读取目标卡槽并确认当前阵容");
-      const result = await interactive(reply, role, async (send) => {
-        const guarded: Send = async (command, payload) => {
-          checkVersion();
-          const result = await send(command, payload);
-          checkVersion();
-          return result;
-        };
-        return applyReviewedLineup(guarded, target, req.body);
-      });
-      return success(req, result);
+      const role = own(req);
+      return success(req, await applications.submit(role.id, req.params.id, req.body,
+        (report) => runReviewedLineup(req, reply, req.body, report),
+      ));
     },
   );
+  app.get(
+    path + "/applications/:requestId",
+    {
+      config: accountRateLimit(60),
+      schema: {
+        params: c.LineupApplicationParamsSchema,
+        response: response(c.LineupApplicationReceiptSchema),
+      },
+    },
+    async (req) => success(req, applications.get(own(req).id, req.params.requestId)),
+  );
   const player = base + "/h5";
+  const cookieOptions = h5Cookie(options.secureCookies ?? false);
   const readPreset = (roleId: string) =>
     db.select().from(presets).where(eq(presets.roleId, roleId)).get()
       ?.enabled ?? [];
   app.get(
     player + "/status",
-    { schema: { params, response: response(c.H5StatusSchema) } },
+    {
+      config: accountRateLimit(60),
+      schema: { params, response: response(c.H5StatusSchema) },
+    },
     async (req) => success(req, { state: tasks.h5State(own(req)) }),
   );
   app.get(
     player + "/identity",
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         querystring: c.H5IdentityQuerySchema,
@@ -408,7 +479,7 @@ export function gameRoutes(
   app.post(
     player + "/launch",
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         headers,
@@ -416,7 +487,8 @@ export function gameRoutes(
         response: response(c.H5LaunchSchema),
       },
     },
-    async (req) => {
+    async (req, reply) => {
+      if (reply.raw.destroyed) throw conflict();
       const role = own(req);
       const saved = readPreset(role.id);
       const expected = req.body?.enabled;
@@ -426,19 +498,28 @@ export function gameRoutes(
           expected.some((v, i) => saved[i] !== v))
       )
         throw conflict();
-      return success(
-        req,
-        tasks.reserveH5(role, identity(req).session.family, {
-          binId: req.body?.binId,
-          preset: { enabled: saved },
-        }),
-      );
+      const { family } = identity(req).session;
+      const launch = tasks.reserveH5(role, family, {
+        binId: req.body?.binId,
+        preset: { enabled: saved },
+      });
+      // No browser can send a matching close if the response was abandoned
+      // before it received the lease. Never release a later launch by role ID.
+      const {
+        leaseId,
+        role: { id },
+      } = launch;
+      reply.raw.once("close", () => {
+        if (!reply.raw.writableFinished || reply.raw.statusCode !== 200)
+          tasks.closeH5(id, family, leaseId);
+      });
+      return success(req, launch);
     },
   );
   app.post(
     player + "/context",
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         headers,
@@ -459,7 +540,7 @@ export function gameRoutes(
   app.post(
     player + "/session",
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         headers,
@@ -473,11 +554,11 @@ export function gameRoutes(
         identity(req).session.family,
         req.body.leaseId,
       );
+      if (issued.previousCookie)
+        reply.clearCookie(issued.previousCookie, cookieOptions);
       reply.setCookie(issued.session.cookieName, issued.secret, {
-        httpOnly: true,
-        sameSite: "lax",
-        secure: options.secureCookies ?? false,
-        path: "/api/h5",
+        ...cookieOptions,
+        maxAge: H5_TTL_SECONDS,
       });
       return success(req, {
         type: "xyfb-h5-session-bootstrap" as const,
@@ -488,7 +569,7 @@ export function gameRoutes(
   app.post(
     player + "/bin",
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         headers,
@@ -520,7 +601,7 @@ export function gameRoutes(
   app.post(
     player + "/renew",
     {
-      config,
+      config: h5RequestConfig(30),
       schema: {
         params,
         headers,
@@ -537,7 +618,7 @@ export function gameRoutes(
   app.post(
     player + "/close",
     {
-      config,
+      config: h5RequestConfig(30),
       schema: {
         params,
         headers,
@@ -545,25 +626,29 @@ export function gameRoutes(
         response: response(c.H5ClosedSchema),
       },
     },
-    async (req) => {
-      tasks.closeH5(
+    async (req, reply) => {
+      const cookie = tasks.closeH5(
         own(req).id,
         identity(req).session.family,
         req.body.leaseId,
       );
+      if (cookie) reply.clearCookie(cookie, cookieOptions);
       return success(req, { closed: true as const });
     },
   );
   const h5 = player + "/preset";
   app.get(
     h5,
-    { schema: { params, response: response(c.H5PresetSchema) } },
+    {
+      config: accountRateLimit(60),
+      schema: { params, response: response(c.H5PresetSchema) },
+    },
     async (req) => success(req, { enabled: readPreset(own(req).id) }),
   );
   app.put(
     h5,
     {
-      config,
+      config: h5RequestConfig(),
       schema: {
         params,
         headers,
@@ -572,8 +657,10 @@ export function gameRoutes(
       },
     },
     async (req) => {
+      const role = own(req);
+      tasks.checkH5Preset(req.body.enabled);
       db.insert(presets)
-        .values({ roleId: own(req).id, ...req.body })
+        .values({ roleId: role.id, ...req.body })
         .onConflictDoUpdate({ target: presets.roleId, set: req.body })
         .run();
       return success(req, req.body);
@@ -701,6 +788,73 @@ export function gameRoutes(
     async (req) =>
       success(req, c.PushStatusSchema.parse(tasks.pushSnapshot(own(req)))),
   );
+  async function legacyResourceAction(
+    reply: FastifyReply,
+    role: ReturnType<typeof own>,
+    input: c.ResourceAction,
+  ) {
+    if (input.actionId === "monthly.fill" && !input.fish && !input.arena)
+      return {
+        ...(await interactive(reply, role, monthlyStatus)),
+        completed: { fish: 0, arena: 0 },
+      };
+    if (reply.raw.destroyed) throw conflict();
+    const { batchId } = await batches.start(role, {
+      requestId: randomUUID(),
+      action: input,
+    });
+    const stopOnClose = () => {
+      if (!reply.raw.writableFinished) batches.abort(role.id, batchId);
+    };
+    reply.raw.once("close", stopOnClose);
+    let batch: c.ResourceBatch;
+    try {
+      if (reply.raw.destroyed) stopOnClose();
+      batch = await batches.settled(role.id, batchId);
+    } finally {
+      reply.raw.off("close", stopOnClose);
+    }
+    const reason = batch.reason;
+    const monthlyStop = c.MonthlyStopSchema.safeParse(reason);
+    if (
+      input.actionId === "monthly.fill" &&
+      batch.progress &&
+      (batch.status === "completed" || monthlyStop.success)
+    ) {
+      const initialPeriod = monthlyPeriod(Date.parse(batch.startedAt));
+      const currentPeriod = monthlyPeriod();
+      return {
+        batchId,
+        period: currentPeriod.date === initialPeriod.date
+          ? currentPeriod
+          : initialPeriod,
+        progress: batch.progress,
+        completed: {
+          fish: batch.lines.find((line) => line.key === "normal-fishing-rod")
+            ?.completed ?? 0,
+          arena: batch.lines.find((line) => line.key === "arena-ticket")
+            ?.completed ?? 0,
+        },
+        stoppedReason: monthlyStop.success ? monthlyStop.data : undefined,
+      };
+    }
+    if (batch.status === "completed" || reason === "no_eligible_target")
+      return {
+        batchId,
+        count: batch.lines[0]!.completed,
+        ...(reason === "no_eligible_target" && { arenaStopped: reason }),
+      };
+    const stateConflict =
+      reason === "arena_closed" ||
+      reason === "insufficient_balance" ||
+      reason === "period_changed";
+    throw new ApiError(
+      stateConflict ? 409 : 502,
+      stateConflict ? "CONFLICT" : "PROTOCOL_ERROR",
+      "资源批次已停止，请核对执行结果",
+      [{ batchId, reason }],
+    );
+  }
   app.post(
     base + "/actions",
     {
@@ -717,6 +871,21 @@ export function gameRoutes(
         { actionId } = req.body;
       if ("date" in req.body && req.body.date && req.body.date > shanghaiDay())
         throw new ApiError(400, "VALIDATION_ERROR", "战报日期不能晚于今天");
+      const input = req.body;
+      if (
+        input.actionId === "chest" ||
+        input.actionId === "fish" ||
+        input.actionId === "recruit" ||
+        input.actionId === "arena" ||
+        input.actionId === "monthly.fill"
+      ) {
+        const result = await legacyResourceAction(reply, role, input);
+        return success(req, {
+          actionId,
+          executedAt: iso(),
+          ...result,
+        });
+      }
       const state =
         actionId === "level" ? tasks.pushStatus(role, "level") : undefined;
       const batch = operationBatch(db, role.id);
@@ -727,8 +896,8 @@ export function gameRoutes(
             actionId === "push.stop"
           ? tasks.pushStatus(role, actionId)
           : await interactive(reply, role, async (send, enter) => {
-              if (req.body.actionId === "salt.map") return saltMap(send, enter);
-              return action(db, role.id, req.body, batch.wrap(send, actionId));
+              if (input.actionId === "salt.map") return saltMap(send, enter);
+              return action(db, role.id, input, batch.wrap(send, actionId));
             });
       return success(req, {
         actionId,
@@ -751,6 +920,101 @@ export function gameRoutes(
           isNull(roles.deletedAt),
         ),
       );
+  const queryConfig = { ...accountRateLimit(12), recheckAfterBody: true };
+  app.post(
+    base + "/contacts",
+    {
+      config: queryConfig,
+      schema: {
+        params,
+        headers,
+        body: c.GameContactsRequestSchema,
+        response: response(c.GameContactsSchema),
+      },
+    },
+    async (req, reply) => {
+      const role = own(req);
+      return success(
+        req,
+        await interactive(reply, role, (send) =>
+          gameContacts(role.id, req.body, send),
+        ),
+      );
+    },
+  );
+  app.post(
+    base + "/camp/records",
+    {
+      config: queryConfig,
+      schema: {
+        params,
+        headers,
+        body: c.CampRecordsRequestSchema,
+        response: response(c.CampRecordsSchema),
+      },
+    },
+    async (req, reply) => {
+      const role = own(req);
+      return success(
+        req,
+        await interactive(reply, role, (send) =>
+          campRecords(role.id, req.body, send),
+        ),
+      );
+    },
+  );
+  app.post(
+    base + "/salt/groups",
+    {
+      config: queryConfig,
+      schema: {
+        params,
+        headers,
+        body: c.SaltGroupsRequestSchema,
+        response: response(c.SaltGroupsSchema),
+      },
+    },
+    async (req, reply) => {
+      const role = own(req);
+      if (req.body.date > shanghaiDay())
+        throw new ApiError(400, "VALIDATION_ERROR", "分组日期不能晚于今天");
+      return success(
+        req,
+        await interactive(reply, role, (send) =>
+          saltGroups(role.id, req.body.date, send),
+        ),
+      );
+    },
+  );
+  app.post(
+    base + "/peach/live",
+    {
+      config: queryConfig,
+      schema: {
+        params,
+        headers,
+        body: c.PeachLiveRequestSchema,
+        response: response(c.PeachLiveSchema),
+      },
+    },
+    async (req, reply) => {
+      const role = own(req);
+      if (!peachWindow())
+        return success(
+          req,
+          c.PeachLiveSchema.parse({
+            roleId: role.id,
+            date: shanghaiDay(),
+            checkedAt: iso(),
+            status: "outside_window",
+          }),
+        );
+      return success(
+        req,
+        await interactive(reply, role, (send) => peachLive(role.id, send)),
+      );
+    },
+  );
   app.post(
     base + "/rankings",
     {
@@ -913,7 +1177,9 @@ export function gameRoutes(
           .orderBy(desc(reports.foughtAt), desc(reports.id))
           .limit(100)
           .all()
-          .map((r) => c.ReportListItemSchema.parse(r.report)),
+          .map(({ report }) =>
+            c.ReportListItemSchema.parse(withSaltKillDeathRatios(report, false)),
+          ),
       });
     },
   );
@@ -960,7 +1226,7 @@ export function gameRoutes(
         .where(eq(reports.id, req.params.id))
         .get();
       if (!row) throw missing();
-      return success(req, row.report);
+      return success(req, withSaltKillDeathRatios(row.report));
     },
   );
 }

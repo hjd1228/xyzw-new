@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import * as c from "@xyzw/contracts";
 import { fixture, env, account, key } from "../../test/client.js";
+import { h5Login, uploadH5File } from "../../test/h5.js";
 import { publicAddress, type Exchange } from "./remote.js";
 
 test("authorized imports, owner-bound selection, launch and server changes", async (t) => {
@@ -44,7 +46,7 @@ test("authorized imports, owner-bound selection, launch and server changes", asy
         return {
           items: c.ScanImportSchema.shape.ids
             .parse(body && "ids" in body ? body.ids : [])
-            .map((id) => ({ id, rawToken })),
+            .map((id) => ({ id, rawToken: id === "a" ? h5Login() : rawToken })),
         };
       default:
         throw new Error("Unexpected request");
@@ -113,8 +115,23 @@ test("authorized imports, owner-bound selection, launch and server changes", asy
     await a.call(scan + "/import", 200, { ids: ["a"] }),
   );
   assert.equal(result.items[0]?.name, "1-A");
-  assert.equal(result.items[0]?.gameRoleId, null);
+  assert.equal(result.items[0]?.gameRoleId, "r1");
+  assert.equal(result.items[0]?.serverId, undefined);
+  assert.deepEqual(result.outcomes, [
+    { candidateId: "a", roleId: result.items[0]?.id, status: "imported" },
+  ]);
   await a.call(scan + "/import", 404, { ids: ["a"] });
+  const repeatedScan =
+    wx + c.ScanStartSchema.parse(await a.call(wx + "qrconnect")).scanId;
+  await a.call(repeatedScan + "/status", 200, undefined, "GET");
+  assert.deepEqual(await a.call(repeatedScan + "/import", 200, { ids: ["a"] }), {
+    items: [],
+    importedCount: 0,
+    skippedCount: 1,
+    outcomes: [
+      { candidateId: "a", roleId: result.items[0]?.id, status: "skipped" },
+    ],
+  });
   const game = "/game/roles/" + result.items[0]?.id;
   await b.call(game + "/h5/status", 404, undefined, "GET");
   await b.call(game + "/h5/launch", 404);
@@ -125,10 +142,13 @@ test("authorized imports, owner-bound selection, launch and server changes", asy
   assert.equal(await status(), "ready");
   await b.call(game + "/servers", 404, undefined, "GET");
   await a.call(game + "/servers", 200, undefined, "GET");
+  await a.call(game + "/h5/launch", 409);
+  assert.equal(await status(), "ready");
+  await uploadH5File(a, result.items[0]!.id);
   await a.call(game + "/h5/launch", 200);
   assert.equal(await status(), "busy");
   await a.call(game + "/h5/launch", 409);
-  await a.call(game + "/resources", 409, undefined, "GET");
+  await a.call(game + "/resources/refresh", 409, {}, "POST");
   await a.call("/tasks/" + result.items[0]?.id + "/run", 409, {
     modules: ["lineup-assistant"],
   });
@@ -235,6 +255,9 @@ test("WeChat configuration is private and unavailable without a provider", async
   await call("register", 200, account());
   assert.deepEqual(await call(path, 200, undefined, "GET"), {
     configured: false,
+    mode: "unavailable",
+    supportsBinImport: false,
+    supportsRescanRenewal: false,
   });
   await call("/wechat-proxy/qrconnect", 503);
 });
@@ -266,13 +289,22 @@ test("WeChat approval is scoped to the current code and expires before import", 
   const start = async () =>
     base + c.ScanStartSchema.parse(await call(base + "qrconnect")).scanId;
   const get = (path: string, code = 200) => call(path, code, undefined, "GET");
-  assert.deepEqual(await get(base + "availability"), { configured: true });
+  assert.deepEqual(await get(base + "availability"), {
+    configured: true,
+    mode: "authorized_service",
+    supportsBinImport: false,
+    supportsRescanRenewal: false,
+  });
   const first = await start();
   assert.deepEqual(await get(first + "/status"), { status });
   await get(first + "/roles", 409);
   await call(first + "/import", 409, { ids: ["a"] });
   status = "approved";
   await get(first + "/status");
+  await call("/roles/import-bin", 503, {
+    uploadToken: randomUUID(),
+    ids: ["a"],
+  });
   const second = await start();
   await get(first + "/roles", 404);
   await get(second + "/roles", 409);

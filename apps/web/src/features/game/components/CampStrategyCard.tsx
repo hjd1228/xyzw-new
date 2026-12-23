@@ -139,37 +139,25 @@ export function CampStrategyCard({
   const busy = state.saving || state.previewLoading;
 
   return (
-    <div className="min-w-0 max-w-full space-y-3 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
+    <div className="min-w-0 max-w-full space-y-3 rounded-[16px] border border-[var(--border-subtle)] bg-white p-4 shadow-[0_6px_18px_rgba(15,82,65,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
-            <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
-              营地选敌策略（B1 独立配置）
-            </span>
-            {state.loadStatus === "ready" && serverRecord ? (
-              <Badge tone={serverRecord.strategy.enabled ? "ok" : "neutral"}>
-                {serverRecord.strategy.enabled
-                  ? "策略已启用"
-                  : "策略已关闭（原规则）"}
-              </Badge>
-            ) : state.loadStatus === "loading" ? (
-              <Badge tone="neutral">读取中...</Badge>
-            ) : (
-              <Badge tone="danger">未读取</Badge>
-            )}
-            {state.conflict && <Badge tone="warn">存在版本冲突</Badge>}
-            {isDirty && !state.conflict && <Badge tone="warn">草稿未保存</Badge>}
-          </div>
-          <p className="text-[11px] leading-[16px] text-[var(--ink-secondary)]">
-            按角色独立保存，不写入 155 项任务设置、模板或分享
-            JSON。关闭策略将恢复原有选敌规则，
-            <strong className="font-medium text-[var(--ink-primary)]">
-              要停止营地自动挑战须前往角色设置关闭「营地自动挑战」开关
-            </strong>
-            。保存策略不会连接游戏、启动任务或修改排程。
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <SlidersHorizontal className="h-4 w-4 shrink-0 text-[var(--accent-primary)] dark:text-[var(--accent-primary)]" />
+          <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+            选敌策略
+          </span>
+          {state.loadStatus === "ready" && serverRecord ? (
+            <Badge tone={serverRecord.strategy.enabled ? "ok" : "neutral"}>
+              {serverRecord.strategy.enabled ? "已启用" : "未启用"}
+            </Badge>
+          ) : state.loadStatus === "loading" ? (
+            <Badge tone="neutral">读取中</Badge>
+          ) : (
+            <Badge tone="danger">未读取</Badge>
+          )}
+          {state.conflict && <Badge tone="warn">版本冲突</Badge>}
+          {isDirty && !state.conflict && <Badge tone="warn">未保存</Badge>}
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <Button variant="ghost" size="sm" asChild>
@@ -190,66 +178,55 @@ export function CampStrategyCard({
             <RefreshCw
               className={`h-3.5 w-3.5 ${state.loadStatus === "loading" ? "animate-spin" : ""}`}
             />
-            重读配置
+            刷新
           </Button>
         </div>
       </div>
 
-      {/* Load states (never overwrite with defaults on failure!) */}
+      {/* Load states */}
       {state.loadStatus === "loading" ? (
-        <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-[12px] text-[var(--ink-secondary)]">
-          正在读取当前角色的营地策略配置...
+        <div className="rounded-[12px] border border-dashed border-[var(--border-strong)] px-3 py-4 text-center text-[12px] text-[var(--ink-muted)] dark:border-[var(--border-subtle)]">
+          正在读取策略...
         </div>
       ) : state.loadStatus === "error" || !draft || !serverRecord ? (
-        <div className="space-y-2.5">
-          <Alert tone="danger" title="无法读取营地策略（未启用默认值覆盖）">
-            <div className="space-y-2">
-              <p>
-                {state.loadError ??
-                  "读取当前角色策略配置失败。为防止覆盖既有规则，已禁用编辑与保存，请手动重新读取。"}
-              </p>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                onClick={() => void controllerRef.current?.load()}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                重新读取策略
-              </Button>
-            </div>
-          </Alert>
-        </div>
+        <Alert tone="danger" title="读取策略失败">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>{state.loadError ?? "无法读取策略配置"}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => void controllerRef.current?.load()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重试
+            </Button>
+          </div>
+        </Alert>
       ) : (
-        <div className="space-y-3.5">
-          {/* Enable Switch & Version Meta */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-2.5">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                启用 B1 营地选敌策略
-              </div>
-              <div className="text-[11px] leading-[15px] text-[var(--ink-muted)]">
-                默认关闭；启用后仍须开启「营地自动挑战」并运行营地模块。关闭后恢复原选敌规则。
-              </div>
+        <div className="space-y-3">
+          {/* Enable Switch */}
+          <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-3 py-2.5 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                启用选敌策略
+              </span>
+              <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                {formatShanghaiTime(serverRecord.updatedAt)}
+              </span>
             </div>
             <Switch
               checked={draft.enabled}
               disabled={state.saving}
-              label="启用 B1 营地选敌策略"
+              label="启用选敌策略"
               onCheckedChange={(checked) =>
                 controllerRef.current?.updateDraft((prev) => ({
                   ...prev,
                   enabled: checked,
+                  petFallback: checked ? prev.petFallback : false,
                 }))
               }
             />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-            <span>
-              当前版本：{formatShanghaiTime(serverRecord.updatedAt)}
-            </span>
-            {roleName && <span>角色：{roleName}</span>}
           </div>
 
           {/* 3 Multi-select filter groups */}
@@ -257,8 +234,8 @@ export function CampStrategyCard({
             {/* Difficulties */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                  挑战难度（至少选 1 项，组内任选）
+                <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                  挑战难度
                 </span>
                 {draft.difficulties.length < CAMP_DIFFICULTY_VALUES.length && (
                   <button
@@ -270,7 +247,7 @@ export function CampStrategyCard({
                         difficulties: [...CAMP_DIFFICULTY_VALUES],
                       }))
                     }
-                    className="cursor-pointer text-[11px] text-[var(--accent-primary)] hover:underline disabled:opacity-50"
+                    className="cursor-pointer text-[11px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-50"
                   >
                     全选
                   </button>
@@ -299,19 +276,14 @@ export function CampStrategyCard({
                           ),
                         }))
                       }
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-[8px] border px-2.5 py-1 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         selected
-                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)] dark:border-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-tinted)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)] dark:text-[var(--ink-secondary)]"
                       }`}
                     >
                       {selected && <Check className="h-3 w-3 shrink-0" />}
                       <span>{opt.label}</span>
-                      {!compact && (
-                        <span className="text-[10px] font-normal opacity-75">
-                          {opt.hint}
-                        </span>
-                      )}
                     </button>
                   );
                 })}
@@ -326,8 +298,8 @@ export function CampStrategyCard({
             {/* Ranks */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                  目标级别（至少选 1 项，组内任选）
+                <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                  目标级别
                 </span>
                 {draft.ranks.length < CAMP_RANK_VALUES.length && (
                   <button
@@ -339,7 +311,7 @@ export function CampStrategyCard({
                         ranks: [...CAMP_RANK_VALUES],
                       }))
                     }
-                    className="cursor-pointer text-[11px] text-[var(--accent-primary)] hover:underline disabled:opacity-50"
+                    className="cursor-pointer text-[11px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-50"
                   >
                     全选
                   </button>
@@ -368,19 +340,14 @@ export function CampStrategyCard({
                           ),
                         }))
                       }
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-[8px] border px-2.5 py-1 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         selected
-                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)] dark:border-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-tinted)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)] dark:text-[var(--ink-secondary)]"
                       }`}
                     >
                       {selected && <Check className="h-3 w-3 shrink-0" />}
                       <span>{opt.label}</span>
-                      {!compact && (
-                        <span className="text-[10px] font-normal opacity-75">
-                          {opt.hint}
-                        </span>
-                      )}
                     </button>
                   );
                 })}
@@ -395,8 +362,8 @@ export function CampStrategyCard({
             {/* Lanes */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                  营地分路（至少选 1 项，组内任选）
+                <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                  营地分路
                 </span>
                 {draft.lanes.length < CAMP_LANE_VALUES.length && (
                   <button
@@ -408,7 +375,7 @@ export function CampStrategyCard({
                         lanes: [...CAMP_LANE_VALUES],
                       }))
                     }
-                    className="cursor-pointer text-[11px] text-[var(--accent-primary)] hover:underline disabled:opacity-50"
+                    className="cursor-pointer text-[11px] font-medium text-[var(--accent-primary)] hover:underline disabled:opacity-50"
                   >
                     全选
                   </button>
@@ -437,19 +404,14 @@ export function CampStrategyCard({
                           ),
                         }))
                       }
-                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      className={`inline-flex cursor-pointer items-center gap-1 rounded-[8px] border px-2.5 py-1 text-[12px] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                         selected
-                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)] dark:border-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-tinted)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)] dark:text-[var(--ink-secondary)]"
                       }`}
                     >
                       {selected && <Check className="h-3 w-3 shrink-0" />}
                       <span>{opt.label}</span>
-                      {!compact && (
-                        <span className="text-[10px] font-normal opacity-75">
-                          {opt.hint}
-                        </span>
-                      )}
                     </button>
                   );
                 })}
@@ -462,11 +424,11 @@ export function CampStrategyCard({
             </div>
           </div>
 
-          {/* Reserve count */}
-          <div className="space-y-1">
-            <label className="block space-y-1">
-              <span className="block text-[12px] font-medium text-[var(--ink-primary)]">
-                策略保留次数（0–{CAMP_DAILY_LIMIT} 整数）
+          {/* Reserve count & Pet Fallback */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-3 py-2 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                保留次数 (0–{CAMP_DAILY_LIMIT})
               </span>
               <Input
                 type="text"
@@ -484,26 +446,43 @@ export function CampStrategyCard({
                     reserveInput: e.target.value,
                   }))
                 }
-                className="h-8 w-28 font-mono text-xs tabular-nums"
+                className="h-7 w-16 text-center font-mono text-xs tabular-nums"
               />
-            </label>
-            {state.validationErrors.reserveInput && (
-              <p className="text-[11px] text-[var(--status-danger)]">
-                {state.validationErrors.reserveInput}
-              </p>
-            )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-3 py-2 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+              <span className="text-[12px] font-medium text-[var(--ink-primary)]">
+                宠物空投兜底
+              </span>
+              <Switch
+                checked={draft.enabled && draft.petFallback}
+                disabled={state.saving || !draft.enabled}
+                label="宠物空投兜底"
+                onCheckedChange={(checked) =>
+                  controllerRef.current?.updateDraft((prev) => ({
+                    ...prev,
+                    petFallback: prev.enabled ? checked : false,
+                  }))
+                }
+              />
+            </div>
           </div>
+          {state.validationErrors.reserveInput && (
+            <p className="text-[11px] text-[var(--status-danger)]">
+              {state.validationErrors.reserveInput}
+            </p>
+          )}
 
           {/* Target Lineups */}
-          <div className="space-y-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3">
+          <div className="space-y-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] font-medium text-[var(--ink-primary)]">
-                目标阵容筛选（按英雄 ID 组合）
+                目标阵容
               </span>
               <div
                 role="radiogroup"
                 aria-label="目标阵容筛选方式"
-                className="inline-flex rounded-[9px] bg-[var(--surface-fill)] p-0.5"
+                className="inline-flex rounded-[8px] bg-[var(--border-subtle)] p-0.5 dark:bg-[var(--surface-fill)]"
               >
                 <button
                   type="button"
@@ -516,10 +495,10 @@ export function CampStrategyCard({
                       lineupMode: "any",
                     }))
                   }
-                  className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                     draft.lineupMode === "any"
-                      ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-xs"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      ? "bg-white text-[var(--accent-primary)] shadow-2xs dark:bg-[var(--surface-panel)] dark:text-[var(--accent-primary)]"
+                      : "text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]"
                   }`}
                 >
                   不限阵容
@@ -535,36 +514,19 @@ export function CampStrategyCard({
                       lineupMode: "custom",
                     }))
                   }
-                  className={`cursor-pointer rounded-[7px] px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                  className={`cursor-pointer rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
                     draft.lineupMode === "custom"
-                      ? "bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-xs"
-                      : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      ? "bg-white text-[var(--accent-primary)] shadow-2xs dark:bg-[var(--surface-panel)] dark:text-[var(--accent-primary)]"
+                      : "text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]"
                   }`}
                 >
-                  指定英雄 ID 组合
+                  指定英雄 ID
                 </button>
               </div>
             </div>
 
-            {draft.lineupMode === "any" ? (
-              <p className="text-[11px] leading-[16px] text-[var(--ink-muted)]">
-                已明确选择「不限阵容」，不会按对手阵容筛选。如需按阵容筛选，请切换为「指定英雄
-                ID 组合」（暂不提供未经实服核实的流派名称映射）。
-              </p>
-            ) : (
+            {draft.lineupMode === "custom" && (
               <div className="space-y-2">
-                <p className="text-[11px] leading-[16px] text-[var(--ink-secondary)]">
-                  每行填写 1 组英雄 ID（最多 16 组，每组 1–5
-                  个不重复正整数，组内用逗号或空格分隔）。
-                  <strong className="font-medium text-[var(--ink-primary)]">
-                    组内全部命中
-                  </strong>
-                  才匹配该组，
-                  <strong className="font-medium text-[var(--ink-primary)]">
-                    多组间任一命中
-                  </strong>
-                  即可。解析失败不会降级为不限阵容，暂不提供未核实的流派映射。
-                </p>
                 <textarea
                   rows={3}
                   aria-label="目标阵容英雄 ID 组合"
@@ -577,18 +539,18 @@ export function CampStrategyCard({
                       lineupsText: e.target.value,
                     }))
                   }
-                  placeholder={"示例（每行一组）：\n102, 117\n109, 117"}
+                  placeholder={"每行一组英雄 ID（如：102, 117）"}
                   spellCheck={false}
-                  className="w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 py-2 font-mono text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-primary)] focus:outline-none disabled:opacity-50"
+                  className="w-full rounded-[8px] border border-[var(--border-strong)] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-primary)] focus:outline-none disabled:opacity-50 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]"
                 />
                 {parsedCustomLineups && parsedCustomLineups.length > 0 && (
-                  <div className="flex min-w-0 max-w-full flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {parsedCustomLineups.map((group, idx) => (
                       <span
                         key={`${idx}-${group.join("-")}`}
-                        className="inline-flex max-w-full items-center rounded-[10px] bg-[var(--accent-primary-soft)] px-2.5 py-1 font-mono text-[11px] font-medium leading-[16px] text-[var(--accent-primary)] whitespace-normal break-all"
+                        className="inline-flex items-center rounded-[7px] bg-[var(--accent-primary-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
                       >
-                        组 {idx + 1}: {group.join(" + ")}
+                        组{idx + 1}: {group.join("+")}
                       </span>
                     ))}
                   </div>
@@ -604,13 +566,13 @@ export function CampStrategyCard({
 
           {/* Target Order */}
           <div className="space-y-1.5">
-            <span className="block text-[12px] font-medium text-[var(--ink-primary)]">
-              选敌顺序（四选一）
+            <span className="block text-[12px] font-medium text-[var(--ink-secondary)]">
+              选敌顺序
             </span>
             <div
               role="radiogroup"
               aria-label="选敌顺序"
-              className="grid grid-cols-1 gap-1.5 sm:grid-cols-2"
+              className="grid grid-cols-2 gap-1.5"
             >
               {CAMP_ORDER_OPTIONS.map((opt) => {
                 const selected = draft.order === opt.value;
@@ -627,101 +589,39 @@ export function CampStrategyCard({
                         order: opt.value,
                       }))
                     }
-                    className={`flex cursor-pointer flex-col items-start rounded-[10px] border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`cursor-pointer rounded-[9px] border px-3 py-2 text-left text-[12px] font-medium transition-colors disabled:opacity-50 ${
                       selected
-                        ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]"
-                        : "border-[var(--border-subtle)] bg-[var(--surface-canvas)] text-[var(--ink-primary)] hover:border-[var(--border-strong)]"
+                        ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] dark:border-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--surface-tinted)] text-[var(--ink-primary)] hover:border-[var(--border-strong)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]"
                     }`}
                   >
-                    <span className="text-[12px] font-semibold">
-                      {opt.label}
-                    </span>
-                    <span className="mt-0.5 text-[11px] leading-[15px] text-[var(--ink-secondary)]">
-                      {opt.hint}
-                    </span>
+                    {opt.label}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          {/* Pet Fallback read-only status note (no interactive toggle) */}
-          <p className="text-[11px] leading-[16px] text-[var(--ink-muted)]">
-            宠物空投兜底：缺少可靠协议依据，当前固定关闭且不提供启用入口。
-          </p>
-
           {/* 409 Conflict Banner */}
           {state.conflict && (
-            <Alert tone="warn" title="策略版本冲突（409），已保留当前草稿">
-              <div className="min-w-0 space-y-2.5">
+            <Alert tone="warn" title="策略版本冲突">
+              <div className="min-w-0 space-y-2">
                 <p>{state.conflict.message}</p>
                 {state.conflict.latestRecord ? (
                   <>
-                    <div className="min-w-0 space-y-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)]/90 px-3 py-2.5 text-[11px] text-[var(--ink-primary)]">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 font-mono tabular-nums">
-                        <span>
-                          服务端最新版本：
-                          {formatShanghaiTime(
-                            state.conflict.latestRecord.updatedAt
-                          )}
-                        </span>
-                        <Badge
-                          tone={conflictChangedCount > 0 ? "warn" : "neutral"}
-                          className="font-sans text-[10px]"
-                        >
-                          {conflictChangedCount > 0
-                            ? `${conflictChangedCount} 项差异`
-                            : "内容语义一致"}
-                        </Badge>
-                      </div>
-                      <p className="text-[11px] leading-[16px] text-[var(--ink-secondary)]">
-                        点击「核对后按最新版本重新保存」将用当前本地草稿
-                        <strong className="font-semibold text-[var(--ink-primary)]">
-                          覆盖整份服务端策略
-                        </strong>
-                        （含开关、难度、级别、分路、保留次数、完整目标阵容及排序）。
-                      </p>
-                      <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)]">
-                        {conflictDiffItems.map((item) => (
-                          <div
-                            key={item.key}
-                            className={`min-w-0 space-y-1 px-2.5 py-2 ${
-                              item.changed
-                                ? "bg-[var(--status-warn-soft)]/35"
-                                : ""
-                            }`}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1">
-                              <span className="font-semibold text-[var(--ink-primary)]">
-                                {item.label}
-                              </span>
-                              <span
-                                className={`rounded-full px-1.5 py-0.2 text-[10px] font-medium ${
-                                  item.changed
-                                    ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
-                                    : "bg-[var(--status-neutral-soft)] text-[var(--ink-muted)]"
-                                }`}
-                              >
-                                {item.changed ? "有差异" : "一致"}
-                              </span>
+                    <div className="divide-y divide-[var(--border-subtle)] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[11px]">
+                      {conflictDiffItems
+                        .filter((item) => item.changed)
+                        .map((item) => (
+                          <div key={item.key} className="px-2.5 py-1.5">
+                            <div className="font-semibold text-[var(--ink-primary)]">
+                              {item.label}（{conflictChangedCount} 项差异）
                             </div>
-                            {item.changed ? (
-                              <div className="min-w-0 space-y-0.5 font-mono text-[11px] leading-[16px] tabular-nums">
-                                <div className="break-all text-[var(--ink-secondary)]">
-                                  服务端最新：{item.serverValue}
-                                </div>
-                                <div className="break-all font-medium text-[var(--ink-primary)]">
-                                  本地草稿：{item.localValue}
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="min-w-0 break-all font-mono text-[11px] leading-[16px] text-[var(--ink-muted)] tabular-nums">
-                                {item.serverValue}
-                              </div>
-                            )}
+                            <div className="font-mono text-[var(--ink-secondary)]">
+                              最新：{item.serverValue} → 草稿：{item.localValue}
+                            </div>
                           </div>
                         ))}
-                      </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -733,7 +633,7 @@ export function CampStrategyCard({
                           controllerRef.current?.adoptConflictRecord()
                         }
                       >
-                        载入最新配置（放弃草稿）
+                        载入最新
                       </Button>
                       <Button
                         type="button"
@@ -746,23 +646,21 @@ export function CampStrategyCard({
                           })
                         }
                       >
-                        核对后按最新版本重新保存
+                        覆盖保存
                       </Button>
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={state.saving}
-                      onClick={() => void controllerRef.current?.load()}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      重新读取服务器配置
-                    </Button>
-                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={state.saving}
+                    onClick={() => void controllerRef.current?.load()}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    重新读取
+                  </Button>
                 )}
               </div>
             </Alert>
@@ -772,182 +670,139 @@ export function CampStrategyCard({
           {state.saveSuccess && <Alert tone="ok">{state.saveSuccess}</Alert>}
 
           {/* Action Bar */}
-          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 dark:border-[var(--border-subtle)]">
+            <Button
+              type="button"
+              size="sm"
+              disabled={state.saving}
+              onClick={() => void controllerRef.current?.save()}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {state.saving ? "保存中..." : "保存策略"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={state.previewLoading}
+              onClick={() => void controllerRef.current?.preview()}
+            >
+              <Eye
+                className={`h-3.5 w-3.5 ${state.previewLoading ? "animate-pulse" : ""}`}
+              />
+              {state.previewLoading ? "试算中..." : "试算策略"}
+            </Button>
+            {isDirty && !state.conflict && (
               <Button
                 type="button"
                 size="sm"
+                variant="ghost"
                 disabled={state.saving}
-                onClick={() => void controllerRef.current?.save()}
+                onClick={() => controllerRef.current?.resetDraftToServer()}
               >
-                <Save className="h-3.5 w-3.5" />
-                {state.saving ? "保存中..." : "保存策略"}
+                <RotateCcw className="h-3.5 w-3.5" />
+                还原
               </Button>
+            )}
+            {preview && !state.previewLoading && (
               <Button
                 type="button"
                 size="sm"
-                variant="secondary"
-                disabled={state.previewLoading}
-                onClick={() => void controllerRef.current?.preview()}
+                variant="ghost"
+                onClick={() => controllerRef.current?.clearPreview()}
               >
-                <Eye
-                  className={`h-3.5 w-3.5 ${state.previewLoading ? "animate-pulse" : ""}`}
-                />
-                {state.previewLoading
-                  ? "策略试算中..."
-                  : preview
-                    ? "重新试算策略"
-                    : "按草稿试算策略"}
+                清空
               </Button>
-              {isDirty && !state.conflict && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={state.saving}
-                  onClick={() => controllerRef.current?.resetDraftToServer()}
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  还原已保存
-                </Button>
-              )}
-              {preview && !state.previewLoading && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => controllerRef.current?.clearPreview()}
-                >
-                  清空试算结果
-                </Button>
-              )}
-            </div>
-            <p className="text-[11px] leading-[16px] text-[var(--ink-muted)]">
-              按当前编辑草稿试算，无需先启用或保存策略。试算可能连接游戏服；启用阵容筛选或「最低战力优先」时，服务端可能额外读取多个对手阵容（最多
-              30 个）。仅手动点击查询，禁止轮询、自动重试或自动执行。
-            </p>
+            )}
           </div>
 
-          {/* Preview Error */}
           {state.previewError && (
             <Alert tone="danger">{state.previewError}</Alert>
           )}
 
           {/* Preview Results */}
-          {preview && statusMeta ? (
-            <div className="space-y-3">
-              <Alert tone={statusMeta.alertTone} title={statusMeta.label}>
-                <div className="space-y-1">
-                  <p>
-                    {preview.status === "incomplete"
-                      ? "缺少当日挑战次数、对手、防守节点或必要阵容/战力资料，无法可靠排序或筛选，不提供执行入口，请稍后手动重查。"
-                      : statusMeta.description}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] opacity-90 tabular-nums">
-                    {roleName && <span>角色：{roleName}</span>}
-                    <span>上海日期：{preview.date}</span>
-                    <span>检查时间：{formatShanghaiTime(preview.checkedAt)}</span>
-                    <span>{formatCampWindowSource(preview.windowSource)}</span>
-                    <span>排序：{formatCampOrder(preview.strategy.order)}</span>
-                  </div>
+          {preview && statusMeta && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--surface-canvas)] px-3 py-2 text-[11px] font-mono tabular-nums dark:bg-[var(--surface-elevated)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={statusMeta.alertTone === "ok" ? "ok" : statusMeta.alertTone === "danger" ? "danger" : "warn"}>
+                    {statusMeta.label}
+                  </Badge>
+                  <span>{preview.date}</span>
+                  <span>{formatCampOrder(preview.strategy.order)}</span>
+                  <span>{formatCampWindowSource(preview.windowSource)}</span>
                 </div>
-              </Alert>
+                {roleName && <span className="text-[var(--ink-muted)]">{roleName}</span>}
+              </div>
 
-              <div className="grid grid-cols-2 gap-2 font-mono tabular-nums sm:grid-cols-4">
-                <div className="rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2 text-center">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
-                    今日已用
-                  </div>
-                  <div className="mt-0.5 text-[15px] font-semibold text-[var(--ink-primary)]">
+              <div className="grid grid-cols-4 gap-2 font-mono tabular-nums">
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-2.5 py-2 text-center dark:bg-[var(--surface-fill)]">
+                  <div className="text-[10px] text-[var(--ink-muted)]">已用</div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--ink-primary)]">
                     {formatCampCount(preview.used)}
                   </div>
                 </div>
-                <div className="rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2 text-center">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
-                    今日剩余（上限 {CAMP_DAILY_LIMIT}）
-                  </div>
-                  <div className="mt-0.5 text-[15px] font-semibold text-[var(--ink-primary)]">
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-2.5 py-2 text-center dark:bg-[var(--surface-fill)]">
+                  <div className="text-[10px] text-[var(--ink-muted)]">剩余</div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--ink-primary)]">
                     {formatCampCount(preview.remaining)}
                   </div>
                 </div>
-                <div className="rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2 text-center">
-                  <div className="text-[11px] text-[var(--ink-muted)]">
-                    策略保留
-                  </div>
-                  <div className="mt-0.5 text-[15px] font-semibold text-[var(--ink-primary)]">
+                <div className="rounded-[10px] bg-[var(--surface-tinted)] px-2.5 py-2 text-center dark:bg-[var(--surface-fill)]">
+                  <div className="text-[10px] text-[var(--ink-muted)]">保留</div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--ink-primary)]">
                     {preview.reserveCount}
                   </div>
                 </div>
-                <div className="rounded-[10px] bg-[var(--accent-primary-soft)]/50 px-3 py-2 text-center">
-                  <div className="text-[11px] text-[var(--ink-secondary)]">
-                    本轮候选（最多 {CAMP_ROUND_LIMIT}）
+                <div className="rounded-[10px] bg-[var(--accent-primary-soft)] px-2.5 py-2 text-center dark:bg-[var(--accent-primary-soft)]">
+                  <div className="text-[10px] text-[var(--accent-primary)] dark:text-[var(--accent-primary)]">
+                    候选/{CAMP_ROUND_LIMIT}
                   </div>
-                  <div className="mt-0.5 text-[15px] font-semibold text-[var(--accent-primary)]">
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--accent-primary)] dark:text-[var(--accent-primary)]">
                     {preview.plannedCount}
                   </div>
                 </div>
               </div>
 
-              <div className="overflow-hidden rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)]">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-fill)]/45 px-3 py-2 text-[12px]">
+              <div className="overflow-hidden rounded-[12px] border border-[var(--border-subtle)] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-canvas)]">
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-3 py-1.5 text-[11px] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
                   <span className="font-semibold text-[var(--ink-primary)]">
-                    策略选敌明细（共 {preview.targets.length} 项 · 保留服务端顺序）
+                    目标明细 ({preview.targets.length})
                   </span>
-                  <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                    候选 {candidateCount} 项 · 预计时段与篝火均为参考估算
+                  <span className="font-mono text-[var(--ink-muted)] tabular-nums">
+                    候选 {candidateCount}
                   </span>
                 </div>
                 {preview.targets.length === 0 ? (
                   <div className="p-4 text-center text-[12px] text-[var(--ink-muted)]">
-                    本次策略试算无目标明细条目。
+                    暂无目标明细
                   </div>
                 ) : (
                   <div
-                    className={`${compact ? "max-h-56" : "max-h-72"} divide-y divide-[var(--border-subtle)] overflow-y-auto text-[12px]`}
+                    className={`${compact ? "max-h-52" : "max-h-68"} divide-y divide-[var(--border-subtle)] overflow-y-auto text-[12px] dark:divide-[var(--border-subtle)]`}
                   >
                     {preview.targets.map((target, idx) => {
-                      const reasonMeta =
-                        CAMP_STRATEGY_REASON_META[target.reason];
+                      const reasonMeta = CAMP_STRATEGY_REASON_META[target.reason];
                       return (
                         <div
                           key={`${target.nodeId}-${target.targetId}-${idx}`}
-                          className="space-y-1.5 px-3 py-2.5"
+                          className="space-y-1 px-3 py-2"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 font-mono tabular-nums">
-                            <div className="flex flex-wrap items-center gap-2 text-[var(--ink-primary)]">
-                              <span className="font-semibold">
-                                节点 #{target.nodeId}
-                              </span>
-                              <span className="text-[var(--ink-secondary)]">
-                                目标 ID {target.targetId}
-                              </span>
-                            </div>
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                              #{target.nodeId} · ID {target.targetId}
+                            </span>
                             <Badge tone={reasonMeta.tone} className="font-sans">
                               {reasonMeta.label}
                             </Badge>
                           </div>
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)] font-mono tabular-nums">
-                            <span>
-                              难度：{formatCampDifficulty(target.difficulty)}
-                            </span>
-                            <span>
-                              级别：{formatCampRank(target.rank)}
-                            </span>
-                            <span>
-                              分路：{formatCampLane(target.lane)}
-                            </span>
-                            <span>
-                              胜场：{formatCampWins(target.wins)}
-                            </span>
-                            <span>
-                              预计篝火：
-                              {formatCampEstimatedCampfire(
-                                target.estimatedCampfire
-                              )}
-                            </span>
-                            <span className="break-all">
-                              阵容战力：{formatCampTeamPower(target.teamPower)}
-                            </span>
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                            <span>{formatCampDifficulty(target.difficulty)}</span>
+                            <span>{formatCampRank(target.rank)}</span>
+                            <span>{formatCampLane(target.lane)}</span>
+                            <span>胜 {formatCampWins(target.wins)}</span>
+                            <span>篝火 {formatCampEstimatedCampfire(target.estimatedCampfire)}</span>
+                            <span>战力 {formatCampTeamPower(target.teamPower)}</span>
                           </div>
                         </div>
                       );
@@ -955,14 +810,6 @@ export function CampStrategyCard({
                   </div>
                 )}
               </div>
-            </div>
-          ) : state.previewLoading ? (
-            <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[12px] text-[var(--ink-secondary)]">
-              正在按当前草稿请求营地策略试算...
-            </div>
-          ) : (
-            <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-[12px] text-[var(--ink-muted)]">
-              尚未试算。点击「按草稿试算策略」手动发起一次只读试算（编辑任意参数会立即清空旧结果）。
             </div>
           )}
         </div>

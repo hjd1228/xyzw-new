@@ -7,12 +7,14 @@ import {
   lineupAssetResult,
   type CloudLineup,
   type LineupReview,
+  type LineupStep,
   type LineupAssetDiff,
   type TeamSnapshot,
 } from "@xyzw/contracts";
 import { iso } from "../../plugins/auth.js";
 import { ApiError } from "../../plugins/errorHandler.js";
 import type { LineupObservation } from "./lineupAssets.js";
+import { planPlacement } from "./lineups.js";
 
 type Hero = TeamSnapshot["heroes"][number];
 type Reason = LineupAssetDiff["reason"];
@@ -23,13 +25,21 @@ export type Target = Pick<CloudLineup, "id" | "updatedAt"> & {
 };
 export interface AssetMove {
   key: string;
-  command: "lordweapon_changedefaultweapon" | "artifact_load";
+  step: LineupStep;
+  command:
+    | "lordweapon_changedefaultweapon"
+    | "artifact_load"
+    | "trump_change"
+    | "equipment_changequench";
   payload: Record<string, number>;
 }
 export const stale = (message: string) =>
   new ApiError(409, "CONFLICT", message);
 export const moveKey = (heroId?: number) =>
   heroId === undefined ? "toy" : "hero-" + heroId;
+export const crystalKey = (heroId: number) => "crystal-" + heroId;
+export const quenchKey = (heroId: number, part: number) =>
+  "quench-" + heroId + "." + part;
 
 // Missing live metadata is not proof that an asset changed or still matches.
 function compare(
@@ -59,6 +69,7 @@ function assetDiff(
   current: unknown,
   heroId?: number,
   knownEmpty = false,
+  part?: number,
 ) {
   const status = knownEmpty
     ? "different"
@@ -68,6 +79,7 @@ function assetDiff(
     saved,
     current: current ?? null,
     ...(heroId !== undefined && { heroId }),
+    ...(part !== undefined && { part }),
     status,
     reason:
       status === "matched"
@@ -108,6 +120,67 @@ function inspectHero(
     const row = assetDiff(field, h[field], data[field], h.heroId);
     if (absent) block(row, "hero_missing");
     assets.push(row);
+  }
+  if (h.crystal) {
+    const state = data.crystal;
+    const row = assetDiff("crystal", h.crystal, state, h.heroId);
+    assets.push(row);
+    if (absent) block(row, "hero_missing");
+    else if (
+      !state ||
+      !saved.crystalIdentity ||
+      !isDeepStrictEqual(saved.crystalIdentity, current.crystalIdentity)
+    )
+      block(row, "unverified");
+    else if (
+      state.face !== h.crystal.face &&
+      state.activeId === h.crystal.reserveId &&
+      state.reserveId === h.crystal.activeId
+    ) {
+      ready(row, "switch_crystal");
+      moves.push({
+        key: crystalKey(h.heroId),
+        step: {
+          operation: "switch_crystal",
+          heroId: h.heroId,
+          crystalId: h.crystal.activeId,
+          face: h.crystal.face,
+        },
+        command: "trump_change",
+        payload: { heroId: h.heroId },
+      });
+    }
+  }
+  for (const part of [1, 2, 3, 4] as const) {
+    const wanted = h.quench?.[part];
+    if (!wanted) continue;
+    const state = data.quench?.[part];
+    const row = assetDiff("quench", wanted, state, h.heroId, false, part);
+    assets.push(row);
+    if (absent) block(row, "hero_missing");
+    else if (
+      !state ||
+      !saved.quenchIdentity ||
+      !isDeepStrictEqual(saved.quenchIdentity, current.quenchIdentity)
+    )
+      block(row, "unverified");
+    else if (
+      state.pairFingerprint === wanted.pairFingerprint &&
+      state.face !== wanted.face
+    ) {
+      ready(row, "switch_quench");
+      moves.push({
+        key: quenchKey(h.heroId, part),
+        step: {
+          operation: "switch_quench",
+          heroId: h.heroId,
+          part,
+          face: wanted.face,
+        },
+        command: "equipment_changequench",
+        payload: { heroId: h.heroId, part },
+      });
+    }
   }
   const pearlId =
     actual && slotInfo?.[current.teamId]?.teamInfo[actual.position]?.pearlId;
@@ -220,6 +293,7 @@ function inspectHero(
   }
   moves.push({
     key: moveKey(h.heroId),
+    step: { operation: h.pearls ? "load_pair" : "load_fish", heroId: h.heroId },
     command: "artifact_load",
     payload: { heroId: h.heroId, itemId, pearlId: h.pearls?.id ?? 0 },
   });
@@ -281,6 +355,7 @@ export function reviewLineup(target: Target, obs: LineupObservation) {
         ready(toy, "switch_toy");
         moves.push({
           key: moveKey(),
+          step: { operation: "switch_toy", toyId: saved.toyId },
           command: "lordweapon_changedefaultweapon",
           payload: { weaponId: saved.toyId },
         });
@@ -311,6 +386,14 @@ export function reviewLineup(target: Target, obs: LineupObservation) {
   return { review, moves, previewHash };
 }
 export function previewLineup(target: Target, obs: LineupObservation) {
-  const { review, previewHash } = reviewLineup(target, obs);
-  return LineupPreviewSchema.parse({ ...review, previewHash });
+  const { review, previewHash, moves } = reviewLineup(target, obs);
+  const steps = review.canApply
+    ? [
+        ...planPlacement(review.active, review.current, review.saved).map(
+          (p) => p.step,
+        ),
+        ...moves.map((m) => m.step),
+      ]
+    : [];
+  return LineupPreviewSchema.parse({ ...review, previewHash, steps });
 }

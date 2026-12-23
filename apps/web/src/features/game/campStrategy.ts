@@ -159,6 +159,7 @@ export interface CampStrategyDraft {
   lineupMode: CampLineupMode;
   lineupsText: string;
   order: CampOrder;
+  petFallback: boolean;
 }
 
 export interface CampStrategyFieldErrors {
@@ -184,6 +185,7 @@ export function strategyToDraft(strategy: CampStrategy): CampStrategyDraft {
       ? strategy.targetLineups.map((group) => group.join(", ")).join("\n")
       : "",
     order: strategy.order,
+    petFallback: strategy.enabled ? strategy.petFallback : false,
   };
 }
 
@@ -364,7 +366,7 @@ export function validateCampStrategyDraft(
     reserveCount: reserveParsed.value,
     targetLineups: lineupsParsed.value,
     order: draft.order,
-    petFallback: false,
+    petFallback: draft.enabled ? draft.petFallback : false,
   };
 
   const parsed = CampStrategySchema.safeParse(candidate);
@@ -439,7 +441,8 @@ export interface CampStrategyConflictDiffItem {
     | "lanes"
     | "reserveCount"
     | "targetLineups"
-    | "order";
+    | "order"
+    | "petFallback";
   label: string;
   localValue: string;
   serverValue: string;
@@ -547,6 +550,14 @@ export function diffCampStrategyDraftWithServer(
       localValue: formatCampOrder(draft.order),
       serverValue: formatCampOrder(latest.order),
       changed: draft.order !== latest.order,
+    },
+    {
+      key: "petFallback",
+      label: "宠物空投兜底",
+      localValue:
+        draft.enabled && draft.petFallback ? "已开启（每日最多 1 次）" : "关闭",
+      serverValue: latest.petFallback ? "已开启（每日最多 1 次）" : "关闭",
+      changed: (draft.enabled && draft.petFallback) !== latest.petFallback,
     },
   ];
 }

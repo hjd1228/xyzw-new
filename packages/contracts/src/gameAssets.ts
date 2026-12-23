@@ -1,0 +1,205 @@
+import { z } from "zod";
+
+export const GameAssetIdSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$/);
+export const GameAssetDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
+export const GameAssetPathSchema = z
+  .string()
+  .max(256)
+  .regex(
+    /^(?:[a-zA-Z0-9_-]+\/){0,12}[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.(?:png|webp|jpe?g)$/,
+  )
+  .refine(
+    (path) =>
+      !/(?:^|[/.])(?:api|auth|bin|token|cookie|login|session|sdk|js|jsc|html|svg|wasm)(?:[/.]|$)/i.test(
+        path,
+      ),
+  );
+const version = GameAssetIdSchema;
+const count = z.int().nonnegative();
+export const GameAssetTargetSchema = z.strictObject({
+  platform: version,
+  build: version,
+  manifestVersion: version,
+});
+export const GameAssetImageSchema = z
+  .strictObject({
+    path: GameAssetPathSchema,
+    format: z.enum(["png", "webp", "jpeg"]),
+    sha256: GameAssetDigestSchema,
+    bytes: z
+      .int()
+      .positive()
+      .max(16 * 1024 * 1024),
+  })
+  .refine(
+    ({ path, format }) =>
+      path.endsWith("." + format) ||
+      (format === "jpeg" && path.endsWith(".jpg")),
+  );
+export const GameAssetBundleSchema = z.strictObject({
+  name: GameAssetIdSchema,
+  version,
+  files: z.array(GameAssetImageSchema).max(20000),
+});
+export const GameAssetIndexSchema = GameAssetTargetSchema.extend({
+  schemaVersion: z.literal(1),
+  releaseId: GameAssetIdSchema,
+  bundles: z.array(GameAssetBundleSchema).min(1).max(4096),
+}).refine(({ bundles }) => {
+  let total = 0;
+  const names = new Set<string>();
+  for (const bundle of bundles) {
+    total += bundle.files.length;
+    if (
+      total > 20000 ||
+      names.has(bundle.name) ||
+      new Set(bundle.files.map((file) => file.path)).size !==
+        bundle.files.length
+    )
+      return false;
+    names.add(bundle.name);
+  }
+  return true;
+});
+export type GameAssetTarget = z.infer<typeof GameAssetTargetSchema>;
+export type GameAssetImage = z.infer<typeof GameAssetImageSchema>;
+export type GameAssetBundle = z.infer<typeof GameAssetBundleSchema>;
+export type GameAssetIndex = z.infer<typeof GameAssetIndexSchema>;
+
+export const GameAssetObjectParamsSchema = z
+  .strictObject({
+    prefix: z.string().regex(/^[0-9a-f]{2}$/),
+    file: z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg)$/),
+  })
+  .refine(({ file, prefix }) => file.startsWith(prefix));
+export function gameAssetObjectPath(file: GameAssetImage) {
+  return (
+    "/game-assets/objects/" +
+    file.sha256.slice(0, 2) +
+    "/" +
+    file.sha256 +
+    "." +
+    file.format
+  );
+}
+
+// Call once per game window after the original bundle versions are known.
+// A miss keeps the caller's original request, including any signed URL, intact.
+export function createGameAssetLookup(
+  index: GameAssetIndex,
+  target: GameAssetTarget,
+) {
+  const compatible =
+    index.platform === target.platform &&
+    index.build === target.build &&
+    index.manifestVersion === target.manifestVersion;
+  const bundles = new Map(
+    index.bundles.map((b) => [
+      b.name,
+      {
+        version: b.version,
+        files: new Map(b.files.map((file) => [file.path, file])),
+      },
+    ]),
+  );
+  return (name: string, version: string, path: string) => {
+    const bundle = compatible ? bundles.get(name) : undefined;
+    const file =
+      bundle && version === bundle.version ? bundle.files.get(path) : undefined;
+    return file && { ...file, url: gameAssetObjectPath(file) };
+  };
+}
+
+export const GameAssetReleaseParamsSchema = z.strictObject({
+  releaseId: GameAssetIdSchema,
+});
+export const GameAssetImportSchema = z.strictObject({
+  sourceId: GameAssetIdSchema,
+});
+export const GameAssetJobParamsSchema = z.strictObject({ jobId: z.uuid() });
+export const GameAssetRevisionSchema = z.strictObject({ revision: count });
+export const GameAssetChangeSchema = GameAssetRevisionSchema.extend({
+  releaseId: GameAssetIdSchema,
+});
+export const GameAssetMappingSchema = GameAssetRevisionSchema.extend({
+  enabled: z.boolean(),
+});
+export const GameAssetVerifySchema = GameAssetReleaseParamsSchema.extend({
+  repair: z.boolean(),
+});
+export const GameAssetCleanupRequestSchema = z.strictObject({
+  planId: GameAssetDigestSchema,
+});
+
+export const GameAssetJobSchema = GameAssetJobParamsSchema.extend({
+  operation: z.enum(["import", "verify", "repair"]),
+  target: GameAssetIdSchema,
+  state: z.enum(["running", "cancelling", "cancelled", "failed", "completed"]),
+  reason: z
+    .enum([
+      "invalid",
+      "unapproved",
+      "capacity",
+      "integrity",
+      "conflict",
+      "interrupted",
+      "storage",
+    ])
+    .nullable(),
+  completed: count,
+  total: count,
+  updatedAt: z.iso.datetime(),
+});
+export type GameAssetJob = z.infer<typeof GameAssetJobSchema>;
+export const GameAssetReleaseSchema = GameAssetTargetSchema.extend({
+  releaseId: GameAssetIdSchema,
+  baseReleaseId: GameAssetIdSchema.nullable(),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  status: z.enum(["candidate", "published", "revoked"]),
+  bundles: count,
+  images: count,
+  bytes: count,
+  offline: z.strictObject({ groups: count, variants: count, chains: count }),
+});
+export const GameAssetStateSchema = GameAssetRevisionSchema.extend({
+  configured: z.boolean(),
+  enabled: z.boolean(),
+  current: GameAssetIdSchema.nullable(),
+  previous: GameAssetIdSchema.nullable(),
+  releases: z.array(GameAssetReleaseSchema),
+  sources: z.array(GameAssetIdSchema),
+  objects: count,
+  bytes: count,
+  freeBytes: count,
+  reserveBytes: count,
+  jobs: z.array(GameAssetJobSchema),
+  delivery: z.strictObject({
+    allowed: count,
+    missed: count,
+    allowedBytes: count,
+  }),
+});
+export type GameAssetState = z.infer<typeof GameAssetStateSchema>;
+export const GameAssetDiffSchema = GameAssetReleaseParamsSchema.extend({
+  current: GameAssetIdSchema.nullable(),
+  bundles: z.array(
+    z.strictObject({
+      name: GameAssetIdSchema,
+      from: version.nullable(),
+      to: version.nullable(),
+      added: count,
+      changed: count,
+      removed: count,
+    }),
+  ),
+});
+export const GameAssetCleanupSchema = GameAssetCleanupRequestSchema.extend({
+  releases: z.array(GameAssetIdSchema),
+  objects: z.array(z.string().regex(/^[0-9a-f]{64}\.(?:png|webp|jpeg)$/)),
+  bytes: count,
+  activeWindows: z.boolean(),
+});
+export type GameAssetCleanup = z.infer<typeof GameAssetCleanupSchema>;

@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BatchImportRolesResponseSchema,
   BinImportPreviewSchema,
+  BinImportRequestSchema,
   BinListSchema,
   RoleOrderSchema,
   RoleTrashSchema,
   type BatchImportRolesRequest,
   type BatchImportRolesResponse,
+  type BinBatchPreview,
   type BinFileSummary,
   type CreateRoleRequest,
   type RoleSummary,
@@ -16,15 +19,32 @@ import type { z } from "zod";
 import { apiFetch } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { removeCachedRoleResources } from "@/features/tokens/roleResourceCache";
+import {
+  buildBinBatchPreviewFormData,
+  parseBinBatchPreviewResponse,
+} from "@/features/tokens/binBatchPreview";
 
 export type RoleOrderResponse = z.infer<typeof RoleOrderSchema>;
 export type RoleTrashItem = z.infer<typeof RoleTrashSchema>["items"][number];
 export type BinImportPreviewResponse = z.infer<typeof BinImportPreviewSchema>;
 
+export function fetchRolesList(signal?: AbortSignal) {
+  return apiFetch<{ items: RoleSummary[] }>("/api/v1/roles", {
+    signal,
+    cache: "no-store",
+  });
+}
+
+export async function fetchBinFilesList(signal?: AbortSignal) {
+  return BinListSchema.parse(
+    await apiFetch<unknown>("/api/v1/bins", { signal, cache: "no-store" })
+  );
+}
+
 export function useRolesQuery() {
   return useQuery({
     queryKey: queryKeys.roles,
-    queryFn: () => apiFetch<{ items: RoleSummary[] }>("/api/v1/roles"),
+    queryFn: ({ signal }) => fetchRolesList(signal),
     retry: false,
   });
 }
@@ -37,9 +57,12 @@ export function useCreateRoleMutation() {
         method: "POST",
         body: JSON.stringify(payload),
       }),
-    onSuccess: () => {
+    onSuccess: (created) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bins });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.roleAutomation(created.id),
+      });
     },
   });
 }
@@ -58,9 +81,12 @@ export function useUpdateRoleMutation() {
         method: "PATCH",
         body: JSON.stringify(payload),
       }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bins });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.roleAutomation(variables.roleId),
+      });
     },
   });
 }
@@ -173,38 +199,75 @@ export function usePermanentDeleteRoleMutation() {
   });
 }
 
+export type BinImportPreviewMutationInput =
+  | File
+  | { file: File; signal?: AbortSignal };
+
+export type BinBatchPreviewMutationInput =
+  | readonly File[]
+  | { files: readonly File[]; signal?: AbortSignal };
+
 export function useBinImportPreviewMutation() {
   return useMutation({
-    mutationFn: async (file: File): Promise<BinImportPreviewResponse> => {
+    mutationFn: async (
+      input: BinImportPreviewMutationInput
+    ): Promise<BinImportPreviewResponse> => {
+      const file = input instanceof File ? input : input.file;
+      const signal = input instanceof File ? undefined : input.signal;
       const formData = new FormData();
       formData.append("file", file);
       return BinImportPreviewSchema.parse(
         await apiFetch<unknown>("/api/v1/roles/import-bin/preview", {
           method: "POST",
           body: formData,
+          cache: "no-store",
+          signal,
         })
       );
     },
   });
 }
 
-export function useConfirmBinImportMutation() {
-  const queryClient = useQueryClient();
+export function useBinBatchPreviewMutation() {
   return useMutation({
-    mutationFn: (payload: {
+    mutationFn: async (
+      input: BinBatchPreviewMutationInput
+    ): Promise<BinBatchPreview> => {
+      const files = "files" in input ? input.files : input;
+      const signal = "files" in input ? input.signal : undefined;
+      const formData = buildBinBatchPreviewFormData(files);
+      const raw = await apiFetch<unknown>(
+        "/api/v1/roles/import-bin/batch/preview",
+        {
+          method: "POST",
+          body: formData,
+          cache: "no-store",
+          signal,
+        }
+      );
+      const checked = parseBinBatchPreviewResponse(raw, files.length);
+      if (!checked.ok) {
+        throw new Error(checked.error);
+      }
+      return checked.data;
+    },
+  });
+}
+
+export function useConfirmBinImportMutation() {
+  return useMutation({
+    mutationFn: async (payload: {
       uploadToken: string;
       ids: string[];
       template?: string;
-    }) =>
-      apiFetch<BatchImportRolesResponse>("/api/v1/roles/import-bin", {
+    }) => {
+      const parsedBody = BinImportRequestSchema.parse(payload);
+      const raw = await apiFetch<unknown>("/api/v1/roles/import-bin", {
         method: "POST",
-        body: JSON.stringify(payload),
-      }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.roleOrder });
-      void queryClient.invalidateQueries({ queryKey: queryKeys.bins });
-      void queryClient.invalidateQueries({ queryKey: ["game"] });
+        body: JSON.stringify(parsedBody),
+        cache: "no-store",
+      });
+      return BatchImportRolesResponseSchema.parse(raw);
     },
   });
 }
@@ -217,9 +280,14 @@ export function useBatchImportRolesMutation() {
         method: "POST",
         body: JSON.stringify(payload),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bins });
+      for (const item of res.items) {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.roleAutomation(item.id),
+        });
+      }
     },
   });
 }
@@ -227,9 +295,7 @@ export function useBatchImportRolesMutation() {
 export function useBinFilesQuery() {
   return useQuery({
     queryKey: queryKeys.bins,
-    queryFn: async ({ signal }) => BinListSchema.parse(
-      await apiFetch<unknown>("/api/v1/bins", { signal, cache: "no-store" })
-    ),
+    queryFn: ({ signal }) => fetchBinFilesList(signal),
     staleTime: 0,
     retry: false,
   });

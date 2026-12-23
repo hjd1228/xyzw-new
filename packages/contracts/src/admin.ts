@@ -117,6 +117,9 @@ export const FeedbackListSchema = z.object({
 export const FeedbackParamsSchema = z.object({ ticketId: z.uuid() });
 
 export const ChangelogEntrySchema = z.object({
+  pinned: z.boolean().optional(),
+  updatedAt: z.iso.datetime().optional(),
+  confirmationRequired: z.boolean().optional(),
   id: z.string(),
   version: z.string(),
   title: z.string(),
@@ -133,14 +136,57 @@ export const BroadcastRequestSchema = z.strictObject({
   summary: z.string().trim().min(1).max(2000),
   highlights: z.array(z.string().trim().min(1).max(400)).max(32),
   announce: z.boolean().optional(),
+  pinned: z.boolean().optional(),
+  confirmationRequired: z.boolean().optional(),
 });
 export const ChangelogListSchema = z.object({
   items: z.array(ChangelogEntrySchema),
 });
 export const NotificationSchema = ChangelogEntrySchema.extend({
+  confirmedAt: z.iso.datetime().nullable().optional(),
   readAt: z.iso.datetime().nullable(),
 });
 export const NotificationListSchema = z.object({
   items: z.array(NotificationSchema),
 });
 export const NotificationParamsSchema = z.object({ id: z.uuid() });
+
+export const ManagedReleaseSchema = ChangelogEntrySchema.extend({
+  id: z.uuid(),
+  announce: z.boolean(),
+  pinned: z.boolean(),
+  updatedAt: z.iso.datetime(),
+  confirmationRequired: z.boolean(),
+  withdrawnAt: z.iso.datetime().nullable(),
+  recipients: z.int().nonnegative(),
+  readCount: z.int().nonnegative(),
+  confirmedCount: z.int().nonnegative(),
+});
+export const ManagedReleaseListSchema = z.strictObject({
+  items: z.array(ManagedReleaseSchema).max(100),
+});
+export const EditReleaseSchema = BroadcastRequestSchema.partial()
+  .extend({
+    expectedUpdatedAt: z.iso.datetime(),
+  })
+  .refine((v) => Object.keys(v).some((k) => k !== "expectedUpdatedAt"));
+export const ReleaseVersionSchema = z.strictObject({
+  expectedUpdatedAt: z.iso.datetime(),
+});
+export const NotificationConfirmationListSchema = z.strictObject({
+  id: z.uuid(),
+  updatedAt: z.iso.datetime(),
+  items: z
+    .array(
+      z.strictObject({
+        userId: z.uuid(),
+        readAt: z.iso.datetime().nullable(),
+        confirmedAt: z.iso.datetime().nullable(),
+      }),
+    )
+    .max(100),
+  nextCursor: z.uuid().nullable(),
+});
+export const ConfirmationQuerySchema = z.strictObject({
+  cursor: z.uuid().optional(),
+});

@@ -173,3 +173,33 @@ test("B3 partial and legacy counters never become totals, missing IDs and transf
   assert.equal(separate.clubTotals.length, 2);
   assert.equal(separate.memberRankings.length, 2);
 });
+
+test("salt monthly K/D divides aggregate counters and leaves incomplete evidence unknown", () => {
+  const a = make("03", 2, "龙盟");
+  const b = make("10", 8, "龙盟");
+  b.own.kills = b.own.members[0]!.kills = 0;
+  assert.equal(monthlyReports(query, [b]).clubTotals[0]?.killDeathRatio, 0);
+  const ratio = monthlyReports(query, [a, b]);
+  assert.equal(ratio.clubTotals[0]?.killDeathRatio, 3 / 10);
+  assert.equal(ratio.memberRankings[0]?.killDeathRatio, 3 / 10);
+  assert.equal(ratio.alliances[0]?.killDeathRatio, 3 / 10);
+  assert.match(ratio.csv ?? "", /"K\/D"/);
+  assert.match(ratio.csv ?? "", /"0.30"/);
+
+  const noDeaths = make("17", 0, "龙盟");
+  assert.equal(monthlyReports(query, [noDeaths]).memberRankings[0]?.killDeathRatio, null);
+  const combined = monthlyReports(query, [noDeaths, a]);
+  assert.equal(combined.memberRankings[0]?.killDeathRatio, 6 / 2);
+  delete b.counterSource;
+  b.own.kills = b.own.members[0]!.kills = 4;
+  const legacy = monthlyReports(query, [a, b]);
+  assert.equal(legacy.memberRankings[0]?.deaths, 10);
+  assert.equal(legacy.memberRankings[0]?.killDeathRatio, null);
+  assert.equal(legacy.clubTotals[0]?.killDeathRatio, null);
+  assert.equal(legacy.alliances[0]?.killDeathRatio, null);
+  assert.equal(legacy.csv?.includes('"0.00"'), false);
+  a.own.memberCount++;
+  const partial = monthlyReports(query, [a]);
+  assert.equal(partial.clubTotals[0]?.killDeathRatio, null);
+  assert.equal(partial.memberRankings[0]?.killDeathRatio, 3 / 2);
+});

@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 import { Play, Settings } from "lucide-react";
 import type { RoleSummary } from "@xyzw/contracts";
-import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Panel";
@@ -138,10 +137,6 @@ export function GameHubPage() {
           </div>
         )}
       </div>
-
-      <Alert tone="warn" title="实验阶段 · 实服未验收">
-        本页所有操作均直连真实后端契约接口，不含模拟演示数据；新增游戏动作已通过离线测试，尚待真实游戏服验收。
-      </Alert>
 
       {rolesQuery.isPending ? (
         <Panel className="p-8 text-center text-[13px] text-[var(--ink-muted)]">

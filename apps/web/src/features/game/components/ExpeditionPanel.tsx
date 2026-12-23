@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
-  Compass,
   Flag,
   Gift,
   Map as MapIcon,
@@ -20,6 +19,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Panel } from "@/components/ui/Panel";
+import { Switch } from "@/components/ui/Switch";
 import { Tabs } from "@/components/ui/Tabs";
 import { ApiClientError } from "@/lib/api-client";
 import {
@@ -30,8 +30,18 @@ import {
 } from "@/features/game/api";
 import { CampPreviewCard } from "@/features/game/components/CampPreviewCard";
 import { CampStrategyCard } from "@/features/game/components/CampStrategyCard";
+import { GameOperationWorkbench } from "@/features/game/components/GameOperationWorkbench";
+import {
+  CampRecordsCard,
+  PeachLiveCard,
+  SaltGroupsCard,
+} from "@/features/game/components/GameReadQueriesPanel";
 import { PushLineupsCard } from "@/features/game/components/PushLineupsCard";
 import { PushLogsCard } from "@/features/game/components/PushLogsCard";
+import {
+  useRoleSettingsQuery,
+  useUpdateRoleSettingsMutation,
+} from "@/features/role-settings/api";
 import { extractPushLogsRunSnapshot } from "@/features/game/pushSpecial";
 import {
   SaltMapSnapshot,
@@ -56,14 +66,45 @@ import {
 } from "@/features/game/warAnalytics";
 import { useTriggerTaskRunMutation } from "@/features/task-control/api";
 
+const CAMPAIGN_MAX_STAGE = 10000;
+
+const ACTIVITY_AVOID_ITEMS = [
+  {
+    key: "login.noKickSaturdaySalt" as const,
+    name: "盐场",
+    schedule: "周六 19:45–21:10",
+  },
+  {
+    key: "login.noKickSundayPeach" as const,
+    name: "蟠桃",
+    schedule: "周日 19:45–20:35",
+  },
+  {
+    key: "login.noKickSundayMonthly" as const,
+    name: "月赛",
+    schedule: "周日 19:45–21:35",
+  },
+  {
+    key: "login.noKickArenaWindow" as const,
+    name: "竞技场",
+    schedule: "每日 21:45–22:00",
+  },
+] as const;
+
+type CampaignSubTab = "logs" | "settings" | "avoid";
+
 interface ExpeditionPanelProps {
   role: RoleSummary;
 }
 
 export function ExpeditionPanel({ role }: ExpeditionPanelProps) {
   const pushQuery = usePushStatusQuery(role.id, true);
+  const settingsQuery = useRoleSettingsQuery(role.id, true);
+  const updateSettingsMutation = useUpdateRoleSettingsMutation();
   const actionMutation = useRoleActionMutation(role.id);
   const triggerRunMutation = useTriggerTaskRunMutation();
+
+  const [campaignTab, setCampaignTab] = useState<CampaignSubTab>("logs");
 
   const [saltDate, setSaltDate] = useState("");
   const [saltIncludeAnnouncements, setSaltIncludeAnnouncements] =
@@ -146,6 +187,38 @@ export function ExpeditionPanel({ role }: ExpeditionPanelProps) {
   };
 
   const pushStatus = pushQuery.data;
+  const settingsData = settingsQuery.data;
+  const currentLevel = pushStatus?.level ?? null;
+  const passedStages =
+    currentLevel !== null ? Math.max(0, currentLevel - 1) : null;
+  const stageProgressPct =
+    passedStages !== null
+      ? Math.min(100, (passedStages / CAMPAIGN_MAX_STAGE) * 100)
+      : 0;
+  const toggleActivityAvoid = async (
+    key: (typeof ACTIVITY_AVOID_ITEMS)[number]["key"],
+    next: boolean
+  ) => {
+    if (!settingsData) return;
+    setNotice(null);
+    try {
+      await updateSettingsMutation.mutateAsync({
+        roleId: role.id,
+        payload: {
+          values: { [key]: next },
+          expectedUpdatedAt: settingsData.updatedAt,
+        },
+      });
+    } catch (error) {
+      setNotice({
+        tone: "danger",
+        message:
+          error instanceof ApiClientError
+            ? error.message
+            : "保存活动避让开关失败",
+      });
+    }
+  };
   const apexRounds = apexRes?.apex?.rounds ?? [];
   const apexTotalPicks = apexRounds.reduce((sum, r) => sum + r.picks, 0);
   const todayShanghai = getTodayShanghaiDate();
@@ -178,6 +251,23 @@ export function ExpeditionPanel({ role }: ExpeditionPanelProps) {
       }
       setNotice({ tone: "ok", message: onSuccessMsg(res) });
     } catch (error) {
+      if (
+        payload.actionId === "salt.live" &&
+        error instanceof ApiClientError &&
+        error.status === 409
+      ) {
+        // Clear stale standings so an older board is never mistaken for the current match
+        setSaltStandings(null);
+        setSaltStandingsDate(null);
+        setSelectedClubIds([]);
+        saltAlliancesCtrlRef.current?.clear();
+        setSaltViewTab("live");
+        setNotice({
+          tone: "warn",
+          message: `当前无进行中的盐场场次（409）：${error.message}。已清空旧榜显示，请勿将历史榜单当作本次实时结果。`,
+        });
+        return;
+      }
       if (
         payload.actionId === "salt.map" &&
         error instanceof ApiClientError &&
@@ -224,135 +314,258 @@ export function ExpeditionPanel({ role }: ExpeditionPanelProps) {
     <div className="space-y-4">
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        {/* 1. 主线推关 */}
-        <Panel className="flex flex-col justify-between p-4 gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink-primary)]">
-                <Compass className="h-4 w-4 text-[var(--accent-primary)]" />
-                <span>主线推关</span>
+      {/* 1. 主线推图一体化控制台（怪兽脚本风格） */}
+      <Panel className="overflow-hidden">
+        {/* Top Stage Progress Header */}
+        <div className="space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="flex items-baseline gap-1.5 text-[var(--ink-primary)]">
+                <span className="text-[15px] font-semibold">第</span>
+                <span className="font-mono text-[30px] font-bold leading-none tracking-tight text-[var(--accent-primary)] tabular-nums">
+                  {currentLevel ?? "—"}
+                </span>
+                <span className="text-[15px] font-semibold">关</span>
               </div>
-              <Badge tone={pushStatus?.running ? "accent" : "neutral"}>
-                {pushStatus?.running ? "推进中" : "已停止"}
-              </Badge>
-            </div>
-
-            <p className="text-[12px] leading-5 text-[var(--ink-secondary)]">
-              推图卡槽默认关闭，启用后按已核实的对手匹配。自动火把未开放。「通用阵容设置」中的默认阵容仅用于阵容检查模块，点击跳转不会启动推图、切换卡槽或消耗资源。切换失败、等待期间配置或阵容变化、断线及主动停止均请手动核对当前卡槽。
-            </p>
-
-            <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">
-              <div className="rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2">
-                <div className="text-[11px] text-[var(--ink-muted)]">
-                  最近确认关卡
-                </div>
-                <div className="mt-0.5 text-[15px] font-semibold text-[var(--ink-primary)]">
-                  {pushStatus?.level !== null && pushStatus?.level !== undefined
-                    ? `第 ${pushStatus.level} 关`
-                    : "未同步"}
-                </div>
-              </div>
-              <div className="rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2">
-                <div className="text-[11px] text-[var(--ink-muted)]">
-                  最近日志数
-                </div>
-                <div className="mt-0.5 text-[15px] font-semibold text-[var(--ink-primary)]">
-                  {pushStatus?.logs.length ?? 0} 条
-                </div>
+              <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--ink-muted)]">
+                <span>主线推图 · {pushStatus?.running ? "推进中" : "已停止"}</span>
+                {pushStatus?.run?.id && (
+                  <span className="font-mono tabular-nums">
+                    · 批次 #{pushStatus.run.id.slice(0, 8)}
+                  </span>
+                )}
               </div>
             </div>
 
-            {pushStatus?.run?.status === "failed" && (
-              <Alert tone="danger" title="最近一次推图异常停止">
-                {pushStatus.run.summary}
-              </Alert>
-            )}
+            <div className="border-l border-[var(--border-subtle)] pl-4 text-right">
+              <div className="text-[11px] text-[var(--ink-muted)]">运行状态</div>
+              <div className="mt-1 flex items-center justify-end gap-1.5">
+                <span
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    pushStatus?.running
+                      ? "bg-[var(--accent-primary)] animate-pulse"
+                      : "bg-[var(--ink-muted)]/50"
+                  }`}
+                />
+                <span className="font-mono text-[16px] font-bold text-[var(--accent-primary)] tabular-nums">
+                  {pushStatus?.running ? "运行中" : "待机"}
+                </span>
+              </div>
+            </div>
+          </div>
 
-            {pushStatus?.logs && pushStatus.logs.length > 0 && (
-              <div className="max-h-28 overflow-y-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2 font-mono text-[11px] space-y-1">
-                {pushStatus.logs.slice(-5).map((entry) => (
+          {/* Stage Progress Bar */}
+          <div className="space-y-1.5">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-300"
+                style={{ width: `${stageProgressPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[12px] tabular-nums">
+              <span className="text-[var(--ink-muted)]">
+                已通过 {passedStages ?? "—"} / {CAMPAIGN_MAX_STAGE} 关
+              </span>
+              <span className="font-mono font-semibold text-[var(--accent-primary)]">
+                {passedStages !== null ? `${stageProgressPct.toFixed(2)}%` : "未同步"}
+              </span>
+            </div>
+          </div>
+
+          {/* 4-Column Stat Strip */}
+          <div className="grid grid-cols-2 divide-x divide-[var(--border-subtle)] border-y border-[var(--border-subtle)] py-3 text-center sm:grid-cols-4">
+            <div className="px-2">
+              <div className="text-[11px] text-[var(--ink-muted)]">当前关卡</div>
+              <div className="mt-1 font-mono text-[17px] font-bold text-[var(--accent-primary)] tabular-nums">
+                {currentLevel ?? "—"}
+                <span className="ml-0.5 text-[11px] font-normal text-[var(--ink-muted)]">
+                  关
+                </span>
+              </div>
+            </div>
+            <div className="px-2">
+              <div className="text-[11px] text-[var(--ink-muted)]">最近日志</div>
+              <div className="mt-1 font-mono text-[17px] font-bold text-[var(--accent-primary)] tabular-nums">
+                {pushStatus?.logs.length ?? 0}
+                <span className="ml-0.5 text-[11px] font-normal text-[var(--ink-muted)]">
+                  条
+                </span>
+              </div>
+            </div>
+            <div className="px-2">
+              <div className="text-[11px] text-[var(--ink-muted)]">单次上限</div>
+              <div className="mt-1 font-mono text-[17px] font-bold text-[var(--accent-primary)] tabular-nums">
+                100
+                <span className="ml-0.5 text-[11px] font-normal text-[var(--ink-muted)]">
+                  关
+                </span>
+              </div>
+            </div>
+            <div className="px-2">
+              <div className="text-[11px] text-[var(--ink-muted)]">批次状态</div>
+              <div className="mt-1 text-[14px] font-semibold text-[var(--ink-primary)]">
+                {pushStatus?.run?.status === "failed"
+                  ? "异常停止"
+                  : pushStatus?.running
+                    ? "执行中"
+                    : "就绪"}
+              </div>
+            </div>
+          </div>
+
+          {pushStatus?.run?.status === "failed" && (
+            <Alert tone="danger" title="最近一次推图异常停止">
+              {pushStatus.run.summary}
+            </Alert>
+          )}
+        </div>
+
+        {/* 3-Tab Underline Navigation */}
+        <div
+          role="tablist"
+          aria-label="推图功能切换"
+          className="grid grid-cols-3 border-b border-[var(--border-subtle)] px-4"
+        >
+          {(
+            [
+              { id: "logs", label: "运行日志" },
+              { id: "settings", label: "推图设置" },
+              { id: "avoid", label: "活动避让" },
+            ] as const
+          ).map((item) => {
+            const active = campaignTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setCampaignTab(item.id)}
+                className={`relative py-2.5 text-center text-[13.5px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? "font-semibold text-[var(--accent-primary)]"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                {item.label}
+                {active && (
+                  <span className="absolute inset-x-6 bottom-0 h-[2.5px] rounded-full bg-[var(--accent-primary)]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Tab Body */}
+        <div className="p-4">
+          {campaignTab === "logs" && (
+            <PushLogsCard
+              roleId={role.id}
+              roleName={role.name}
+              runSnapshot={extractPushLogsRunSnapshot(role.id, pushStatus)}
+            />
+          )}
+
+          {campaignTab === "settings" && (
+            <PushLineupsCard
+              roleId={role.id}
+              roleName={role.name}
+              pushRunning={Boolean(pushStatus?.running)}
+            />
+          )}
+
+          {campaignTab === "avoid" && (
+            <div>
+              <h3 className="m-0 border-b border-[var(--border-subtle)] pb-[12px] text-[15px] font-semibold text-[var(--ink-primary)] dark:border-[var(--border-subtle)] dark:text-[var(--ink-primary)]">
+                活动时段不上号
+              </h3>
+              <div className="divide-y divide-[var(--border-subtle)] dark:divide-[var(--border-subtle)]">
+                {ACTIVITY_AVOID_ITEMS.map((item) => (
                   <div
-                    key={entry.id}
-                    className="flex items-center justify-between gap-2"
+                    key={item.key}
+                    className="flex min-h-[58px] items-center justify-between gap-3"
                   >
-                    <span className="truncate text-[var(--ink-primary)]">
-                      {entry.message}
-                    </span>
-                    <span className="shrink-0 text-[var(--ink-muted)]">
-                      {new Date(entry.createdAt).toLocaleTimeString()}
-                    </span>
+                    <div>
+                      <div className="text-[14px] text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                        {item.name}
+                      </div>
+                      <div className="mt-[3px] text-[11px] text-[var(--ink-muted)]">
+                        {item.schedule}
+                      </div>
+                    </div>
+                    <Switch
+                      checked={Boolean(settingsData?.values[item.key])}
+                      disabled={
+                        settingsQuery.isPending ||
+                        updateSettingsMutation.isPending ||
+                        !settingsData
+                      }
+                      onCheckedChange={(checked) =>
+                        void toggleActivityAvoid(item.key, checked)
+                      }
+                      label={`活动避让：${item.name}`}
+                    />
                   </div>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
+          )}
+        </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {pushStatus?.running ? (
-              <Button
-                size="sm"
-                variant="danger"
-                disabled={actionMutation.isPending}
-                onClick={() =>
-                  void runAction(
-                    { actionId: "push.stop" },
-                    () =>
-                      "已下发停止推图指令；任务停止后请手动核对当前卡槽，不承诺已自动恢复。"
-                  )
-                }
-              >
-                <Square className="h-3.5 w-3.5" />
-                停止推图
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                disabled={actionMutation.isPending}
-                onClick={() =>
-                  void runAction(
-                    { actionId: "push.start" },
-                    () => "后台推图任务已启动（单次最多推进 100 关）。"
-                  )
-                }
-              >
-                <Play className="h-3.5 w-3.5" />
-                开始推图
-              </Button>
-            )}
+        {/* Sticky-style Bottom Action Bar */}
+        <div className="grid grid-cols-3 gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5 sm:px-5">
+          <Button
+            size="lg"
+            variant="secondary"
+            disabled={actionMutation.isPending}
+            onClick={() =>
+              void runAction(
+                { actionId: "level" },
+                (res) => `已同步主线关卡：第 ${res.level ?? "未知"} 关。`
+              )
+            }
+          >
+            <RefreshCw className="h-4 w-4" />
+            刷新
+          </Button>
+          {pushStatus?.running ? (
             <Button
-              size="sm"
-              variant="secondary"
+              size="lg"
+              variant="dangerSolid"
+              className="col-span-2"
               disabled={actionMutation.isPending}
               onClick={() =>
                 void runAction(
-                  { actionId: "level" },
-                  (res) => `已同步主线关卡：第 ${res.level ?? "未知"} 关。`
+                  { actionId: "push.stop" },
+                  () =>
+                    "已下发停止推图指令；任务停止后请手动核对当前卡槽，不承诺已自动恢复。"
                 )
               }
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              同步关卡
+              <Square className="h-4 w-4" />
+              关闭推图
             </Button>
-            <Button variant="ghost" size="sm" asChild>
-              <Link
-                to={`/workspace/settings/${encodeURIComponent(role.id)}?cat=login`}
-                className="no-underline"
-              >
-                防顶号/重连设置
-              </Link>
+          ) : (
+            <Button
+              size="lg"
+              variant="primary"
+              className="col-span-2"
+              disabled={actionMutation.isPending}
+              onClick={() =>
+                void runAction(
+                  { actionId: "push.start" },
+                  () => "后台推图任务已启动（单次最多推进 100 关）。"
+                )
+              }
+            >
+              <Play className="h-4 w-4" />
+              开启推图
             </Button>
-            <Button variant="ghost" size="sm" asChild>
-              <Link
-                to={`/workspace/settings/${encodeURIComponent(role.id)}?cat=lineup`}
-                className="no-underline"
-              >
-                通用阵容设置
-              </Link>
-            </Button>
-          </div>
-        </Panel>
+          )}
+        </div>
+      </Panel>
 
+      <div className="grid gap-4 lg:grid-cols-2">
         {/* 2. 逐鹿盐山进度 */}
         <Panel className="flex flex-col justify-between p-4 gap-4">
           <div className="space-y-3">
@@ -633,23 +846,22 @@ export function ExpeditionPanel({ role }: ExpeditionPanelProps) {
         </Panel>
       </div>
 
-      {/* 4.2 推图专项卡槽与分类日志（B2） */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <PushLineupsCard
-          roleId={role.id}
-          roleName={role.name}
-          pushRunning={Boolean(pushStatus?.running)}
-        />
-        <PushLogsCard
-          roleId={role.id}
-          roleName={role.name}
-          runSnapshot={extractPushLogsRunSnapshot(role.id, pushStatus)}
-        />
-      </div>
-
       {/* 4.5 营地挑战只读预览（A3）与独立选敌策略（B1） */}
       <CampStrategyCard roleId={role.id} roleName={role.name} />
       <CampPreviewCard roleId={role.id} roleName={role.name} />
+
+      {/* 4.6 科技与营地手动操作（3 项） */}
+      <GameOperationWorkbench
+        role={role}
+        allowedGroups={["research_camp"]}
+        defaultKind="research.upgrade"
+        title="俱乐部科技研究/重置与篝火奖池替换"
+      />
+
+      {/* 4.7 只读查询：营地记录、盐场分组、蟠桃实时 */}
+      <CampRecordsCard roleId={role.id} />
+      <SaltGroupsCard roleId={role.id} />
+      <PeachLiveCard roleId={role.id} />
 
       {/* 5. 实时盐场积分排名与地图快照（P3） */}
       <Panel className="overflow-hidden">

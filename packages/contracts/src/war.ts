@@ -57,6 +57,8 @@ export const WarDateSchema = z.strictObject({
   opponentRevives: count.nullable(),
   ownKills: count.nullable(),
   opponentKills: count.nullable(),
+  ownBattleScore: count.nullable().optional(),
+  opponentBattleScore: count.nullable().optional(),
   ownPills: count.nullable(),
   opponentPills: count.nullable(),
   ownAlliance: AllianceHintSchema.nullable(),

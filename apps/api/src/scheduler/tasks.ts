@@ -1,4 +1,13 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { runExtras } from "./automation/extras.js";
+import { reserveOnce } from "./automation/reservation.js";
+import { torchSession } from "./automation/torch.js";
+import { readAutomation } from "../modules/roles/automationApproval.js";
+import {
+  automationDefinitions,
+  type Definitions,
+} from "./automation/definitions.js";
+import { runAutomation } from "./automation/runner.js";
+import { randomUUID } from "node:crypto";
 import cron, { type ScheduledTask } from "node-cron";
 import { isNull, and, eq, isNotNull, count, desc } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
@@ -11,19 +20,17 @@ import type {
 } from "@xyzw/shared";
 import type {
   PushLogCategory,
-  H5Context,
-  H5IdentityQuery,
-  H5Lease,
   UpdateTaskScheduleRequest,
 } from "@xyzw/contracts";
 import type { Db } from "../db/client.js";
 import { configs, runs, logs } from "../db/schema/workbench.js";
 import { roles, type Role } from "../db/schema/roles.js";
+import { scannedRoles } from "../db/schema/game.js";
 import { users } from "../db/schema/auth.js";
 import { iso } from "../plugins/auth.js";
 import { ApiError, missing, conflict } from "../plugins/errorHandler.js";
 import type { Hub } from "../realtime/hub.js";
-import { equal, unseal } from "../modules/auth/crypto.js";
+import { unseal } from "../modules/auth/crypto.js";
 import { saveRoleProfile } from "../modules/roles/profile.js";
 import {
   paused,
@@ -44,12 +51,12 @@ import { readCampStrategy } from "../modules/game/campStrategy.js";
 import { runCamp } from "./camp.js";
 import { runApex } from "./apex.js";
 import { syncCamp } from "../modules/game/reports.js";
+import { createH5Runtime } from "../modules/game/h5Runtime.js";
+import type { VerifiedH5Identity } from "../modules/game/h5Bin.js";
 import {
-  h5Identity,
-  readH5Bin,
-  selectH5Bin,
-  verifyH5File,
-} from "../modules/game/h5Bin.js";
+  renewableReads,
+  type DirectRenewal,
+} from "../modules/wechat/renewal.js";
 
 type Run = typeof runs.$inferSelect;
 class GameFailure extends Error {}
@@ -61,6 +68,10 @@ function commandFailure(reason?: string) {
       return new GameFailure(reason);
     case "连接已断开":
       return new GameFailure("等待游戏回包时连接断开");
+    case "游戏角色凭证已过期":
+      return new GameFailure(
+        "游戏角色凭证已过期，请重新扫码导入该角色或更新角色凭证",
+      );
     default:
       return new GameFailure("游戏指令执行失败");
   }
@@ -101,6 +112,8 @@ export function createScheduler(
   cronEnabled: boolean,
   assets: ReturnType<typeof gameData>,
   battlefieldEnabled: boolean,
+  definitions: Definitions = automationDefinitions(),
+  renew?: DirectRenewal,
 ) {
   const jobs = new Map<string, Job>();
   async function connectGame(current: Role, battlefield?: BattlefieldTarget) {
@@ -113,257 +126,70 @@ export function createScheduler(
     }
   }
   const interactive = new Map<string, { owner: string; cancelled: boolean }>();
-  // The reference H5 shell authenticates with a header-carried cookie name and
-  // a device identifier. Keep the matching secret server-side, bound to one
-  // lease, and never write it to logs or responses.
-  type H5Auth = {
-    cookieName: string;
-    hash: string;
-    device?: string;
-    until: number;
-    timer: NodeJS.Timeout;
-  };
-  type Player = H5Lease & {
-    owner: string;
-    family: string;
-    context: Omit<H5Context, "expiresAt">;
-    collected: boolean;
-    until: number;
-    timer: NodeJS.Timeout;
-    auth?: H5Auth;
-  };
-  const players = new Map<string, Player>();
-  const runtimeSessions = new Map<string, string>();
-  const H5_AUTH_TTL = 60000;
-  const H5_HEARTBEAT_SECONDS = 20;
-  const secretHash = (value: string) =>
-    createHash("sha256").update(value).digest("base64url");
-  function endAuth(entry: Player) {
-    if (!entry.auth) return;
-    clearTimeout(entry.auth.timer);
-    runtimeSessions.delete(entry.auth.cookieName);
-    entry.auth = undefined;
+  let closing = false;
+  const occupied = (id: string) => jobs.has(id) || interactive.has(id);
+  const scanning = new Set<string>();
+  const scanKey = (owner: string, identity: VerifiedH5Identity) =>
+    JSON.stringify([owner, identity.serverId, identity.gameRoleId]);
+  function identityOccupied(owner: string, identity: VerifiedH5Identity) {
+    if (scanning.has(scanKey(owner, identity))) return true;
+    if (!jobs.size && !interactive.size) return false;
+    return db
+      .select({ id: roles.id })
+      .from(roles)
+      .innerJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
+      .where(
+        and(
+          eq(roles.userId, owner),
+          isNull(roles.deletedAt),
+          eq(scannedRoles.gameRoleId, identity.gameRoleId),
+          eq(scannedRoles.serverId, identity.serverId),
+        ),
+      )
+      .all()
+      .some(({ id }) => occupied(id));
   }
-  function forgetPlayer(id: string) {
-    const entry = players.get(id);
-    if (!entry) return;
-    endAuth(entry);
-    clearTimeout(entry.timer);
-    players.delete(id);
+  function reserveDirectScan(owner: string, identities: VerifiedH5Identity[]) {
+    if (
+      closing ||
+      isMaintenance() ||
+      identities.some(
+        (i) => identityOccupied(owner, i) || h5.busyIdentity(owner, i),
+      )
+    )
+      throw conflict();
+    const keys = identities.map((i) => scanKey(owner, i));
+    for (const k of keys) scanning.add(k);
+    return () => {
+      for (const k of keys) scanning.delete(k);
+    };
   }
-  function player(id: string) {
-    const entry = players.get(id);
-    if (entry && entry.until <= Date.now()) {
-      forgetPlayer(id);
-      return;
-    }
-    return entry;
-  }
+  const h5 = createH5Runtime({
+    db,
+    key,
+    bundles: assets.bundles,
+    features: assets.features,
+    role,
+    occupied,
+    identityOccupied,
+    unavailable: () => closing || isMaintenance(),
+  });
   function gameBusy(id: string) {
-    return jobs.has(id) || interactive.has(id) || !!player(id);
-  }
-  function h5State(current: Role) {
-    if (paused(readSettings(db, current))) return "paused";
-    return gameBusy(current.id) ? "busy" : "ready";
-  }
-  function closeH5(id: string, family: string, leaseId: string) {
-    const entry = player(id);
-    if (entry?.family === family && entry.leaseId === leaseId) forgetPlayer(id);
-  }
-  function activePlayer(current: Role, family: string, leaseId: string) {
-    const entry = player(current.id);
-    if (
-      entry?.owner !== current.userId ||
-      entry.family !== family ||
-      entry.leaseId !== leaseId
-    )
-      throw conflict();
-    if (closing || isMaintenance() || paused(readSettings(db, current))) {
-      forgetPlayer(current.id);
-      throw conflict();
-    }
-    return entry;
-  }
-  function collectH5Bin(current: Role, family: string, leaseId: string) {
-    const entry = activePlayer(current, family, leaseId);
-    const { binId } = entry.context;
-    if (!binId || entry.collected) throw conflict();
-    const bytes = readH5Bin(db, key, current, binId);
-    // Only a successful read consumes the allowance. Recheck the deadline
-    // after conversion and never extend the lease on download.
-    activePlayer(current, family, leaseId).collected = true;
-    return bytes;
-  }
-  function h5Context(current: Role, family: string, leaseId: string) {
-    const { context, until } = activePlayer(current, family, leaseId);
-    return { ...context, expiresAt: iso(until) };
-  }
-  function reserveH5(
-    current: Role,
-    family: string,
-    request: H5Lease | Pick<H5Context, "preset" | "binId">,
-  ) {
-    const { id, name, server, userId: owner } = current;
-    let initial: Omit<Player, "until" | "timer">;
-    if ("leaseId" in request) {
-      const entry = activePlayer(current, family, request.leaseId);
-      clearTimeout(entry.timer);
-      initial = entry;
-    } else {
-      if (closing || isMaintenance() || h5State(current) !== "ready")
-        throw conflict();
-      const binId = selectH5Bin(db, current, request.binId);
-      if (binId) verifyH5File(db, key, current, binId);
-      initial = {
-        owner,
-        family,
-        leaseId: randomUUID(),
-        collected: false,
-        context: {
-          role: { id, name, server },
-          preset: request.preset,
-          ...(binId ? { binId } : {}),
-        },
-      };
-    }
-    const until = Date.now() + 60000;
-    const timer = setTimeout(() => forgetPlayer(id), 60000).unref();
-    players.set(id, { ...initial, until, timer });
-    const { role, binId } = initial.context;
-    return {
-      role,
-      leaseId: initial.leaseId,
-      expiresAt: iso(until),
-      ...(binId ? { binId } : {}),
-    };
-  }
-  function scripts(preset: H5Context["preset"]) {
-    return preset.enabled
-      .map((id) => id + ".js")
-      .filter((name) => assets.bundles.has(name));
-  }
-  // Mint one runtime session for a live lease. Re-minting replaces the old
-  // cookie so a stale page cannot keep reading the BIN.
-  function issueH5Session(current: Role, family: string, leaseId: string) {
-    const entry = activePlayer(current, family, leaseId);
-    if (!entry.context.binId || entry.collected) throw conflict();
-    endAuth(entry);
-    const cookieName = "XYFB_H5_" + randomBytes(18).toString("base64url");
-    const secret = randomBytes(32).toString("base64url");
-    const auth: H5Auth = {
-      cookieName,
-      hash: secretHash(secret),
-      until: Date.now() + H5_AUTH_TTL,
-      timer: setTimeout(() => {
-        if (entry.auth === auth) endAuth(entry);
-      }, H5_AUTH_TTL).unref(),
-    };
-    entry.auth = auth;
-    runtimeSessions.set(cookieName, current.id);
-    return {
-      secret,
-      session: {
-        cookieName,
-        expiresAt: auth.until,
-        heartbeatIntervalSeconds: H5_HEARTBEAT_SECONDS,
-        serverId: current.server,
-        scripts: scripts(entry.context.preset),
-      },
-    };
-  }
-  function h5Auth(
-    family: string,
-    cookieName: string,
-    secret: string,
-    device: string,
-  ) {
-    const id = runtimeSessions.get(cookieName);
-    const entry = id ? player(id) : undefined;
-    const auth = entry?.auth;
-    if (
-      !entry ||
-      !auth ||
-      entry.family !== family ||
-      auth.cookieName !== cookieName ||
-      !equal(secretHash(secret), auth.hash)
-    )
-      throw new ApiError(401, "UNAUTHORIZED", "请重新打开游戏");
-    if (auth.until <= Date.now()) {
-      endAuth(entry);
-      throw new ApiError(401, "UNAUTHORIZED", "请重新打开游戏");
-    }
-    if (auth.device !== undefined && auth.device !== device) {
-      endAuth(entry);
-      throw new ApiError(401, "UNAUTHORIZED", "请重新打开游戏");
-    }
-    let current: Role;
-    try {
-      current = role(entry.owner, id!);
-    } catch {
-      forgetPlayer(id!);
-      throw new ApiError(401, "UNAUTHORIZED", "请重新打开游戏");
-    }
-    if (closing || isMaintenance() || paused(readSettings(db, current))) {
-      forgetPlayer(id!);
-      throw conflict();
-    }
-    auth.device ??= device;
-    return { entry, auth, current };
-  }
-  function h5AuthContext(
-    family: string,
-    cookieName: string,
-    secret: string,
-    device: string,
-  ) {
-    const { entry, auth, current } = h5Auth(family, cookieName, secret, device);
-    const binId = entry.context.binId;
-    if (!binId) throw conflict();
-    // The workbench download and the runtime context share one allowance.
-    if (entry.collected) throw conflict();
-    const bytes = readH5Bin(db, key, current, binId);
-    try {
-      const accountBase64 = bytes.toString("base64");
-      entry.collected = true;
-      return {
-        accountBase64,
-        filename: binId + ".bin",
-        scripts: scripts(entry.context.preset),
-        expiresAt: auth.until,
-      };
-    } finally {
-      bytes.fill(0);
-    }
-  }
-  function h5Bundle(
-    name: string,
-    family: string,
-    cookieName: string,
-    secret: string,
-    device: string,
-  ) {
-    const { entry } = h5Auth(family, cookieName, secret, device);
-    if (!scripts(entry.context.preset).includes(name)) throw missing();
-    const body = assets.bundles.get(name);
-    if (!body) throw missing();
-    return body;
-  }
-  function h5Heartbeat(
-    family: string,
-    cookieName: string,
-    secret: string,
-    device: string,
-  ) {
-    const { entry, auth } = h5Auth(family, cookieName, secret, device);
-    auth.until = Date.now() + H5_AUTH_TTL;
-    clearTimeout(auth.timer);
-    auth.timer = setTimeout(() => {
-      if (entry.auth === auth) endAuth(entry);
-    }, H5_AUTH_TTL).unref();
-    return { expiresAt: auth.until };
+    if (occupied(id) || h5.busy(id)) return true;
+    if (!scanning.size && !h5.api.hasH5Players()) return false;
+    const row = db
+      .select({ owner: roles.userId, identity: scannedRoles })
+      .from(roles)
+      .innerJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
+      .where(eq(roles.id, id))
+      .get();
+    return (
+      !!row &&
+      (scanning.has(scanKey(row.owner, row.identity)) ||
+        h5.busyIdentity(row.owner, row.identity))
+    );
   }
   const timers = new Map<string, ScheduledTask>();
-  let closing = false;
   // A push can be asleep for several minutes, with no outgoing commands to check.
   let windowTimer: NodeJS.Timeout | undefined;
   function watchWindows() {
@@ -413,6 +239,52 @@ export function createScheduler(
         ...(reconnectAfter ? { reconnectAfter } : {}),
       },
     });
+  }
+  // One command session per reservation, including all modules of a task.
+  // After the first command no reconnect can replay work or stale readbacks.
+  function commandSession(
+    initial: Role,
+    check: () => void,
+    skipDailySnapshot = false,
+  ) {
+    let current = initial,
+      first = true,
+      blocked = false;
+    const send: Send = async (command, payload) => {
+      check();
+      if (blocked) throw commandFailure("游戏角色凭证已过期");
+      const mayRefresh = first && renewableReads.has(command);
+      first = false;
+      const issue = () => adapter.sendCommand(current.id, { command, payload });
+      let result = await issue();
+      check();
+      if (!result.ok && result.errorMessage === "游戏角色凭证已过期") {
+        // A caller may intentionally catch a failed optional read. Never
+        // let it continue on a disconnected or unverified replacement socket.
+        blocked = true;
+        const fresh =
+          renew && mayRefresh && result.command === command
+            ? await renew(current, check)
+            : undefined;
+        check();
+        if (fresh) {
+          current = fresh.role;
+          connection(current.userId, current.id);
+          result =
+            command === "role_getroleinfo"
+              ? { command, ok: true, data: fresh.profile }
+              : await issue();
+          check();
+          blocked = !result.ok || result.command !== command;
+        }
+      }
+      if (!result.ok || result.command !== command)
+        throw commandFailure(result.errorMessage);
+      if (command === "role_getroleinfo")
+        saveRoleProfile(db, current, result.data, { skipDailySnapshot });
+      return result.data;
+    };
+    return { send, current: () => current };
   }
   function append(
     job: Job,
@@ -518,29 +390,46 @@ export function createScheduler(
       if (job.run.hasPush) log(job, "推图任务已连接游戏", "info", "connection");
       failureCategory = "progress";
       const batch = operationBatch(db, id, job.run);
+      const session = commandSession(current, () => {
+        if (
+          !active() ||
+          closing ||
+          isMaintenance() ||
+          paused(readSettings(db, current))
+        )
+          throw conflict();
+      });
       for (const module of modules) {
         if (paused(readSettings(db, current))) {
           stop(id);
           return;
         }
         const send = batch.wrap(async (command, payload) => {
-          if (!active() || isMaintenance() || paused(readSettings(db, current)))
-            throw conflict();
-          const result = await adapter.sendCommand(id, { command, payload });
-          if (!active()) throw conflict();
-          if (!result.ok || command !== result.command)
-            throw commandFailure(result.errorMessage);
-          if (command === "role_getroleinfo")
-            saveRoleProfile(db, current, result.data);
+          const data = await session.send(command, payload);
           log(
             job,
             "已完成 " + command,
             "info",
             job.pushing ? "detail" : undefined,
           );
-          return result.data;
+          return data;
         }, module);
         const v = readSettings(db, current).values;
+        const readOptions = () => readAutomation(db, current).approval.options;
+        if (
+          module === "daily-tasks" ||
+          module === "camp-challenge" ||
+          module === "apex-challenge"
+        ) {
+          await runAutomation(
+            db,
+            current,
+            module,
+            send,
+            definitions,
+            (text, level) => log(job, text, level),
+          );
+        }
         switch (module) {
           case "daily-tasks":
             await daily(
@@ -550,6 +439,11 @@ export function createScheduler(
               send,
               (message, level) => log(job, message, level),
               assets.answers,
+              definitions,
+              readOptions,
+            );
+            await runExtras(db, current, send, definitions, (message, level) =>
+              log(job, message, level),
             );
             break;
           case "lineup-assistant":
@@ -575,6 +469,11 @@ export function createScheduler(
                 () => readSettings(db, current).values,
                 () => readCampStrategy(db, current),
                 (message) => log(job, message),
+                definitions,
+                readOptions,
+                (gameId, day) =>
+                  readAutomation(db, current).approval.gameRoleId === gameId &&
+                  reserveOnce(db, id, "club.campPetFallback", day),
               ),
             );
             break;
@@ -607,6 +506,9 @@ export function createScheduler(
                   .run();
               },
               () => readPushLineups(db, current),
+              torchSession(db, current, send, definitions, (message) =>
+                log(job, message, "info", "progress"),
+              ),
             );
             job.pushing = false;
             if (failure) {
@@ -722,8 +624,7 @@ export function createScheduler(
     return true;
   }
   function stopAll(owner?: string) {
-    for (const [id, entry] of players)
-      if (!owner || entry.owner === owner) forgetPlayer(id);
+    h5.stopPlayers(owner);
     for (const [id, op] of interactive)
       if (!owner || op.owner === owner) stop(id);
     for (const [id, job] of jobs)
@@ -875,9 +776,13 @@ export function createScheduler(
   });
   async function withGame<T>(
     current: Role,
-    work: (send: Send, enter: EnterBattlefield) => Promise<T>,
+    work: (
+      send: Send,
+      enter: EnterBattlefield,
+      connectedRole: () => Role,
+    ) => Promise<T>,
     signal: AbortSignal,
-    onReserved?: () => void,
+    options: { onReserved?: () => void; skipDailySnapshot?: boolean } = {},
   ) {
     const { id, userId } = current;
     const op = { owner: userId, cancelled: false };
@@ -903,29 +808,25 @@ export function createScheduler(
     signal.addEventListener("abort", cancel, { once: true });
     watchWindows();
     try {
-      onReserved?.();
+      options.onReserved?.();
       await connectGame(current);
       connection(userId, id);
-      const send: Send = async (command, payload) => {
-        check();
-        const result = await adapter.sendCommand(id, { command, payload });
-        check();
-        if (!result.ok || result.command !== command)
-          throw commandFailure(result.errorMessage);
-        if (command === "role_getroleinfo")
-          saveRoleProfile(db, current, result.data);
-        return result.data;
-      };
-      return await work(send, async (target) => {
-        if (!battlefieldEnabled)
-          throw new ApiError(503, "PROTOCOL_UNCONFIGURED", "尚未配置战场服务");
-        check();
-        await connectGame(current, target);
-        await send("war_enterbattlefield", {
-          battlefieldId: target.battlefieldId,
-          useGzip: true,
-        });
-      });
+      const session = commandSession(current, check, options.skipDailySnapshot);
+      const { send } = session;
+      return await work(
+        send,
+        async (target) => {
+          if (!battlefieldEnabled)
+            throw new ApiError(503, "PROTOCOL_UNCONFIGURED", "尚未配置战场服务");
+          check();
+          await connectGame(session.current(), target);
+          await send("war_enterbattlefield", {
+            battlefieldId: target.battlefieldId,
+            useGzip: true,
+          });
+        },
+        session.current,
+      );
     } catch (error) {
       if (op.cancelled) throw conflict();
       if (error instanceof ApiError) throw error;
@@ -1018,19 +919,8 @@ export function createScheduler(
     syncConfig,
     unschedule,
     withGame,
-    forgetPlayer,
-    h5State,
-    h5Identity: (current: Role, query: H5IdentityQuery) =>
-      h5Identity(db, key, current, query),
-    reserveH5,
-    h5Context,
-    collectH5Bin,
-    closeH5,
-    issueH5Session,
-    h5AuthContext,
-    h5Heartbeat,
-    h5Bundle,
-    publishedBundle: (name: string) => assets.bundles.has(name),
+    reserveDirectScan,
+    ...h5.api,
     stats,
     gameConnections: () => adapter.connectionStats?.() ?? null,
     pushStatus,

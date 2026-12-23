@@ -18,6 +18,7 @@ import { ApiClientError } from "@/lib/api-client";
 import { useRoleActionMutation, type ActionResponse } from "@/features/game/api";
 import { useTriggerTaskRunMutation } from "@/features/task-control/api";
 import { ClubTowerProgressSection } from "@/features/game/components/ClubTowerProgressSection";
+import { GameOperationWorkbench } from "@/features/game/components/GameOperationWorkbench";
 import { LineupAssistantPanel } from "@/features/game/components/LineupAssistantPanel";
 
 interface TowerAndLineupPanelProps {
@@ -319,6 +320,19 @@ export function TowerAndLineupPanel({ role }: TowerAndLineupPanelProps) {
 
       {/* 4. 本俱乐部怪异塔推进榜 */}
       <ClubTowerProgressSection roleId={role.id} />
+
+      {/* 4.5 角色手动操作：武将图鉴(6) / 装备鱼珠(8) / 怪异塔与合成(5) */}
+      <div className="space-y-2">
+        <h3 className="px-1 text-[13px] font-semibold text-[var(--ink-secondary)]">
+          手动操作工作台（与上方咸将塔 / Boss 塔单步挑战区分，逐项预览确认）
+        </h3>
+        <GameOperationWorkbench
+          role={role}
+          allowedGroups={["heroes", "equipment_pearls", "tower_merge"]}
+          defaultKind="book.upgrade"
+          title="武将图鉴、装备鱼珠与怪异塔合成"
+        />
+      </div>
 
       {/* 5. 真实云端阵容与 1-6 号卡槽管理 */}
       <div className="space-y-3">

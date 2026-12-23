@@ -13,6 +13,11 @@ import {
   type CommandName,
 } from "../commands/registry.js";
 import { decodeFrame, encodeFrame } from "./frame.js";
+import {
+  isRoleOperation,
+  matchesOperationReply,
+  roleOperationCommands,
+} from "../commands/roleOperations.js";
 
 export interface GameProtocolOptions {
   readonly endpoint?: string;
@@ -39,6 +44,11 @@ const perConnectionLimit = 32;
 const responseCommands = new Map<string, CommandName>(
   (Object.keys(commands) as CommandName[]).map((cmd) => [cmd + "resp", cmd]),
 );
+for (const cmd of Object.keys(roleOperationCommands)) {
+  if (isRoleOperation(cmd))
+    responseCommands.set(cmd.replaceAll("_", "") + "resp", cmd);
+}
+responseCommands.set("trump_change_resp", "trump_change");
 responseCommands.set("arenagetarearankresp", "arena_getarearank");
 responseCommands.set("rankgetserverrankresp", "rank_getserverrank");
 responseCommands.set("legiongetarearankresp", "legion_getarearank");
@@ -52,8 +62,30 @@ responseCommands.set(
   "evotower_getlegionjoinmembers",
 );
 responseCommands.set("fightstartpvpresp", "fight_startpvp");
+responseCommands.set("rolegetroleinforesp", "role_getroleinfo");
+responseCommands.set("friendlistresp", "friend_list");
+responseCommands.set("friendgetfollowinforesp", "friend_getfollowinfo");
+responseCommands.set("rankgetroleinforesp", "rank_getroleinfo");
+responseCommands.set("fightstartlevelresp", "fight_startlevel");
+responseCommands.set("fight_startlevel", "fight_startlevel");
+responseCommands.set("arenastartarearesp", "arena_startarea");
+responseCommands.set("arenagetareatargetresp", "arena_getareatarget");
+responseCommands.set("fightstartareaarenaresp", "fight_startareaarena");
 responseCommands.set("legiongetinfobyidresp", "legion_getinfobyid");
-responseCommands.set("store_buyresp", "store_purchase");
+responseCommands.set("legiongetopponentresp", "legion_getopponent");
+responseCommands.set("legiongetwarrankresp", "legion_getwarrank");
+responseCommands.set("legiongetpayloadbfresp", "legion_getpayloadbf");
+responseCommands.set("legiongetpayloadtaskresp", "legion_getpayloadtask");
+responseCommands.set("legiongetpayloadrecordresp", "legion_getpayloadrecord");
+responseCommands.set(
+  "legiongetpayloadkillrecordresp",
+  "legion_getpayloadkillrecord",
+);
+// Store_BuyResp can acknowledge either a single purchase or the saved list.
+const isStoreBuy = (cmd: CommandName) =>
+  cmd === "store_buy" || cmd === "store_purchase";
+const isRoleRead = (cmd: CommandName) =>
+  cmd === "role_getroleinfo" || cmd === "rank_getroleinfo";
 responseCommands.set("evotowerinforesp", "evotower_getinfo");
 responseCommands.set("mergeboxinforesp", "mergebox_getinfo");
 responseCommands.set("studyresp", "study_startgame");
@@ -105,6 +137,9 @@ export function createClient(
   )
     throw new Error("Invalid game endpoint");
   const channels = new Map<string, Channel>();
+  // A terminal frame can arrive immediately after open, before the scheduler
+  // gets its first turn. Retain only the category until the next call.
+  const expiredOnOpen = new Set<string>();
   const listeners = new Set<(event: ProtocolPacketEvent) => void>();
   const conflicts = new Set<(id: string) => void>();
   return {
@@ -142,6 +177,7 @@ export function createClient(
       return () => conflicts.delete(fn);
     },
     async disconnect(id) {
+      expiredOnOpen.delete(id);
       channels.get(id)?.close();
     },
     async connect(id, token, battlefield) {
@@ -162,6 +198,7 @@ export function createClient(
         (url.href !== gameAgent && !/^[!-~]+$/.test(token))
       )
         throw new Error("Invalid connection parameters");
+      expiredOnOpen.delete(id);
       channels.get(id)?.close();
       let socket: Socket;
       try {
@@ -238,17 +275,26 @@ export function createClient(
               return terminate("游戏回包解析失败");
             const msg = decodeFrame(raw, limit);
             if (msg.terminal) {
-              close();
+              if (msg.tokenExpired) {
+                if (channel.seq === 0 && !channel.battlefieldId) {
+                  if (expiredOnOpen.size >= 1024)
+                    expiredOnOpen.delete(expiredOnOpen.values().next().value!);
+                  expiredOnOpen.add(id);
+                }
+                terminate("游戏角色凭证已过期");
+              } else close();
               if (msg.loginConflict) for (const notify of conflicts) notify(id);
               return;
             }
             if (msg.seq !== undefined) channel.ack = msg.seq;
             const named = responseCommands.get(msg.cmd?.toLowerCase() ?? "");
+            const matches = (name: CommandName) =>
+              name === named || (named === "store_buy" && isStoreBuy(name));
             const waiter = msg.resp
               ? channel.pending.get(msg.resp)
               : [...channel.pending.values()].find(
                   (item) =>
-                    !channel.numberedOnly.has(item.name) && item.name === named,
+                    !channel.numberedOnly.has(item.name) && matches(item.name),
                 );
             if (!waiter) return;
             // Both box operations can receive item_openboxresp. Only a
@@ -257,7 +303,22 @@ export function createClient(
               msg.resp &&
               named === "item_openbox" &&
               waiter.name === "item_batchclaimboxpointreward";
-            if (named && named !== waiter.name && !pointsReply) return;
+            // Only the echoed request sequence can distinguish this legacy
+            // player-card reply from the current login's own role profile.
+            const rankedReply =
+              msg.resp &&
+              named === "role_getroleinfo" &&
+              waiter.name === "rank_getroleinfo";
+            if (isRoleOperation(waiter.name)) {
+              if (!matchesOperationReply(waiter.name, msg.cmd, !!msg.resp))
+                return;
+            } else if (
+              named &&
+              !matches(waiter.name) &&
+              !pointsReply &&
+              !rankedReply
+            )
+              return;
             if (
               msg.code &&
               !(waiter.name === "pkroom_appoint" && msg.code === 11900050)
@@ -284,6 +345,8 @@ export function createClient(
       const parsed = requestSchema.parse(request);
       const { command } = parsed;
       const channel = channels.get(id);
+      if (!channel && expiredOnOpen.delete(id))
+        return { ok: false, command, errorMessage: "游戏角色凭证已过期" };
       if (!channel?.ready || channel.pending.size >= perConnectionLimit)
         return { ok: false, command, errorMessage: "连接不可用或队列已满" };
       const war =
@@ -295,8 +358,31 @@ export function createClient(
       )
         return { ok: false, command, errorMessage: "战场与当前连接不匹配" };
       // Once two requests overlap, even a later single waiter could get the other's reply.
-      if ([...channel.pending.values()].some((p) => p.name === command))
-        channel.numberedOnly.add(command);
+      function requireSequence() {
+        channel!.numberedOnly.add(command);
+        if (isStoreBuy(command)) {
+          channel!.numberedOnly.add("store_buy");
+          channel!.numberedOnly.add("store_purchase");
+        }
+        if (isRoleRead(command)) {
+          channel!.numberedOnly.add("role_getroleinfo");
+          channel!.numberedOnly.add("rank_getroleinfo");
+        }
+        if (isRoleOperation(command)) {
+          for (const name of Object.keys(roleOperationCommands))
+            if (isRoleOperation(name)) channel!.numberedOnly.add(name);
+        }
+      }
+      if (
+        [...channel.pending.values()].some(
+          (p) =>
+            p.name === command ||
+            (isStoreBuy(p.name) && isStoreBuy(command)) ||
+            (isRoleOperation(p.name) && isRoleOperation(command)) ||
+            (isRoleRead(p.name) && isRoleRead(command)),
+        )
+      )
+        requireSequence();
       const seq = ++channel.seq;
       const body = bon.encode(
         commands[command].payload.parse(parsed.payload ?? {}),
@@ -311,7 +397,7 @@ export function createClient(
       });
       return new Promise<ProtocolCommandResponse>((resolve) => {
         const timer = setTimeout(() => {
-          channel.numberedOnly.add(command);
+          requireSequence();
           finish(undefined, "指令超时");
           // A late response without a sequence number must not match the next command.
           if (url?.href === gameAgent) channel?.close();

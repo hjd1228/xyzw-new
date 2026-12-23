@@ -30,6 +30,7 @@ interface DisplayChangelogEntry {
   summary: string;
   publishedAt: string;
   highlights: string[];
+  pinned?: boolean;
   category: Exclude<ReleaseCategory, "all">;
   source: "live" | "builtin";
 }
@@ -144,6 +145,7 @@ export function ChangelogPage() {
     summary: entry.summary,
     publishedAt: entry.publishedAt.slice(0, 10),
     highlights: entry.highlights,
+    pinned: entry.pinned,
     category: inferCategory(`${entry.title} ${entry.summary}`),
     source: "live",
   }));
@@ -350,6 +352,11 @@ export function ChangelogPage() {
                                   >
                                     {catMeta.label}
                                   </span>
+                                  {entry.pinned && (
+                                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/35 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-200">
+                                      置顶
+                                    </span>
+                                  )}
                                   {entry.source === "live" && (
                                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
                                       <ShieldCheck

@@ -3,104 +3,120 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  /* Apple iOS / macOS Grouped Semantic Surfaces (Light) */
-  --surface-canvas: #f2f2f7;
+  /* Monster 怪兽脚本 Exact Palette (from 样式-应用入口-CDpEQWWB.css) */
+  --surface-canvas: #f5f9f7;
   --surface-panel: #ffffff;
   --surface-elevated: #ffffff;
-  --surface-subtle: #e5e5ea;
-  --surface-fill: rgba(120, 120, 128, 0.12);
-  --surface-fill-hover: rgba(120, 120, 128, 0.18);
+  --surface-tinted: #f7faf8;
+  --surface-subtle: #e9ebee;
+  --surface-fill: rgba(41, 119, 86, 0.08);
+  --surface-fill-hover: rgba(41, 119, 86, 0.14);
+  --surface-game-stage: #0b0e14;
 
   /* Separators */
-  --border-subtle: rgba(60, 60, 67, 0.13);
-  --border-strong: rgba(60, 60, 67, 0.24);
+  --border-subtle: #e0eae4;
+  --border-strong: #d0e4df;
 
-  /* Label Hierarchy (>= 4.5:1 AA contrast) */
-  --ink-primary: #000000;
-  --ink-secondary: #52525b;
-  --ink-muted: #6e6e73;
+  /* Label Hierarchy */
+  --ink-primary: #1f2328;
+  --ink-secondary: #4c5b53;
+  --ink-muted: #7a8880;
 
-  /* Apple System Accent & Semantic Signals (Light) */
-  --accent-primary: #006ee6;
-  --accent-primary-hover: #005bc2;
-  --accent-primary-soft: rgba(0, 110, 230, 0.11);
+  /* Monster Forest Green Accent & Semantic Signals (Light) */
+  --accent-primary: #297756;
+  --accent-primary-hover: #236a4d;
+  --accent-primary-soft: rgba(41, 119, 86, 0.12);
   --accent-primary-ink: #ffffff;
+  --accent-hero-from: #076649;
+  --accent-hero-via: #087554;
+  --accent-hero-to: #118b65;
 
-  --status-ok: #1d7f38;
-  --status-ok-fill: #34c759;
-  --status-ok-soft: rgba(52, 199, 89, 0.14);
-  --status-warn: #a84b00;
-  --status-warn-soft: rgba(255, 149, 0, 0.15);
-  --status-danger: #d70015;
-  --status-danger-soft: rgba(255, 59, 48, 0.12);
-  --status-neutral: #52525b;
-  --status-neutral-soft: rgba(120, 120, 128, 0.12);
+  --status-ok: #008c60;
+  --status-ok-fill: #297756;
+  --status-ok-soft: #e8f5ed;
+  --status-info: #1a68c4;
+  --status-info-soft: #e6f2fc;
+  --status-warn: #a96a24;
+  --status-warn-soft: #fff4d6;
+  --status-danger: #cf414b;
+  --status-danger-soft: #fff5f4;
+  --status-neutral: #6b7a76;
+  --status-neutral-soft: #f1f5f3;
 
-  /* Liquid Glass — Functional Layer Only */
-  --glass-bg: rgba(255, 255, 255, 0.74);
-  --glass-bg-dense: rgba(255, 255, 255, 0.84);
-  --glass-border: rgba(255, 255, 255, 0.7);
-  --glass-ring: rgba(0, 0, 0, 0.06);
-  --glass-shadow: 0 8px 30px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.05);
+  /* Functional Layer (Floating Navigation & Bars) */
+  --glass-bg: rgba(255, 255, 255, 0.82);
+  --glass-bg-dense: rgba(255, 255, 255, 0.92);
+  --glass-border: rgba(255, 255, 255, 0.8);
+  --glass-ring: rgba(31, 35, 40, 0.06);
+  --glass-shadow: 0 8px 28px rgba(18, 42, 31, 0.06), 0 1px 2px rgba(18, 42, 31, 0.04);
 }
 
 .dark {
-  /* Apple iOS / macOS Grouped Semantic Surfaces (Dark) */
-  --surface-canvas: #000000;
-  --surface-panel: #1c1c1e;
-  --surface-elevated: #2c2c2e;
-  --surface-subtle: #2c2c2e;
-  --surface-fill: rgba(120, 120, 128, 0.28);
-  --surface-fill-hover: rgba(120, 120, 128, 0.38);
+  /* Forest Night Semantic Surfaces (Dark) */
+  --surface-canvas: #0e1411;
+  --surface-panel: #161f1b;
+  --surface-elevated: #1e2a24;
+  --surface-tinted: #1a2520;
+  --surface-subtle: #223029;
+  --surface-fill: rgba(148, 184, 166, 0.14);
+  --surface-fill-hover: rgba(148, 184, 166, 0.22);
+  --surface-game-stage: #0b0e14;
 
   /* Separators */
-  --border-subtle: rgba(84, 84, 88, 0.48);
-  --border-strong: rgba(120, 120, 128, 0.56);
+  --border-subtle: rgba(168, 198, 182, 0.14);
+  --border-strong: rgba(168, 198, 182, 0.26);
 
   /* Label Hierarchy (Dark) */
-  --ink-primary: #ffffff;
-  --ink-secondary: #aeaeb2;
-  --ink-muted: #8e8e93;
+  --ink-primary: #f1f6f3;
+  --ink-secondary: #a7bab0;
+  --ink-muted: #7f9489;
 
-  /* Apple System Accent & Semantic Signals (Dark) */
-  --accent-primary: #0a84ff;
-  --accent-primary-hover: #409cff;
-  --accent-primary-soft: rgba(10, 132, 255, 0.2);
-  --accent-primary-ink: #ffffff;
+  /* Monster Emerald Accent & Semantic Signals (Dark) */
+  --accent-primary: #2eb87c;
+  --accent-primary-hover: #3dce8f;
+  --accent-primary-soft: rgba(46, 184, 124, 0.18);
+  --accent-primary-ink: #072015;
+  --accent-hero-from: #0b4f39;
+  --accent-hero-via: #0e6247;
+  --accent-hero-to: #147a58;
 
-  --status-ok: #30d158;
-  --status-ok-fill: #30d158;
-  --status-ok-soft: rgba(48, 209, 88, 0.18);
-  --status-warn: #ff9f0a;
-  --status-warn-soft: rgba(255, 159, 10, 0.18);
-  --status-danger: #ff453a;
-  --status-danger-soft: rgba(255, 69, 58, 0.18);
-  --status-neutral: #aeaeb2;
-  --status-neutral-soft: rgba(120, 120, 128, 0.24);
+  --status-ok: #34d399;
+  --status-ok-fill: #2eb87c;
+  --status-ok-soft: rgba(46, 184, 124, 0.18);
+  --status-info: #60a5fa;
+  --status-info-soft: rgba(96, 165, 250, 0.16);
+  --status-warn: #f59e0b;
+  --status-warn-soft: rgba(245, 158, 11, 0.18);
+  --status-danger: #f87171;
+  --status-danger-soft: rgba(248, 113, 113, 0.16);
+  --status-neutral: #a7bab0;
+  --status-neutral-soft: rgba(148, 184, 166, 0.18);
 
-  /* Liquid Glass — Functional Layer Only (Dark) */
-  --glass-bg: rgba(28, 28, 30, 0.74);
-  --glass-bg-dense: rgba(28, 28, 30, 0.86);
-  --glass-border: rgba(255, 255, 255, 0.14);
-  --glass-ring: rgba(255, 255, 255, 0.08);
+  /* Functional Layer (Dark) */
+  --glass-bg: rgba(22, 31, 27, 0.8);
+  --glass-bg-dense: rgba(22, 31, 27, 0.9);
+  --glass-border: rgba(255, 255, 255, 0.1);
+  --glass-ring: rgba(255, 255, 255, 0.06);
   --glass-shadow: 0 12px 36px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 @media (prefers-contrast: more) {
   :root {
-    --border-subtle: rgba(60, 60, 67, 0.36);
-    --border-strong: rgba(60, 60, 67, 0.56);
-    --accent-primary: #0040dd;
+    --border-subtle: rgba(31, 35, 40, 0.34);
+    --border-strong: rgba(31, 35, 40, 0.56);
+    --accent-primary: #165a3d;
+    --accent-primary-hover: #0f452e;
     --glass-bg: #ffffff;
     --glass-bg-dense: #ffffff;
   }
 
   .dark {
-    --border-subtle: rgba(255, 255, 255, 0.3);
-    --border-strong: rgba(255, 255, 255, 0.48);
-    --accent-primary: #66b2ff;
-    --glass-bg: #1c1c1e;
-    --glass-bg-dense: #1c1c1e;
+    --border-subtle: rgba(241, 246, 243, 0.32);
+    --border-strong: rgba(241, 246, 243, 0.52);
+    --accent-primary: #4ade80;
+    --accent-primary-hover: #86efac;
+    --glass-bg: #161f1b;
+    --glass-bg-dense: #161f1b;
   }
 }
 

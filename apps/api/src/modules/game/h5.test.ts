@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
+import { EventEmitter, once } from "node:events";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import * as c from "@xyzw/contracts";
-import { H5_BIN_MAX_BYTES, bon, pack } from "@xyzw/protocol";
+import { H5_BIN_MAX_BYTES } from "@xyzw/protocol";
 import { fixture, account, key } from "../../test/client.js";
+import { h5Login, h5File, uploadH5File as upload } from "../../test/h5.js";
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, linked = false) {
   t.mock.timers.enable({
     apis: ["Date"],
     now: Date.parse("2026-12-14T12:00:00+08:00"),
@@ -17,8 +20,13 @@ async function setup(t: TestContext) {
   const owner = account();
   await a.call("register", 200, owner);
   const { id } = c.RoleSummarySchema.parse(
-    await a.call("/roles", 200, { name: "Test", server: "1", rawToken: key() }),
+    await a.call("/roles", 200, {
+      name: "Test",
+      server: "1",
+      rawToken: h5Login(),
+    }),
   );
+  if (linked) await upload(a, id);
   const base = "/game/roles/" + id + "/h5/";
   const status = async () =>
     c.H5StatusSchema.parse(await a.call(base + "status", 200, undefined, "GET"))
@@ -27,7 +35,7 @@ async function setup(t: TestContext) {
 }
 
 test("local H5 checks auth, CSRF, role ownership, saved preset and pause", async (t) => {
-  const { app, call, cookies, client, base, id, status } = await setup(t);
+  const { saveSettings, app, call, cookies, client, base, id, status } = await setup(t, true);
   const b = await client();
   const path = base + "launch";
   await b.call(path, 401);
@@ -51,11 +59,9 @@ test("local H5 checks auth, CSRF, role ownership, saved preset and pause", async
   const ticket = c.H5LaunchSchema.parse(await call(path, 200, preset));
   assert.deepEqual(ticket.role, { id, name: "Test", server: "1" });
   assert.equal(await status(), "busy");
-  await call(
+  await saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { pausedUntil: new Date(Date.now() + 60000).toISOString() },
-    "PUT",
   );
   assert.equal(await status(), "paused");
   await call(path, 409);
@@ -63,7 +69,7 @@ test("local H5 checks auth, CSRF, role ownership, saved preset and pause", async
 });
 
 test("only the launching login may renew or release a local player", async (t) => {
-  const { call, client, owner, base, status } = await setup(t);
+  const { call, client, owner, base, status } = await setup(t, true);
   const b = await client();
   await b.call("login", 200, {
     identifier: owner.username,
@@ -80,7 +86,7 @@ test("only the launching login may renew or release a local player", async (t) =
 });
 
 test("H5 expiry, delayed close and renew cannot take over a newer player", async (t) => {
-  const { call, base, status } = await setup(t);
+  const { call, base, status } = await setup(t, true);
   const open = async () => c.H5LaunchSchema.parse(await call(base + "launch"));
   const { leaseId } = await open();
   t.mock.timers.tick(40000);
@@ -102,14 +108,12 @@ test("H5 expiry, delayed close and renew cannot take over a newer player", async
 });
 
 test("a task stop cannot free the player and the arena protection window blocks renewal", async (t) => {
-  const { call, base, id, status } = await setup(t);
-  await call(
+  const { saveSettings, call, base, id, status } = await setup(t, true);
+  await saveSettings(
     "/roles/" + id + "/settings",
-    200,
     {
       values: { "login.noKickArenaWindow": true },
     },
-    "PUT",
   );
   t.mock.timers.tick((9 * 60 + 44) * 60000 + 59000);
   await call("refresh");
@@ -124,40 +128,7 @@ test("a task stop cannot free the player and the arena protection window blocks 
 
 type Client = Awaited<ReturnType<typeof setup>>;
 
-// Two distinct test files with the same name, containing { a: true/false }.
-const firstFile = Buffer.from([112, 120, 17, 68, 82, 91, 95, 91, 59, 92, 91]);
-const secondFile = Buffer.from(firstFile);
-secondFile[secondFile.length - 1] = 90;
-
-async function upload(
-  a: Client,
-  roleId: string | null,
-  bytes: Buffer = firstFile,
-) {
-  const res = await a.app.inject({
-    method: "POST",
-    url: "/api/v1/bins/upload",
-    cookies: a.cookies,
-    headers: {
-      "content-type": "multipart/form-data; boundary=h5test",
-      "x-csrf-token": a.token,
-    },
-    payload: Buffer.concat([
-      Buffer.from(
-        '--h5test\r\nContent-Disposition: form-data; name="file"; filename="test.bin"\r\n\r\n',
-      ),
-      bytes,
-      Buffer.from(
-        (roleId
-          ? '\r\n--h5test\r\nContent-Disposition: form-data; name="roleId"\r\n\r\n' +
-            roleId
-          : "") + "\r\n--h5test--\r\n",
-      ),
-    ]),
-  });
-  assert.equal(res.statusCode, 200);
-  return c.BinFileSummarySchema.parse(res.json().data).id;
-}
+const secondFile = h5File("r1", 28, { revision: 2 });
 
 function collect(a: Client, leaseId: string) {
   return a.app.inject({
@@ -245,52 +216,51 @@ test("H5 selection requires both ownership and a role link and never changes on 
   await b.call("/game/roles/" + bRole.id + "/h5/launch", 404, { binId });
   const second = await upload(a, id, secondFile);
   assert.notEqual(second, binId);
-  const manual = c.H5LaunchSchema.parse(await call(base + "launch"));
-  assert.equal(manual.binId, undefined);
+  await call(base + "launch", 409);
+  assert.equal(await a.status(), "ready");
+  const manual = c.H5LaunchSchema.parse(
+    await call(base + "launch", 200, { binId }),
+  );
   const lease = { leaseId: manual.leaseId };
   await call("/bins/" + second, 200, undefined, "DELETE");
   const renewed = c.H5LaunchSchema.parse(
     await call(base + "renew", 200, lease),
   );
-  assert.equal(renewed.binId, undefined);
-  await call(base + "bin", 409, lease);
+  assert.equal(renewed.binId, binId);
+  assert.equal((await collect(a, lease.leaseId)).statusCode, 200);
   await call(base + "close", 200, lease);
   const pinned = c.H5LaunchSchema.parse(await call(base + "launch"));
   assert.equal(pinned.binId, binId);
   await b.call(base + "bin", 404, { leaseId: pinned.leaseId });
   await upload(a, id, secondFile);
   await call("/bins/" + binId, 200, undefined, "DELETE");
-  await call(base + "bin", 404, { leaseId: pinned.leaseId });
+  await call(base + "bin", 409, { leaseId: pinned.leaseId });
+  assert.equal(await a.status(), "ready");
 });
 
 test("H5 BIN rejects malformed data and stale or paused leases", async (t) => {
   const a = await setup(t);
-  const { base, call, id } = a;
+  const { saveSettings, base, call, id } = a;
   const start = async (binId: string) => {
     const { leaseId } = c.H5LaunchSchema.parse(
       await call(base + "launch", 200, { binId }),
     );
     return { leaseId };
   };
-  const oversized = await start(
-    await upload(a, id, Buffer.alloc(H5_BIN_MAX_BYTES + 1)),
-  );
-  await call(base + "bin", 413, oversized);
-  await call(base + "close", 200, oversized);
-  const bad = await start(await upload(a, id, Buffer.from("invalid")));
-  await call(base + "bin", 400, bad);
-  await call(base + "close", 200, bad);
+  const oversized = await upload(a, id, Buffer.alloc(H5_BIN_MAX_BYTES + 1));
+  await call(base + "launch", 413, { binId: oversized });
+  const bad = await upload(a, id, Buffer.from("invalid"));
+  await call(base + "launch", 409, { binId: bad });
+  assert.equal(await a.status(), "ready");
   const binId = await upload(a, id);
   const old = await start(binId);
   t.mock.timers.tick(60000);
   await call(base + "bin", 409, old);
   const current = await start(binId);
   await call(base + "bin", 409, old);
-  await call(
+  await saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { pausedUntil: new Date(Date.now() + 60000).toISOString() },
-    "PUT",
   );
   await call(base + "bin", 409, current);
 });
@@ -339,10 +309,14 @@ test("H5 context pins the selected role, preset and BIN until a new launch", asy
   await read();
   t.mock.timers.tick(1);
   await call(base + "context", 409, lease);
-  const next = c.H5LaunchSchema.parse(await call(base + "launch"));
+  await call(base + "launch", 409);
+  const next = c.H5LaunchSchema.parse(
+    await call(base + "launch", 200, { binId }),
+  );
   const current = await call(base + "context", 200, { leaseId: next.leaseId });
   assert.deepEqual(current, {
     role: { ...first.role, name: "Renamed" },
+    binId,
     expiresAt: next.expiresAt,
     preset: { enabled: [] },
   });
@@ -350,7 +324,7 @@ test("H5 context pins the selected role, preset and BIN until a new launch", asy
 });
 
 test("H5 context requires CSRF, current lease, role owner and login family", async (t) => {
-  const { app, call, cookies, base, client, owner, id } = await setup(t);
+  const { saveSettings, app, call, cookies, base, client, owner, id } = await setup(t, true);
   const path = base + "context";
   const { leaseId } = c.H5LaunchSchema.parse(await call(base + "launch"));
   const lease = { leaseId };
@@ -379,13 +353,11 @@ test("H5 context requires CSRF, current lease, role owner and login family", asy
   await call(path, 409, { leaseId: randomUUID() });
   await call("refresh");
   await call(path, 200, lease);
-  await call(
+  await saveSettings(
     "/roles/" + id + "/settings",
-    200,
     {
       pausedUntil: new Date(Date.now() + 60000).toISOString(),
     },
-    "PUT",
   );
   await call(path, 409, lease);
 });
@@ -393,10 +365,7 @@ test("H5 context requires CSRF, current lease, role owner and login family", asy
 test("linked upload retries keep one H5 choice and preserve the complete original", async (t) => {
   const a = await setup(t);
   const { base, call, id } = a;
-  const data = pack(
-    bon.encode({ payload: new Uint8Array(8192).fill(42) }),
-    false,
-  );
+  const data = h5File("r1", 28, { payload: new Uint8Array(8192).fill(42) });
   const first = await upload(a, id, data);
   t.mock.timers.tick(250);
   assert.equal(await upload(a, id, data), first);
@@ -416,4 +385,236 @@ test("linked upload retries keep one H5 choice and preserve the complete origina
     await call(base + "context", 200, { leaseId: launch.leaseId }),
   );
   assert.equal(context.binId, first);
+});
+
+test("H5 rejects missing, unverified, mismatched and ambiguous identities before reserving", async (t) => {
+  const a = await setup(t);
+  const launch = a.base + "launch";
+  const identity = (binId?: string) =>
+    a
+      .call(
+        a.base + "identity" + (binId ? "?binId=" + binId : ""),
+        200,
+        undefined,
+        "GET",
+      )
+      .then((data) => c.H5IdentitySchema.parse(data).state);
+  assert.equal(await identity(), "missing");
+  await a.call(launch, 409);
+  const unknown = await upload(
+    a,
+    a.id,
+    h5File("r1", 28, { platform: "unknown" }),
+  );
+  const other = await upload(a, a.id, h5File("r2"));
+  const valid = await upload(a, a.id);
+  for (const [binId, state] of [
+    [unknown, "unverified"],
+    [other, "mismatch"],
+  ] as const) {
+    assert.equal(await identity(binId), state);
+    await a.call(launch, 409, { binId });
+    assert.equal(await a.status(), "ready");
+  }
+  await a.call(launch, 409);
+  assert.equal(await identity(valid), "matched");
+  await a.call("/roles/" + a.id, 200, { rawToken: key() }, "PATCH");
+  assert.equal(await identity(valid), "unverified");
+  await a.call(launch, 409, { binId: valid });
+  assert.equal(await a.status(), "ready");
+});
+
+test("H5 simultaneous starts create exactly one reservation and never release a successor", async (t) => {
+  const a = await setup(t, true);
+  const launch = () =>
+    a.app.inject({
+      method: "POST",
+      url: "/api/v1" + a.base + "launch",
+      cookies: a.cookies,
+      headers: { "x-csrf-token": a.token },
+    });
+  const results = await Promise.all([launch(), launch(), launch()]);
+  assert.deepEqual(results.map((r) => r.statusCode).sort(), [200, 409, 409]);
+  const first = c.H5LaunchSchema.parse(
+    results.find((r) => r.statusCode === 200)!.json().data,
+  );
+  const stale = { leaseId: first.leaseId };
+  await a.call(a.base + "close", 200, stale);
+  const next = c.H5LaunchSchema.parse(await a.call(a.base + "launch"));
+  await a.call(a.base + "session", 409, stale);
+  await a.call(a.base + "close", 200, stale);
+  await a.call(a.base + "renew", 200, { leaseId: next.leaseId });
+  assert.equal(await a.status(), "busy");
+});
+
+test("manual role credentials pin the full server and slot, not just the displayed label", async (t) => {
+  const a = await setup(t);
+  await a.call(
+    "/roles/" + a.id,
+    200,
+    {
+      server: "1服",
+      rawToken: JSON.stringify({ roleId: "r1", serverId: "28", roleIndex: 1 }),
+    },
+    "PATCH",
+  );
+  const other = await upload(a, a.id, h5File("r1", 28));
+  const valid = await upload(a, a.id, h5File("r1", 1_000_028));
+  const check = async (binId: string) =>
+    c.H5IdentitySchema.parse(
+      await a.call(a.base + "identity?binId=" + binId, 200, undefined, "GET"),
+    );
+  assert.equal((await check(other)).state, "mismatch");
+  await a.call(a.base + "launch", 409, { binId: other });
+  assert.equal((await check(valid)).serverId, 1_000_028);
+  const launch = c.H5LaunchSchema.parse(
+    await a.call(a.base + "launch", 200, { binId: valid }),
+  );
+  await a.call(a.base + "close", 200, { leaseId: launch.leaseId });
+  await a.call(
+    "/roles/" + a.id,
+    200,
+    {
+      rawToken: JSON.stringify({
+        roleId: "r1",
+        serverId: 2_000_028,
+        roleIndex: 1,
+      }),
+    },
+    "PATCH",
+  );
+  await a.call(a.base + "launch", 409, { binId: valid });
+  assert.equal(await a.status(), "ready");
+});
+
+test(
+  "a launch whose body arrives after logout cannot create an orphan reservation",
+  { timeout: 5000 },
+  async (t) => {
+    const a = await setup(t, true);
+    let start!: () => void;
+    let resume!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const delayed = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const payload = Readable.from(
+      (async function* () {
+        start();
+        await delayed;
+        yield Buffer.from(JSON.stringify({ enabled: [] }));
+      })(),
+    );
+    const request = a.app
+      .inject({
+        method: "POST",
+        url: "/api/v1" + a.base + "launch",
+        cookies: { ...a.cookies },
+        headers: {
+          "x-csrf-token": a.token,
+          "content-type": "application/json",
+        },
+        payload,
+      })
+      .then((response) => response.statusCode);
+    await reading;
+    await a.call("logout");
+    resume();
+    assert.equal(await request, 401);
+    await a.call("login", 200, {
+      identifier: a.owner.username,
+      password: a.owner.password,
+    });
+    assert.equal(await a.status(), "ready");
+  },
+);
+
+test(
+  "a client lost before the launch response finishes releases only its undelivered lease",
+  { timeout: 8000 },
+  async (t) => {
+    const signals = new EventEmitter();
+    let drop = true;
+    const a = await fixture(t, undefined, {}, (app) => {
+      app.addHook("onSend", async (req, reply, body) => {
+        if (
+          drop &&
+          req.routeOptions.url?.endsWith("/h5/launch") &&
+          reply.statusCode === 200
+        ) {
+          drop = false;
+          const closed = once(reply.raw, "close");
+          signals.emit("reserved");
+          await closed;
+          signals.emit("disconnected");
+        }
+        return body;
+      });
+    })();
+    await a.call("register", 200, account());
+    const { id } = c.RoleSummarySchema.parse(
+      await a.call("/roles", 200, {
+        name: "Disconnect",
+        server: "1",
+        rawToken: h5Login(),
+      }),
+    );
+    await upload(a, id);
+    const base = "/game/roles/" + id + "/h5/";
+    const address = await a.app.listen({ host: "127.0.0.1", port: 0 });
+    const controller = new AbortController();
+    const reserved = once(signals, "reserved");
+    const lost = once(signals, "disconnected");
+    const pending = fetch(address + "/api/v1" + base + "launch", {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "x-csrf-token": a.token,
+        cookie: Object.entries(a.cookies)
+          .map(([name, value]) => name + "=" + value)
+          .join("; "),
+      },
+    });
+    await reserved;
+    controller.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    await lost;
+    assert.deepEqual(await a.call(base + "status", 200, undefined, "GET"), {
+      state: "ready",
+    });
+    await a.call(base + "launch", 200);
+  },
+);
+
+test("duplicate records of one game identity share a lock within that owner only", async (t) => {
+  const a = await setup(t, true);
+  const add = async (client: Awaited<ReturnType<typeof a.client>>) => {
+    const { id } = c.RoleSummarySchema.parse(
+      await client.call("/roles", 200, {
+        name: "Duplicate",
+        server: "1",
+        rawToken: h5Login(),
+      }),
+    );
+    await upload(client, id);
+    return "/game/roles/" + id + "/h5/";
+  };
+  const copy = await add(a);
+  const b = await a.client();
+  await b.call("register", 200, {
+    ...account(),
+    username: "Other",
+    email: "other@example.org",
+  });
+  const independent = await add(b);
+  const first = c.H5LaunchSchema.parse(await a.call(a.base + "launch"));
+  await a.call(copy + "launch", 409);
+  await b.call(independent + "launch", 200);
+  await a.call(a.base + "close", 200, { leaseId: first.leaseId });
+  await a.call(copy + "launch", 200);
+  await a.call(a.base + "launch", 409);
+  t.mock.timers.tick(60001);
+  await a.call(a.base + "launch", 200);
 });

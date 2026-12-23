@@ -1,6 +1,8 @@
 import {
+  gameOperationCatalog,
   OperationLogsQuerySchema,
   OperationLogsSchema,
+  type GameOperationKind,
   type OperationLogs,
   type OperationLogsQuery,
   type ResourceKey,
@@ -30,7 +32,15 @@ export const OPERATION_SOURCE_META: Record<
   schedule: { label: "定时任务", tone: "neutral" },
 };
 
+const GAME_OPERATION_ACTION_LABELS: Record<string, string> = Object.fromEntries(
+  (Object.keys(gameOperationCatalog) as GameOperationKind[]).map((kind) => [
+    kind,
+    gameOperationCatalog[kind][0],
+  ])
+);
+
 const ACTION_LABELS: Record<string, string> = {
+  ...GAME_OPERATION_ACTION_LABELS,
   chest: "批量开箱",
   "chest.claim": "领取宝箱积分奖",
   fish: "批量钓鱼",

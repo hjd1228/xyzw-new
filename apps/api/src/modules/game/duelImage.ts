@@ -70,6 +70,7 @@ export function duelImage(report: Match) {
     ? (duel.targetVerified ? "已核对对手 ID  " : "请求目标 ID（未核实）  ") +
       textValue(duel.targetId)
     : "旧战报 · 未记录目标 ID";
+  const initiator = duel?.selfVerified ? "已核对发起者" : "发起者未核实";
   const clock =
     duel?.timeSource === "observed"
       ? "采集时间"
@@ -87,6 +88,7 @@ export function duelImage(report: Match) {
     ${text(1064, 174, textValue(report.rounds), 60, "#FFFFFF", 700, "end")}
     ${team(52, true)}${team(572, false)}
     ${text(56, 625, target, 21, "#354866", 600)}
+    ${duel ? text(1064, 625, initiator, 19, "#586981", 500, "end") : ""}
     ${text(56, 664, clock + "（上海）  " + time.format(new Date(report.foughtAt)), 19, "#586981")}
     ${text(1064, 664, "单场记录   /   " + textValue(report.id.slice(0, 8)), 18, "#586981", 500, "end")}
   </svg>`;

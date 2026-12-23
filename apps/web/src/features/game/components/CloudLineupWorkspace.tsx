@@ -1,25 +1,38 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Check,
   CheckCircle2,
+  ChevronDown,
+  CloudUpload,
   Eye,
   Pencil,
   RefreshCw,
-  Save,
   ShieldAlert,
   Trash2,
+  Wrench,
 } from "lucide-react";
-import type { CloudLineup, RoleSummary } from "@xyzw/contracts";
+import type { CloudLineup, LineupApplicationReceipt, RoleSummary } from "@xyzw/contracts";
+import { formatHeroLabel, formatLegionTechLabel } from "@xyzw/shared";
+import {
+  DraftSlotsGrid,
+  TeamFormationGrid,
+} from "@/features/game/components/LineupFormationBoard";
+import { GameOperationWorkbench } from "@/features/game/components/GameOperationWorkbench";
+import {
+  lineupResearchCandidates,
+  type LineupResearchCandidate,
+} from "@/features/game/lineupResearch";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
-import { Panel } from "@/components/ui/Panel";
 import { ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import {
-  applyCloudLineupRaw,
+  fetchCloudLineupApplication,
   previewCloudLineupRaw,
+  submitCloudLineupApplication,
   useCloudLineupsQuery,
   useCreateCloudLineupMutation,
   useCurrentLineupsQuery,
@@ -27,6 +40,8 @@ import {
   useRenameCloudLineupMutation,
 } from "@/features/game/api";
 import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
+import { generateResourceBatchRequestId } from "@/features/game/resourceBatches";
+import { FullLineupRestore, useFullLineupRestore } from "./FullLineupRestore";
 import {
   ASSET_FIELD_LABELS,
   ASSET_OPERATION_LABELS,
@@ -39,12 +54,15 @@ import {
   createCloudLineupReviewController,
   createInitialCloudLineupReviewState,
   formatAssetNullCurrent,
+  formatClubTechEntries,
   formatEquipmentParts,
+  formatLineupStepLabel,
   formatNumericMap,
   formatPearlSnapshot,
   formatPositionHero,
   formatScalarAssetValue,
   groupAssetDiffs,
+  isOptionalAssetLineupStep,
   summarizeApplyOutcome,
   summarizePlannedOperations,
   type CloudLineupReviewController,
@@ -100,6 +118,22 @@ function renderAssetValue(
         </span>
       );
     }
+    case "crystal": {
+      const value = side === "saved" ? row.saved : row.current;
+      return value && (
+        <span className="font-mono tabular-nums">
+          {value.face} 号面 #{value.activeId}，另一面 #{value.reserveId}
+        </span>
+      );
+    }
+    case "quench": {
+      const value = side === "saved" ? row.saved : row.current;
+      return value && (
+        <span className="font-mono tabular-nums">
+          洗练面 {value.face + 1}
+        </span>
+      );
+    }
     case "equip": {
       const val = side === "saved" ? row.saved : row.current;
       const parts = formatEquipmentParts(val);
@@ -124,7 +158,7 @@ function renderAssetValue(
     }
     case "clubTech": {
       const val = side === "saved" ? row.saved : row.current;
-      const entries = formatNumericMap(val, "科技 #");
+      const entries = formatClubTechEntries(val);
       if (entries === null) {
         return (
           <span className="text-[var(--ink-muted)]">未知（无法核实）</span>
@@ -314,7 +348,7 @@ function ReviewDetailBody({
                   {group.rows.map((row) => {
                     const statusMeta = ASSET_STATUS_META[row.status];
                     const reasonMeta = ASSET_REASON_META[row.reason];
-                    const rowKey = `${"heroId" in row ? row.heroId : "team"}-${row.field}`;
+                    const rowKey = `${"heroId" in row ? row.heroId : "team"}-${row.field}${row.field === "quench" ? "-" + row.part : ""}`;
                     return (
                       <div
                         key={rowKey}
@@ -326,6 +360,7 @@ function ReviewDetailBody({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-semibold text-[var(--ink-primary)]">
                               {ASSET_FIELD_LABELS[row.field]}
+                              {row.field === "quench" && ` · 部位 ${row.part}`}
                             </span>
                             <Badge tone={statusMeta.tone}>
                               {statusMeta.label}
@@ -335,7 +370,7 @@ function ReviewDetailBody({
                             </Badge>
                             {row.holderHeroId !== undefined && (
                               <Badge tone="warn" className="font-mono">
-                                占用武将 ID {row.holderHeroId}
+                                占用武将：{formatHeroLabel(row.holderHeroId)}
                               </Badge>
                             )}
                           </div>
@@ -418,15 +453,114 @@ export function CloudLineupWorkspace({
     () => initialReviewState ?? createInitialCloudLineupReviewState(role.id)
   );
   const controllerRef = useRef<CloudLineupReviewController | null>(null);
+  const [application, setApplication] = useState<{
+    roleId: string;
+    requestId: string;
+    receipt: LineupApplicationReceipt | null;
+    message?: string;
+  } | null>(null);
+  const currentApplication = application?.roleId === role.id ? application : null;
+  const receiptStorageKey = `xyzw.lineup-application.${role.id}`;
+  const checkingReceipt = useRef(false);
 
+  useEffect(() => {
+    try {
+      const requestId = window.sessionStorage.getItem(receiptStorageKey);
+      if (requestId && /^[0-9a-f-]{36}$/i.test(requestId))
+        setApplication({ roleId: role.id, requestId, receipt: null });
+    } catch {
+      // The current tab still retains the request number in state.
+    }
+  }, [role.id, receiptStorageKey]);
+
+  async function checkApplication(requestId: string) {
+    if (checkingReceipt.current) return;
+    checkingReceipt.current = true;
+    try {
+      const receipt = await fetchCloudLineupApplication(role.id, requestId);
+      setApplication((entry) => {
+        if (entry?.roleId !== role.id || entry.requestId !== requestId)
+          return entry;
+        if (receipt.status === "pending" && entry.receipt && entry.receipt.status !== "pending")
+          return entry;
+        return { roleId: role.id, requestId, receipt };
+      });
+    } catch (error) {
+      const message = error instanceof ApiClientError && error.status === 404
+        ? "暂未找到该请求的回执。请稍后重查或先读取当前阵容核对。"
+        : "读取回执失败，请稍后重查。";
+      setApplication((entry) => entry?.roleId === role.id && entry.requestId === requestId
+        ? { ...entry, message }
+        : entry,
+      );
+    } finally {
+      checkingReceipt.current = false;
+    }
+  }
+
+  const [slotFilter, setSlotFilter] = useState<"all" | number>("all");
+  const [slotPickerOpen, setSlotPickerOpen] = useState(false);
+  const [saveFormOpen, setSaveFormOpen] = useState(false);
+  const [manualOpsOpen, setManualOpsOpen] = useState(false);
+  const [researchSelection, setResearchSelection] = useState<{
+    preview: NonNullable<CloudLineupReviewState["preview"]>;
+    candidate: LineupResearchCandidate;
+  } | null>(null);
+  const autoSyncedRoleRef = useRef<string | null>(null);
   const currentTeams = currentTeamsQuery.data;
+
+  // Auto-fetch current lineup when entering Cloud Lineup (skipped in SSR/test preloaded review)
+  useEffect(() => {
+    if (initialReviewState) return;
+    if (autoSyncedRoleRef.current === role.id) return;
+    autoSyncedRoleRef.current = role.id;
+    void currentTeamsQuery.refetch().then((res) => {
+      if (res.data?.active) {
+        setSelectedSlot(res.data.active);
+      }
+    });
+  }, [role.id, initialReviewState]);
   const savedLineups = cloudQuery.data?.items ?? [];
 
   useEffect(() => {
     const controller = createCloudLineupReviewController({
       initialRoleId: role.id,
       previewLineup: previewCloudLineupRaw,
-      applyLineup: applyCloudLineupRaw,
+      applyLineup: async (roleId, lineupId, request, signal) => {
+        const requestId = generateResourceBatchRequestId();
+        try {
+          window.sessionStorage.setItem(receiptStorageKey, requestId);
+        } catch {
+          // Keep the number in state when storage is unavailable.
+        }
+        setApplication({ roleId, requestId, receipt: null });
+        const receipt = await submitCloudLineupApplication(roleId, lineupId, requestId, request, signal);
+        if (!signal.aborted)
+          setApplication((entry) => entry?.requestId === requestId
+            ? { roleId, requestId, receipt }
+            : entry,
+          );
+        if (receipt.status === "applied" && receipt.result) return receipt.result;
+        const uncertain = receipt.status === "unconfirmed";
+        const { confirmed, unconfirmed } = receipt.progress;
+        throw new ApiClientError(
+          uncertain ? "部分阵容步骤尚待核对，请按回执检查当前阵容"
+            : receipt.status === "pending" ? "阵容仍在执行，请查询回执"
+            : "阵容应用已停止，请重新读取和预览",
+          {
+            status: receipt.failure?.status ?? (uncertain ? 502 : 409),
+            code: receipt.failure?.code ?? (uncertain ? "PROTOCOL_ERROR" : "CONFLICT"),
+            details: confirmed.length || unconfirmed ? [{
+              kind: "lineup_interrupted",
+              roleId,
+              lineupId,
+              updatedAt: receipt.updatedAt,
+              teamId: receipt.teamId,
+              ...receipt.progress,
+            }] : undefined,
+          },
+        );
+      },
       onStateChange: setReviewState,
       onApplySuccess: (teams) => {
         queryClient.setQueryData(queryKeys.gameCurrentLineups(role.id), teams);
@@ -460,7 +594,7 @@ export function CloudLineupWorkspace({
         controllerRef.current = null;
       }
     };
-  }, [role.id, queryClient]);
+  }, [role.id, queryClient, receiptStorageKey]);
 
   useEffect(() => {
     setNotice(null);
@@ -555,11 +689,13 @@ export function CloudLineupWorkspace({
   };
 
   const handleConfirmApply = () => {
+    if (currentApplication?.receipt?.status === "pending") return;
     setNotice(null);
     void controllerRef.current?.confirmApply();
   };
 
-  const isBusyApplying = reviewState.phase === "applying";
+  const fullRestore = useFullLineupRestore(role.id);
+  const isBusyApplying = reviewState.phase === "applying" || fullRestore.busy || Boolean(fullRestore.preview);
   const isSlotSyncing =
     Boolean(reviewState.slotSyncing) || currentTeamsQuery.isFetching;
 
@@ -581,6 +717,13 @@ export function CloudLineupWorkspace({
     reviewState.preview &&
     reviewState.preview.roleId === role.id
       ? reviewState.preview
+      : null;
+  const researchCandidates = matchedPreview
+    ? lineupResearchCandidates(matchedPreview)
+    : [];
+  const activeResearch =
+    researchSelection?.preview === matchedPreview
+      ? researchSelection.candidate
       : null;
 
   const matchedApplyResult =
@@ -615,21 +758,21 @@ export function CloudLineupWorkspace({
     ? savedLineups.find((x) => x.id === reviewState.selectedLineupId) ?? null
     : null;
 
-  const slotCardClass = compact
-    ? "rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5 space-y-3"
-    : "p-4 space-y-3";
+  const filteredSavedLineups = useMemo(
+    () =>
+      savedLineups.filter(
+        (item) => slotFilter === "all" || item.snapshot?.teamId === slotFilter
+      ),
+    [savedLineups, slotFilter]
+  );
 
-  const listCardClass = compact
-    ? "rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] overflow-hidden"
-    : "overflow-hidden";
-
-  const SlotWrapper = compact ? "div" : Panel;
-  const ListWrapper = compact ? "div" : Panel;
+  const previewSnapshot = useMemo(
+    () => activeSlotSnapshot ?? { teamId: selectedSlot, heroes: [] },
+    [activeSlotSnapshot, selectedSlot]
+  );
 
   return (
-    <div className="min-w-0 max-w-full space-y-4">
-      <Alert tone="info">{CLOUD_LINEUP_CONNECT_WARNING}</Alert>
-
+    <div className="min-w-0 max-w-full space-y-[18px] rounded-[14px] bg-[var(--surface-canvas)] p-3.5 text-[var(--ink-primary)] dark:bg-[var(--surface-canvas)] dark:text-[var(--ink-primary)]">
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
 
       {reviewState.staleNotice && (
@@ -646,152 +789,215 @@ export function CloudLineupWorkspace({
         </Alert>
       )}
 
-      {/* 1. Live Game Slots 1-6 (Standalone Sync & Capture) */}
-      <SlotWrapper className={slotCardClass}>
+      {/* 1. 当前阵容 — 1:1 Monster lineup-dialog__current-card */}
+      <section className="grid min-w-0 gap-[14px] rounded-[14px] border border-[var(--border-subtle)] bg-white p-[14px] shadow-[0_3px_12px_rgba(30,78,52,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-              游戏 1–6 号卡槽快照
+          <h3 className="m-0 text-[16px] font-bold leading-[1.4] text-[var(--accent-primary-hover)] dark:text-[var(--ink-primary)]">
+            当前阵容
+          </h3>
+          <div className="flex items-center gap-2">
+            <span className="text-[12px] text-[var(--ink-muted)]">
+              当前卡槽：{currentTeams ? `${currentTeams.active}号槽` : `${selectedSlot}号槽`}
             </span>
-            {currentTeams && (
-              <Badge tone="accent">当前激活：{currentTeams.active} 号槽</Badge>
-            )}
+            <button
+              type="button"
+              disabled={isSlotSyncing || isBusyApplying}
+              onClick={() => void handleManualSyncSlots()}
+              className="inline-flex h-7 items-center gap-1 rounded-[7px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] px-2.5 text-[11px] font-medium text-[var(--accent-primary)] transition-colors hover:bg-[var(--status-ok-soft)] disabled:opacity-45 cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${isSlotSyncing ? "animate-spin" : ""}`}
+              />
+              {isSlotSyncing ? "读取中..." : "同步游戏卡槽"}
+            </button>
           </div>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={isSlotSyncing || isBusyApplying}
-            onClick={() => void handleManualSyncSlots()}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isSlotSyncing ? "animate-spin" : ""}`}
-            />
-            {isSlotSyncing ? "读取中..." : "同步游戏卡槽"}
-          </Button>
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
-          {[1, 2, 3, 4, 5, 6].map((slot) => {
-            const snap = currentTeams?.items.find((t) => t.teamId === slot);
-            const active = selectedSlot === slot;
-            return (
-              <button
-                key={slot}
-                type="button"
-                onClick={() => setSelectedSlot(slot)}
-                className={`rounded-[10px] py-2 text-center text-[12px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-primary)] text-white"
-                    : "bg-[var(--surface-fill)] text-[var(--ink-primary)] hover:bg-[var(--surface-fill-hover)]"
-                }`}
-              >
-                <div>{slot} 号槽</div>
-                <div className="mt-0.5 text-[10px] opacity-80 tabular-nums">
-                  {snap ? `${snap.heroes.length} 武将` : "未同步"}
-                </div>
-              </button>
-            );
-          })}
-        </div>
+        <TeamFormationGrid snapshot={previewSnapshot} compact={compact} />
 
-        {activeSlotSnapshot && (
-          <div className="space-y-1.5 rounded-[10px] bg-[var(--surface-fill)]/55 p-2.5 text-[11px] font-mono">
-            <div className="flex flex-wrap gap-1.5">
-              {activeSlotSnapshot.heroes.length === 0 ? (
-                <span className="text-[var(--ink-muted)]">该卡槽暂无武将</span>
-              ) : (
-                activeSlotSnapshot.heroes.map((h) => (
-                  <Badge key={`${h.position}-${h.heroId}`} tone="neutral">
-                    位置 {h.position} · 武将 {h.heroId}
-                    {h.fish ? ` · 鱼灵 ${h.fish}` : ""}
-                    {h.pearls ? ` · 鱼珠 ${h.pearls.id}` : ""}
-                  </Badge>
-                ))
-              )}
+        {/* Save Current Lineup Button (Monster outlined status-ok) */}
+        <button
+          type="button"
+          disabled={createMutation.isPending || isBusyApplying}
+          onClick={() => setSaveFormOpen((v) => !v)}
+          className="flex h-[40px] w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--status-ok)] bg-white text-[13px] font-semibold text-[var(--status-ok)] transition-colors hover:bg-[var(--accent-primary-soft)] disabled:opacity-45 cursor-pointer dark:bg-transparent"
+        >
+          <CloudUpload className="h-4 w-4" />
+          <span>保存当前阵容</span>
+        </button>
+
+        {saveFormOpen && (
+          <div className="space-y-2.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-canvas)]">
+            <div className="grid grid-cols-6 gap-1">
+              {[1, 2, 3, 4, 5, 6].map((slot) => {
+                const isSelectedSlot = selectedSlot === slot;
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    onClick={() => setSelectedSlot(slot)}
+                    className={`h-8 rounded-[7px] border text-[11px] font-semibold transition-colors cursor-pointer ${
+                      isSelectedSlot
+                        ? "border-[var(--status-ok)] bg-[var(--accent-primary-soft)] text-[var(--status-ok)]"
+                        : "border-[var(--border-subtle)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--surface-tinted)]"
+                    }`}
+                  >
+                    {slot}号槽
+                  </button>
+                );
+              })}
             </div>
-            {(activeSlotSnapshot.toyId !== undefined ||
-              (activeSlotSnapshot.clubTech &&
-                Object.keys(activeSlotSnapshot.clubTech).length > 0)) && (
-              <div className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--ink-secondary)]">
-                {activeSlotSnapshot.toyId !== undefined && (
-                  <span>玩具 ID {activeSlotSnapshot.toyId}</span>
-                )}
-                {activeSlotSnapshot.clubTech &&
-                  Object.keys(activeSlotSnapshot.clubTech).length > 0 && (
-                    <span>
-                      俱乐部科技{" "}
-                      {Object.keys(activeSlotSnapshot.clubTech).length} 项已记录
-                    </span>
-                  )}
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder={`输入 ${selectedSlot} 号槽阵容名称（如：速度嘲讽吴）`}
+                className="flex-1 min-w-[140px] bg-white"
+              />
+              <select
+                aria-label="阵容场景"
+                value={scenario}
+                onChange={(e) =>
+                  setScenario(e.target.value as (typeof SCENARIO_OPTIONS)[number])
+                }
+                className="h-9 rounded-[8px] border border-[var(--border-strong)] bg-white px-2.5 text-[12px] text-[var(--ink-primary)]"
+              >
+                {SCENARIO_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+              <Button
+                type="button"
+                size="sm"
+                disabled={createMutation.isPending || isBusyApplying}
+                onClick={() => void handleSaveSlot()}
+              >
+                {createMutation.isPending ? "采集中..." : "确认保存"}
+              </Button>
+            </div>
           </div>
         )}
+      </section>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Input
-            value={newName}
-            onChange={(e) => setNewName(e.target.value)}
-            placeholder={`保存 ${selectedSlot} 号槽名称（如：盐场主力）`}
-            className="flex-1 min-w-[150px]"
-          />
-          <select
-            aria-label="阵容场景"
-            value={scenario}
-            onChange={(e) =>
-              setScenario(e.target.value as (typeof SCENARIO_OPTIONS)[number])
-            }
-            className="h-9 rounded-[10px] bg-[var(--surface-fill)] px-3 text-[12px] text-[var(--ink-primary)]"
-          >
-            {SCENARIO_OPTIONS.map((opt) => (
-              <option key={opt} value={opt}>
-                {opt}
-              </option>
-            ))}
-          </select>
-          <Button
-            type="button"
-            size="sm"
-            disabled={createMutation.isPending || isBusyApplying}
-            onClick={() => void handleSaveSlot()}
-          >
-            <Save className="h-3.5 w-3.5" />
-            {createMutation.isPending
-              ? "采集中..."
-              : `采集保存 ${selectedSlot} 号槽`}
-          </Button>
+      {/* 2. 已保存阵容 — 1:1 Monster lineup-dialog__workspace */}
+      <section className="grid min-w-0 gap-[12px]">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <h3 className="m-0 text-[16px] font-bold leading-[1.4] text-[var(--accent-primary-hover)] dark:text-[var(--ink-primary)]">
+            已保存阵容
+          </h3>
+          <span className="text-[12px] text-[var(--ink-muted)] tabular-nums">
+            共 {savedLineups.length} 套
+          </span>
         </div>
-      </SlotWrapper>
 
-      {/* 2. Saved Cloud Lineups + C1 Preview & Readback */}
-      <ListWrapper className={listCardClass}>
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3 text-[13px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-[var(--ink-primary)]">
-              已保存云端阵容 ({savedLineups.length})
-            </span>
-            <Button
+        {/* Slot Picker + Refresh Bar — 1:1 Monster custom mint trigger + 3-col grid picker */}
+        <div className="space-y-2.5">
+          <div className="flex min-w-0 items-stretch gap-[10px]">
+            <button
               type="button"
-              size="sm"
-              variant="ghost"
+              aria-expanded={slotPickerOpen}
+              aria-label="切换已保存阵容卡槽筛选"
+              onClick={() => setSlotPickerOpen((v) => !v)}
+              className={`flex min-h-[54px] min-w-0 flex-1 items-center justify-between gap-2.5 rounded-[10px] border px-3.5 py-2 text-left transition-all cursor-pointer ${
+                slotPickerOpen
+                  ? "border-[var(--status-ok)] bg-[var(--accent-primary-soft)] text-[var(--status-ok)] shadow-[0_2px_10px_rgba(0,140,96,0.1)]"
+                  : "border-[var(--border-strong)] bg-[var(--accent-primary-soft)] text-[var(--status-ok)] hover:bg-[var(--accent-primary-soft)]"
+              }`}
+            >
+              <div className="grid min-w-0 gap-[2px]">
+                <strong className="truncate text-[14px] font-bold leading-[1.3]">
+                  {slotFilter === "all" ? "全部卡槽" : `${slotFilter}号槽`}
+                </strong>
+                <small className="truncate text-[11px] font-normal text-[var(--ink-secondary)] tabular-nums">
+                  {filteredSavedLineups.length} 套阵容 · 点击切换卡槽
+                </small>
+              </div>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-[var(--status-ok)] transition-transform duration-200 ${
+                  slotPickerOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
               disabled={cloudQuery.isFetching || isBusyApplying}
               onClick={() => void cloudQuery.refetch()}
+              className="inline-flex w-[76px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-[10px] border border-[var(--border-strong)] bg-white px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-tinted)] disabled:opacity-45 cursor-pointer"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${cloudQuery.isFetching ? "animate-spin" : ""}`}
               />
-              刷新列表
-            </Button>
+              <span>刷新</span>
+            </button>
           </div>
-          <span className="text-[11px] text-[var(--ink-muted)]">
-            {CLOUD_LINEUP_RESTORE_NOTE}
-          </span>
+
+          {slotPickerOpen && (
+            <div className="rounded-[12px] border border-[var(--border-strong)] bg-white p-3 shadow-[0_8px_24px_rgba(30,78,52,0.08)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+              <div className="mb-2 flex items-center justify-between px-0.5 text-[12px]">
+                <span className="font-semibold text-[var(--accent-primary-hover)] dark:text-[var(--ink-primary)]">
+                  选择卡槽筛选
+                </span>
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  共 {savedLineups.length} 套已保存
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {(["all", 1, 2, 3, 4, 5, 6] as const).map((slotOption) => {
+                  const selected = slotFilter === slotOption;
+                  const count =
+                    slotOption === "all"
+                      ? savedLineups.length
+                      : savedLineups.filter(
+                          (item) => item.snapshot?.teamId === slotOption
+                        ).length;
+                  const isActiveSlot =
+                    slotOption !== "all" && currentTeams?.active === slotOption;
+                  return (
+                    <button
+                      key={String(slotOption)}
+                      type="button"
+                      onClick={() => {
+                        setSlotFilter(slotOption);
+                        setSlotPickerOpen(false);
+                      }}
+                      className={`relative flex min-h-[60px] flex-col justify-between rounded-[10px] border px-2.5 py-2 text-left transition-all cursor-pointer ${
+                        selected
+                          ? "border-[var(--status-ok)] bg-[var(--accent-primary-soft)] text-[var(--status-ok)] shadow-[0_2px_8px_rgba(0,140,96,0.12)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-tinted)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-tinted)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[13px] font-semibold">
+                          {slotOption === "all" ? "全部卡槽" : `${slotOption}号槽`}
+                        </span>
+                        {selected && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          {count} 套
+                        </span>
+                        {isActiveSlot && (
+                          <span className="rounded bg-[var(--status-ok)]/12 px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--status-ok)]">
+                            当前
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Preview Loading */}
         {reviewState.phase === "previewing" && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-4 py-4 space-y-2">
+          <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white px-4 py-4 space-y-2 shadow-[0_3px_12px_rgba(30,78,52,0.04)]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <span className="font-semibold text-[var(--ink-primary)]">
                 正在读取游戏卡槽并核验「{reviewState.selectedLineupName}」差异...
@@ -811,11 +1017,47 @@ export function CloudLineupWorkspace({
           </div>
         )}
 
+        {currentApplication && (
+          <div className="space-y-2" aria-live="polite">
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span>阵容执行回执 <code>{currentApplication.requestId}</code></span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => void checkApplication(currentApplication.requestId)}
+              >
+                查询回执
+              </Button>
+            </div>
+            {currentApplication.message && <Alert tone="warn">{currentApplication.message}</Alert>}
+            {currentApplication.receipt && (
+              <div className="space-y-1 text-[12px] text-[var(--ink-secondary)]">
+                <p>{({
+                  pending: "执行中",
+                  applied: "已回读确认",
+                  rejected: "发出前停止",
+                  unconfirmed: "结果需核对",
+                })[currentApplication.receipt.status]}</p>
+                {currentApplication.receipt.progress.confirmed.map((step, index) => (
+                  <p key={index}>已确认 · {formatLineupStepLabel(step)}</p>
+                ))}
+                {currentApplication.receipt.progress.unconfirmed && (
+                  <p>待核对 · {formatLineupStepLabel(currentApplication.receipt.progress.unconfirmed)}</p>
+                )}
+                {currentApplication.receipt.progress.remaining.map((step, index) => (
+                  <p key={index}>未执行 · {formatLineupStepLabel(step)}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Preview / Apply Error */}
         {(reviewState.phase === "preview_error" ||
           reviewState.phase === "apply_error") &&
           reviewState.error && (
-            <div className="border-b border-[var(--border-subtle)] px-4 py-3 space-y-2">
+            <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white px-4 py-3 space-y-2.5">
               <Alert
                 tone="danger"
                 title={
@@ -826,6 +1068,71 @@ export function CloudLineupWorkspace({
               >
                 {reviewState.error}
               </Alert>
+
+              {reviewState.phase === "apply_error" &&
+                reviewState.interruption &&
+                reviewState.interruption.roleId === role.id && (
+                  <div
+                    role="region"
+                    aria-label="云阵容中断步骤明细"
+                    className="rounded-[12px] border border-[var(--status-warn)]/45 bg-[var(--status-warn-soft)]/30 p-3 space-y-2 text-[12px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-semibold text-[var(--ink-primary)]">
+                        中途中断步骤核对（{reviewState.interruption.teamId} 号槽 · 已清空旧预览，不会自动续跑）
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--ink-muted)]">
+                        版本 {formatShanghaiDateTime(reviewState.interruption.updatedAt)}
+                      </span>
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-3 text-[11px]">
+                      <div className="rounded-[8px] bg-[var(--surface-panel)] p-2 space-y-1">
+                        <div className="font-semibold text-[var(--status-ok)]">
+                          已确认执行（{reviewState.interruption.confirmed.length}）
+                        </div>
+                        {reviewState.interruption.confirmed.length === 0 ? (
+                          <div className="text-[var(--ink-muted)]">无</div>
+                        ) : (
+                          <ol className="list-decimal pl-4 space-y-0.5 text-[var(--ink-primary)]">
+                            {reviewState.interruption.confirmed.map((step, i) => (
+                              <li key={`conf-${i}`}>{formatLineupStepLabel(step)}</li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+
+                      <div className="rounded-[8px] bg-[var(--surface-panel)] p-2 space-y-1">
+                        <div className="font-semibold text-[var(--status-danger)]">
+                          待核对步骤（{reviewState.interruption.unconfirmed ? 1 : 0}）
+                        </div>
+                        {reviewState.interruption.unconfirmed ? (
+                          <div className="font-medium text-[var(--ink-primary)]">
+                            {formatLineupStepLabel(reviewState.interruption.unconfirmed)}
+                          </div>
+                        ) : (
+                          <div className="text-[var(--ink-muted)]">无</div>
+                        )}
+                      </div>
+
+                      <div className="rounded-[8px] bg-[var(--surface-panel)] p-2 space-y-1">
+                        <div className="font-semibold text-[var(--ink-secondary)]">
+                          未执行步骤（{reviewState.interruption.remaining.length}）
+                        </div>
+                        {reviewState.interruption.remaining.length === 0 ? (
+                          <div className="text-[var(--ink-muted)]">无</div>
+                        ) : (
+                          <ol className="list-decimal pl-4 space-y-0.5 text-[var(--ink-secondary)]">
+                            {reviewState.interruption.remaining.map((step, i) => (
+                              <li key={`rem-${i}`}>{formatLineupStepLabel(step)}</li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
               <div className="flex flex-wrap items-center gap-2">
                 {reviewState.phase === "preview_error" &&
                   selectedLineupInList?.snapshot && (
@@ -862,7 +1169,7 @@ export function CloudLineupWorkspace({
 
         {/* Applying in-progress */}
         {reviewState.phase === "applying" && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-4 py-4 space-y-1.5">
+          <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white px-4 py-4 space-y-1.5">
             <div className="flex items-center gap-2 text-[12px] font-semibold text-[var(--ink-primary)]">
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent-primary)]" />
               <span>
@@ -877,7 +1184,7 @@ export function CloudLineupWorkspace({
 
         {/* Active Preview Panel */}
         {matchedPreview && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-4 py-3.5 space-y-3">
+          <div className="rounded-[14px] border border-[var(--border-strong)] bg-white px-4 py-3.5 space-y-3 shadow-[0_3px_12px_rgba(30,78,52,0.06)]">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <Eye className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
@@ -920,8 +1227,104 @@ export function CloudLineupWorkspace({
               compact={compact}
             />
 
+            {researchCandidates.length > 0 && (
+              <section aria-label="科技单项升级候选" className="space-y-2">
+                <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                  科技单项升级候选
+                </div>
+                <p className="text-[11px] text-[var(--ink-secondary)]">
+                  阵容应用只比较科技。升一级需单独预览实时费用并确认。
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {researchCandidates.map((candidate) => {
+                    const selected =
+                      activeResearch?.researchId === candidate.researchId;
+                    return (
+                      <Button
+                        key={candidate.researchId}
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        aria-expanded={selected}
+                        onClick={() => {
+                          setManualOpsOpen(false);
+                          setResearchSelection(
+                            selected ? null : { preview: matchedPreview, candidate }
+                          );
+                        }}
+                      >
+                        {formatLegionTechLabel(candidate.researchId)} · Lv.
+                        {candidate.currentLevel} → Lv.{candidate.savedLevel}
+                      </Button>
+                    );
+                  })}
+                </div>
+                {activeResearch && (
+                  <GameOperationWorkbench
+                    key={`${role.id}:${matchedPreview.previewHash}:${activeResearch.researchId}`}
+                    role={role}
+                    lineupResearch={activeResearch}
+                    title="科技单项升级"
+                    compact
+                  />
+                )}
+              </section>
+            )}
+
+            {/* Server-ordered execution steps */}
+            {matchedPreview.steps && matchedPreview.steps.length > 0 && (
+              <div
+                role="region"
+                aria-label="服务端预计执行顺序"
+                className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3 space-y-2 text-[12px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    服务端执行顺序（共 {matchedPreview.steps.length} 步）
+                  </span>
+                  <span className="text-[11px] text-[var(--ink-muted)]">
+                    区分站位步骤与勾选后才会执行的资产装配步骤
+                  </span>
+                </div>
+                <ol className="space-y-1 text-[11px]">
+                  {matchedPreview.steps.map((step, idx) => {
+                    const isAsset = isOptionalAssetLineupStep(step);
+                    return (
+                      <li
+                        key={`step-${idx}-${step.operation}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--surface-panel)] px-2.5 py-1.5"
+                      >
+                        <span className="text-[var(--ink-primary)]">
+                          <span className="mr-1.5 font-mono text-[var(--ink-muted)]">
+                            {idx + 1}.
+                          </span>
+                          {formatLineupStepLabel(step)}
+                        </span>
+                        <Badge
+                          tone={
+                            isAsset
+                              ? reviewState.restoreAssets
+                                ? "accent"
+                                : "neutral"
+                              : "ok"
+                          }
+                          className="text-[10px]"
+                        >
+                          {isAsset
+                            ? reviewState.restoreAssets
+                              ? "可选装配（已勾选执行）"
+                              : "可选装配（勾选后执行）"
+                            : "站位步骤"}
+                        </Badge>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+            )}
+
             {/* Planned Operations + Explicit Restore Checkbox */}
-            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3 space-y-2.5">
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-3 space-y-2.5">
               <div className="text-[11px] text-[var(--ink-secondary)]">
                 {plannedOps && plannedOps.totalCount > 0 ? (
                   <span>
@@ -933,7 +1336,7 @@ export function CloudLineupWorkspace({
                   </span>
                 ) : (
                   <span>
-                    当前没有可自动执行的资产装配项（不勾选仅切换卡槽与调整站位；装备、赐福、科技仅比对，被占用/未拥有/无法核实项不会自动拆卸或变更）。
+                    暂无可恢复的资产。可以切换卡槽或调整站位。
                   </span>
                 )}
               </div>
@@ -954,10 +1357,10 @@ export function CloudLineupWorkspace({
                   onChange={(e) =>
                     controllerRef.current?.setRestoreAssets(e.target.checked)
                   }
-                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent-primary)] cursor-pointer disabled:cursor-not-allowed"
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--status-ok)] cursor-pointer disabled:cursor-not-allowed"
                 />
                 <span className="leading-5">
-                  同时装配已核验的可选资产（默认关闭；仅切换已拥有玩具及空闲鱼灵/鱼珠，不自动拆卸占用资产、不重置装备/赐福/科技）
+                  同时恢复已核验的可选资产（默认关闭）。水晶或洗练切面作用于武将，会反映到使用该武将的其他卡槽。
                 </span>
               </label>
 
@@ -968,7 +1371,10 @@ export function CloudLineupWorkspace({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={!matchedPreview.canApply || isBusyApplying || isSlotSyncing}
+                  disabled={
+                    !matchedPreview.canApply || isBusyApplying || isSlotSyncing ||
+                    currentApplication?.receipt?.status === "pending"
+                  }
                   onClick={handleConfirmApply}
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
@@ -983,7 +1389,7 @@ export function CloudLineupWorkspace({
 
         {/* Post-Apply Readback Panel */}
         {matchedApplyResult && applyOutcome && (
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-4 py-3.5 space-y-3">
+          <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white px-4 py-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {applyOutcome.hasReadbackFailureOrStop ||
@@ -1043,100 +1449,127 @@ export function CloudLineupWorkspace({
           </div>
         )}
 
-        {/* Saved Cloud Lineups List */}
+        <FullLineupRestore state={fullRestore} />
+        {/* Saved Cloud Lineups Cards */}
         {cloudQuery.isPending ? (
-          <div className="p-6 text-center text-xs text-[var(--ink-muted)]">
+          <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-xs text-[var(--ink-muted)]">
             正在读取服务端云端阵容...
           </div>
-        ) : savedLineups.length === 0 ? (
-          <div className="p-6 text-center text-xs text-[var(--ink-secondary)]">
-            暂无云端阵容，请在上方选择卡槽并点击「采集保存」。
+        ) : filteredSavedLineups.length === 0 ? (
+          <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-xs text-[var(--ink-muted)]">
+            暂无已保存阵容，点击上方「保存当前阵容」即可保存当前卡槽。
           </div>
         ) : (
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {savedLineups.map((item) => {
+          <div className="grid min-w-0 gap-[14px]">
+            {filteredSavedLineups.map((item) => {
               const isSelected = reviewState.selectedLineupId === item.id;
               const isPreviewingThis =
                 reviewState.phase === "previewing" && isSelected;
+              const matchesActiveSlot =
+                item.snapshot !== null &&
+                currentTeams?.active === item.snapshot.teamId;
               return (
-                <div
+                <article
                   key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-4 py-3"
+                  className={`grid min-w-0 max-w-full gap-[14px] rounded-[14px] border bg-white p-[14px] shadow-[0_3px_12px_rgba(30,78,52,0.04)] transition-colors dark:bg-[var(--surface-panel)] ${
+                    isSelected
+                      ? "border-[var(--status-ok)]"
+                      : "border-[var(--border-subtle)] dark:border-[var(--border-subtle)]"
+                  }`}
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    {renamingId === item.id ? (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Input
-                          value={renameText}
-                          onChange={(e) => setRenameText(e.target.value)}
-                          className="h-8 w-44 text-xs"
-                        />
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={renameMutation.isPending}
-                          onClick={() => void handleRename(item.id)}
-                        >
-                          确定
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => setRenamingId(null)}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-semibold text-[var(--ink-primary)] break-all">
-                          {item.name}
-                        </span>
-                        <Badge tone="accent">{item.scenario}</Badge>
-                        {item.snapshot ? (
-                          <Badge tone="ok">
-                            {item.snapshot.teamId} 号槽快照
-                          </Badge>
-                        ) : (
-                          <Badge tone="neutral">手工草稿（不可应用）</Badge>
-                        )}
-                      </div>
-                    )}
-                    <div className="font-mono text-[11px] text-[var(--ink-muted)]">
-                      {item.snapshot
-                        ? `武将 ${item.snapshot.heroes.length} 名 · 更新于 ${formatShanghaiDateTime(item.updatedAt)}`
-                        : `槽位 ${item.slots.length} 项（无游戏快照） · 更新于 ${formatShanghaiDateTime(item.updatedAt)}`}
+                  {/* Card Header */}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {renamingId === item.id ? (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Input
+                            value={renameText}
+                            onChange={(e) => setRenameText(e.target.value)}
+                            className="h-8 w-44 text-xs"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={renameMutation.isPending}
+                            onClick={() => void handleRename(item.id)}
+                          >
+                            确定
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setRenamingId(null)}
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                          <h4 className="m-0 text-[15px] font-bold leading-[1.4] text-[var(--accent-primary-hover)] break-all dark:text-[var(--ink-primary)]">
+                            {item.name}
+                          </h4>
+                          {item.snapshot ? (
+                            <span className="rounded-[5px] bg-[var(--surface-tinted)] px-[7px] py-[2px] text-[11px] leading-[1.5] text-[var(--ink-muted)]">
+                              {item.snapshot.teamId}号槽
+                            </span>
+                          ) : (
+                            <span className="rounded-[5px] bg-[var(--surface-tinted)] px-[7px] py-[2px] text-[11px] leading-[1.5] text-[var(--ink-muted)]">
+                              手工草稿（不可应用）
+                            </span>
+                          )}
+                          {matchesActiveSlot && (
+                            <span className="rounded-[5px] bg-[var(--status-ok-soft)] px-[7px] py-[2px] text-[11px] leading-[1.5] text-[var(--status-ok)]">
+                              当前激活槽
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
+                    <span className="shrink-0 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {formatShanghaiDateTime(item.updatedAt)}
+                    </span>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1">
+                  {/* Formation Visual Body */}
+                  {item.snapshot ? (
+                    <TeamFormationGrid snapshot={item.snapshot} compact />
+                  ) : (
+                    <DraftSlotsGrid slots={item.slots} />
+                  )}
+
+                  {item.snapshot && confirmDeleteId !== item.id && (
+                    <Button className="w-full" size="sm"
+                      disabled={isBusyApplying || isSlotSyncing || reviewState.phase === "previewing" || currentApplication?.receipt?.status === "pending"}
+                      onClick={() => {
+                        controllerRef.current?.invalidateLineup(item.id, "已切换到整套阵容核对");
+                        void fullRestore.prepare(item);
+                      }}>应用整套阵容</Button>
+                  )}
+                  {/* Card Footer Action Bar */}
+                  <div className="grid grid-cols-3 gap-[6px] border-t border-[var(--border-subtle)] pt-[12px]">
                     {confirmDeleteId === item.id ? (
                       <>
-                        <Button
+                        <button
                           type="button"
-                          size="sm"
-                          variant="ghost"
                           onClick={() => setConfirmDeleteId(null)}
+                          className="inline-flex h-[38px] items-center justify-center rounded-[8px] border border-[var(--border-strong)] bg-white text-[12px] font-medium text-[var(--ink-secondary)] cursor-pointer"
                         >
                           取消
-                        </Button>
-                        <Button
+                        </button>
+                        <button
                           type="button"
-                          size="sm"
-                          variant="danger"
                           disabled={deleteMutation.isPending}
                           onClick={() => void handleDelete(item)}
+                          className="col-span-2 inline-flex h-[38px] items-center justify-center rounded-[8px] bg-[var(--status-danger)] text-[12px] font-semibold text-white cursor-pointer disabled:opacity-45"
                         >
                           确认删除
-                        </Button>
+                        </button>
                       </>
                     ) : (
                       <>
-                        <Button
+                        <button
                           type="button"
-                          size="sm"
-                          variant={isSelected ? "primary" : "secondary"}
                           disabled={
                             !item.snapshot ||
                             isBusyApplying ||
@@ -1144,46 +1577,91 @@ export function CloudLineupWorkspace({
                             isSlotSyncing
                           }
                           onClick={() => handleRequestPreview(item)}
+                          className="inline-flex h-[38px] items-center justify-center gap-1 rounded-[8px] bg-[var(--status-ok)] px-2 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 cursor-pointer"
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          {!item.snapshot
-                            ? "不可应用"
-                            : isPreviewingThis
-                              ? "预览中..."
-                              : "预览差异"}
-                        </Button>
-                        <Button
+                          <span>
+                            {!item.snapshot
+                              ? "不可应用"
+                              : isPreviewingThis
+                                ? "预览中..."
+                                : "预览差异"}
+                          </span>
+                        </button>
+                        <button
                           type="button"
-                          size="sm"
-                          variant="ghost"
                           aria-label="重命名"
                           disabled={isBusyApplying}
                           onClick={() => {
                             setRenamingId(item.id);
                             setRenameText(item.name);
                           }}
+                          className="inline-flex h-[38px] items-center justify-center gap-1 rounded-[8px] border border-[var(--border-strong)] bg-white px-2 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-tinted)] disabled:opacity-45 cursor-pointer"
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
+                          <span>重命名</span>
+                        </button>
+                        <button
                           type="button"
-                          size="sm"
-                          variant="ghost"
                           aria-label="删除"
                           disabled={deleteMutation.isPending || isBusyApplying}
                           onClick={() => setConfirmDeleteId(item.id)}
+                          className="inline-flex h-[38px] items-center justify-center gap-1 rounded-[8px] border border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] px-2 text-[12px] font-medium text-[var(--status-danger)] transition-colors hover:bg-[var(--status-danger-soft)] disabled:opacity-45 cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--status-danger)]" />
-                        </Button>
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>删除</span>
+                        </button>
                       </>
                     )}
                   </div>
-                </div>
+                </article>
               );
             })}
           </div>
         )}
-      </ListWrapper>
+      </section>
+
+      {/* Independent entry for hero/equipment/pearl manual operations (never triggered by lineup switch) */}
+      <section className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-3.5 space-y-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--accent-primary-hover)] dark:text-[var(--ink-primary)]">
+              <Wrench className="h-3.5 w-3.5 text-[var(--status-ok)] dark:text-[var(--accent-primary)]" />
+              <span>独立入口：武将、装备与鱼珠手动操作</span>
+            </div>
+            <p className="text-[11px] text-[var(--ink-secondary)] dark:text-[var(--ink-muted)]">
+              「应用整套阵容」按快照分阶段恢复。只调站位或单独装配可用「预览差异」，其他单项操作可在下方分别核对。
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            aria-expanded={manualOpsOpen}
+            onClick={() => {
+              setResearchSelection(null);
+              setManualOpsOpen((v) => !v);
+            }}
+          >
+            {manualOpsOpen ? "收起手动操作" : "展开武将/装备/鱼珠操作"}
+          </Button>
+        </div>
+
+        {manualOpsOpen && (
+          <GameOperationWorkbench
+            role={role}
+            allowedGroups={["heroes", "equipment_pearls"]}
+            defaultKind="book.upgrade"
+            title="武将图鉴与装备鱼珠手动操作"
+            compact
+          />
+        )}
+      </section>
+
+      {/* Understated Safety Footnote */}
+      <p className="m-0 px-0.5 text-[11px] leading-[1.6] text-[var(--ink-muted)]">
+        {CLOUD_LINEUP_CONNECT_WARNING} {CLOUD_LINEUP_RESTORE_NOTE}
+      </p>
 
       {onClose && (
         <div className="flex justify-end border-t border-[var(--border-subtle)] pt-3">

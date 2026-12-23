@@ -1,23 +1,32 @@
-import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Link,
+  NavLink,
+  Outlet,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Bell,
   Bot,
-  ChevronLeft,
-  ChevronRight,
+  FileText,
   Gamepad2,
   KeyRound,
   LogOut,
-  Menu,
-  Radio,
+  Megaphone,
+  MoreHorizontal,
+  Settings,
   Shield,
+  Ticket,
   UserCog,
+  Users,
   Wrench,
   X,
 } from "lucide-react";
 import type { RoleSummary, TaskLogEntry } from "@xyzw/contracts";
 import { Alert } from "@/components/ui/Alert";
-import { Badge } from "@/components/ui/Badge";
 import { BrandMark } from "@/components/ui/BrandMark";
 import { Button } from "@/components/ui/Button";
 import { cn } from "@/lib/cn";
@@ -34,111 +43,77 @@ import { useAuthStore } from "@/stores/auth.store";
 import { useWorkspaceStore } from "@/stores/workspace.store";
 import { useLogoutMutation } from "@/features/auth/api";
 import { H5GameHost } from "@/features/game/components/H5GameHost";
+import { AnnouncementDialog } from "@/features/tokens/components/AnnouncementDialog";
+import { ProfileSettingsModal } from "@/features/account/components/ProfileSettingsModal";
 
-interface NavItem {
+interface TopNavItem {
+  id: string;
   to: string;
   label: string;
   shortLabel: string;
   icon: typeof KeyRound;
+  match: (pathname: string, searchParams: URLSearchParams) => boolean;
 }
-
-interface NavGroup {
-  title: string;
-  items: NavItem[];
-}
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    title: "工作台",
-    items: [
-      {
-        to: "/workspace/tokens",
-        label: "角色与 Token",
-        shortLabel: "角色",
-        icon: KeyRound,
-      },
-      {
-        to: "/workspace/game",
-        label: "游戏助手",
-        shortLabel: "助手",
-        icon: Gamepad2,
-      },
-      {
-        to: "/workspace/task-control",
-        label: "任务调度",
-        shortLabel: "调度",
-        icon: Bot,
-      },
-    ],
-  },
-  {
-    title: "账户与系统",
-    items: [
-      {
-        to: "/workspace/account",
-        label: "个人与安全",
-        shortLabel: "设置",
-        icon: UserCog,
-      },
-      {
-        to: "/workspace/admin",
-        label: "系统后台",
-        shortLabel: "后台",
-        icon: Shield,
-      },
-    ],
-  },
-];
-
-const MOBILE_BOTTOM_TABS: NavItem[] = [
-  NAV_GROUPS[0]!.items[0]!,
-  NAV_GROUPS[0]!.items[1]!,
-  NAV_GROUPS[0]!.items[2]!,
-  NAV_GROUPS[1]!.items[0]!,
-];
-
-const ROUTE_TITLES: Record<string, string> = {
-  "/workspace/tokens": "角色与 Token",
-  "/workspace/game": "游戏助手",
-  "/workspace/task-control": "任务调度",
-  "/workspace/account": "个人与安全",
-  "/workspace/admin": "系统后台",
-};
 
 const WS_STATUS_META: Record<
   WsConnectionStatus,
-  { label: string; tone: "ok" | "warn" | "neutral" }
+  { label: string; dotClass: string }
 > = {
-  connected: { label: "已连接", tone: "ok" },
-  connecting: { label: "连接中", tone: "warn" },
-  disconnected: { label: "未连接", tone: "neutral" },
+  connected: { label: "实时通道已连接", dotClass: "bg-[var(--status-ok-fill)]" },
+  connecting: {
+    label: "实时通道连接中",
+    dotClass: "bg-[var(--status-warn)] animate-pulse",
+  },
+  disconnected: { label: "实时通道未连接", dotClass: "bg-[var(--ink-muted)]" },
 };
 
 export function WorkspaceLayout() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const user = useAuthStore((state) => state.user);
   const logoutMutation = useLogoutMutation();
-  const {
-    sidebarCollapsed,
-    toggleSidebar,
-    mobileMenuOpen,
-    setMobileMenuOpen,
-    setActiveRole,
-  } = useWorkspaceStore();
+  const { setActiveRole } = useWorkspaceStore();
 
   const maintenanceQuery = useMaintenanceQuery();
   const protocolStatusQuery = useProtocolStatusQuery(Boolean(user));
   const [wsStatus, setWsStatus] = useState<WsConnectionStatus>(() =>
     realtimeWsClient.getStatus()
   );
+  const [announcementOpen, setAnnouncementOpen] = useState(false);
+  const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
 
-  const pageTitle = location.pathname.startsWith("/workspace/settings/")
-    ? "任务设置"
-    : location.pathname.startsWith("/workspace/game/")
-      ? "H5 游戏"
-      : (ROUTE_TITLES[location.pathname] ?? "工作台");
+  const isAdmin = user?.role === "admin";
+
+  // Support Monster-style URL dialog triggers (?dialog=settings | ?dialog=announcement)
+  useEffect(() => {
+    const dialogParam = searchParams.get("dialog");
+    if (dialogParam === "settings") {
+      setProfileSettingsOpen(true);
+    } else if (dialogParam === "announcement") {
+      setAnnouncementOpen(true);
+    }
+  }, [searchParams]);
+
+  const handleAnnouncementOpenChange = (open: boolean) => {
+    setAnnouncementOpen(open);
+    if (!open && searchParams.get("dialog") === "announcement") {
+      const next = new URLSearchParams(searchParams);
+      next.delete("dialog");
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const handleProfileSettingsOpenChange = (open: boolean) => {
+    setProfileSettingsOpen(open);
+    if (!open && searchParams.get("dialog") === "settings") {
+      const next = new URLSearchParams(searchParams);
+      next.delete("dialog");
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -245,259 +220,454 @@ export function WorkspaceLayout() {
     }
   }, [maintenance?.enabled, user, location.pathname, navigate]);
 
+  // Monster-style horizontal desktop nav items ordered by role & capability
+  const topNavItems = useMemo<TopNavItem[]>(() => {
+    const items: TopNavItem[] = [];
+    if (isAdmin) {
+      items.push({
+        id: "admin-users",
+        to: "/workspace/admin?tab=users",
+        label: "用户管理",
+        shortLabel: "用户",
+        icon: Users,
+        match: (p, sp) =>
+          p === "/workspace/admin" && (!sp.get("tab") || sp.get("tab") === "users"),
+      });
+    }
+    items.push({
+      id: "roles",
+      to: "/workspace/tokens",
+      label: "角色管理",
+      shortLabel: "角色管理",
+      icon: KeyRound,
+      match: (p) =>
+        p === "/workspace/tokens" || p.startsWith("/workspace/settings/"),
+    });
+    if (isAdmin) {
+      items.push(
+        {
+          id: "admin-ops",
+          to: "/workspace/admin?tab=ops",
+          label: "公告模块",
+          shortLabel: "公告",
+          icon: Megaphone,
+          match: (p, sp) =>
+            p === "/workspace/admin" && sp.get("tab") === "ops",
+        },
+        {
+          id: "admin-codes",
+          to: "/workspace/admin?tab=codes",
+          label: "卡密系统",
+          shortLabel: "卡密",
+          icon: Ticket,
+          match: (p, sp) =>
+            p === "/workspace/admin" && sp.get("tab") === "codes",
+        },
+        {
+          id: "admin-logs",
+          to: "/workspace/admin?tab=logs",
+          label: "操作日志",
+          shortLabel: "日志",
+          icon: FileText,
+          match: (p, sp) =>
+            p === "/workspace/admin" && sp.get("tab") === "logs",
+        }
+      );
+    }
+    items.push(
+      {
+        id: "game",
+        to: "/workspace/game",
+        label: "游戏助手",
+        shortLabel: "游戏助手",
+        icon: Gamepad2,
+        match: (p) =>
+          p === "/workspace/game" || p.startsWith("/workspace/game/"),
+      },
+      {
+        id: "task-control",
+        to: "/workspace/task-control",
+        label: "任务调度",
+        shortLabel: "任务调度",
+        icon: Bot,
+        match: (p) => p === "/workspace/task-control",
+      }
+    );
+    return items;
+  }, [isAdmin]);
+
   const protocolReady = protocolStatusQuery.data?.status === "ready";
   const wsMeta = WS_STATUS_META[wsStatus];
+  const avatarChar = (user?.username ?? "U").trim().slice(0, 1).toUpperCase();
+  const isTokensWorkbench = location.pathname === "/workspace/tokens";
 
-  const renderSidebarBody = (compact: boolean) => (
-    <div className="flex h-full flex-col">
-      <div
-        className={cn(
-          "flex h-14 shrink-0 items-center px-3.5",
-          compact ? "justify-center" : "justify-between"
-        )}
-      >
-        <Link
-          to="/"
-          className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] no-underline"
-        >
-          <BrandMark size="sm" />
-          {!compact && <span>XYZW</span>}
-        </Link>
-        {!compact && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleSidebar}
-            className="hidden lg:inline-flex"
-            aria-label="收起侧边栏"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-        )}
-      </div>
+  const handleLogout = () => {
+    logoutMutation.mutate(undefined, {
+      onSettled: () => navigate("/login"),
+    });
+  };
 
-      <nav
-        className="flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 py-2"
-        aria-label="主导航"
-      >
-        {NAV_GROUPS.map((group) => (
-          <div key={group.title}>
-            {!compact && (
-              <div className="mb-1.5 px-3 text-[11px] font-semibold text-[var(--ink-muted)]">
-                {group.title}
-              </div>
-            )}
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
+  return (
+    <div className="flex min-h-dvh flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+      {/* Monster Desktop & Mobile Top Navigation Header */}
+      <header className="pt-safe sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-5 lg:px-6">
+          {/* Left: Brand + Desktop Horizontal Nav Tabs */}
+          <div className="flex min-w-0 items-center gap-4 lg:gap-6">
+            <Link
+              to="/workspace/tokens"
+              aria-label="进入角色管理"
+              className="flex shrink-0 items-center gap-2 text-[15px] font-bold tracking-[-0.02em] text-[var(--ink-primary)] no-underline"
+            >
+              <BrandMark size="sm" />
+              <span>XYZW 助手</span>
+            </Link>
+
+            <nav
+              aria-label="主导航"
+              className="hidden h-14 items-center gap-1 overflow-x-auto no-scrollbar md:flex"
+            >
+              {topNavItems.map((item) => {
+                const active = item.match(location.pathname, searchParams);
                 return (
-                  <NavLink
-                    key={item.to}
+                  <Link
+                    key={item.id}
                     to={item.to}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={({ isActive }) =>
-                      cn(
-                        "flex min-h-11 items-center gap-2.5 rounded-[10px] px-3 text-[14px] transition-[background-color,color,transform] duration-150 active:scale-[0.98] no-underline lg:min-h-9 lg:text-[13.5px]",
-                        compact && "justify-center px-0",
-                        isActive
-                          ? "bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)]"
-                          : "font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-fill)] hover:text-[var(--ink-primary)]"
-                      )
-                    }
-                    title={compact ? item.label : undefined}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "relative flex h-14 shrink-0 items-center px-3 text-[13.5px] transition-colors no-underline",
+                      active
+                        ? "font-semibold text-[var(--accent-primary)]"
+                        : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                    )}
                   >
-                    <Icon className="h-[17px] w-[17px] shrink-0" />
-                    {!compact && <span className="truncate">{item.label}</span>}
-                  </NavLink>
+                    <span>{item.label}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-2.5 bottom-0 h-[2.5px] rounded-full bg-[var(--accent-primary)]"
+                      />
+                    )}
+                  </Link>
                 );
               })}
-            </div>
+            </nav>
           </div>
-        ))}
-      </nav>
 
-      {/* Non-critical status footer only (sidebars.md › Desktop: avoid critical actions at bottom) */}
-      <div className="p-3 pb-safe">
-        {compact ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={toggleSidebar}
-            className="mx-auto flex"
-            aria-label="展开侧边栏"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
-        ) : (
-          <div className="space-y-1.5 rounded-[11px] bg-[var(--surface-fill)] px-3 py-2 text-[12px]">
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--ink-secondary)]">协议适配</span>
-              <Badge tone={protocolReady ? "ok" : "neutral"}>
-                {protocolStatusQuery.isPending
+          {/* Right: Status Dot + Settings Gear + Announcement + User Badge + Logout */}
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Subtle real-time status indicator (Desktop) */}
+            <div
+              title={`${wsMeta.label} · 协议适配：${
+                protocolStatusQuery.isPending
                   ? "检测中"
                   : protocolReady
                     ? "配置就绪"
-                    : "未配置"}
-              </Badge>
+                    : "未配置"
+              }`}
+              className="hidden items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] xl:inline-flex"
+            >
+              <span
+                className={cn("h-2 w-2 rounded-full", wsMeta.dotClass)}
+                aria-hidden="true"
+              />
+              <span>{protocolReady ? "已就绪" : "待配置"}</span>
             </div>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1 text-[var(--ink-secondary)]">
-                <Radio className="h-3 w-3" />
-                实时通道
-              </span>
-              <Badge tone={wsMeta.tone}>{wsMeta.label}</Badge>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
 
-  return (
-    <div className="flex min-h-dvh bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
-      {/* Desktop Floating Liquid Glass Sidebar */}
-      <aside
+            {/* Desktop Settings Gear Button -> Opens Profile Settings Modal */}
+            <button
+              type="button"
+              aria-label="设置"
+              title="个人设置"
+              onClick={() => setProfileSettingsOpen(true)}
+              className="hidden h-9 w-9 items-center justify-center rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-primary)]/45 hover:bg-[var(--surface-fill)] hover:text-[var(--accent-primary)] md:inline-flex cursor-pointer"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+
+            {/* Desktop Announcement Button -> Opens Right Drawer */}
+            <button
+              type="button"
+              aria-label="打开公告"
+              onClick={() => setAnnouncementOpen(true)}
+              className="hidden h-9 items-center gap-1.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-3 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-primary)]/45 hover:bg-[var(--surface-fill)] hover:text-[var(--accent-primary)] md:inline-flex cursor-pointer"
+            >
+              <Bell className="h-3.5 w-3.5 text-[var(--ink-secondary)]" />
+              <span>公告</span>
+            </button>
+
+            {/* User Identity Chip */}
+            {user && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setProfileSettingsOpen(true)}
+                  className="hidden items-center gap-2 rounded-full px-1.5 py-1 text-left transition-colors hover:bg-[var(--surface-fill)] md:inline-flex cursor-pointer"
+                  aria-label="打开个人设置"
+                >
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[13px] font-bold text-white">
+                    {avatarChar}
+                  </span>
+                  <span className="hidden min-w-0 leading-tight lg:block">
+                    <span className="block max-w-[110px] truncate text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                      {user.username}
+                    </span>
+                    <span className="block text-[10.5px] font-medium text-[var(--accent-primary)]">
+                      {isAdmin ? "超级管理员" : "普通用户"}
+                    </span>
+                  </span>
+                </button>
+
+                <Link
+                  to="/workspace/account"
+                  aria-label="个人中心"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent-primary)] text-[13px] font-bold text-white no-underline md:hidden"
+                >
+                  {avatarChar}
+                </Link>
+              </>
+            )}
+
+            {/* Logout Pill Button (Monster soft red border style) */}
+            <button
+              type="button"
+              disabled={logoutMutation.isPending}
+              aria-label="退出登录"
+              onClick={handleLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)]/70 px-3 text-[12.5px] font-medium text-[var(--status-danger)] transition-colors hover:bg-[var(--status-danger-soft)] disabled:opacity-50 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>退出</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Workspace */}
+      <main
         className={cn(
-          "hidden shrink-0 p-3 pr-0 transition-[width] duration-200 ease-out lg:block",
-          sidebarCollapsed ? "w-[84px]" : "w-[252px]"
+          "mx-auto w-full flex-1 px-3 py-4 pb-24 sm:px-5 lg:px-6 lg:pb-8",
+          isTokensWorkbench ? "max-w-[1440px]" : "max-w-[1280px]"
         )}
       >
-        <div className="liquid-glass sticky top-3 h-[calc(100dvh-1.5rem)] overflow-hidden rounded-[20px]">
-          {renderSidebarBody(sidebarCollapsed)}
-        </div>
-      </aside>
+        {maintenance?.enabled && user?.role === "admin" && (
+          <div className="mb-4">
+            <Alert
+              tone="warn"
+              title={`全局维护模式已开启 · ${maintenance.title}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {maintenance.message}
+                  （普通业务接口当前返回 503，仅管理员后台可用）
+                </span>
+                {location.pathname !== "/workspace/admin" && (
+                  <Button variant="secondary" size="sm" asChild>
+                    <Link to="/workspace/admin?tab=system" className="no-underline">
+                      <Wrench className="h-3.5 w-3.5" />
+                      前往关闭维护
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            </Alert>
+          </div>
+        )}
+        <Outlet />
+      </main>
 
-      {/* Mobile Full Navigation Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
+      {/* Monster Mobile Bottom Tab Bar (<= 768px / md:hidden) */}
+      <nav
+        aria-label="移动端底部导航"
+        className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--surface-panel)]/95 backdrop-blur-md md:hidden"
+      >
+        <div
+          className={cn(
+            "mx-auto grid max-w-[540px] px-1 py-1",
+            isAdmin ? "grid-cols-5" : "grid-cols-4"
+          )}
+        >
+          {isAdmin && (
+            <Link
+              to="/workspace/admin?tab=users"
+              className={cn(
+                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
+                location.pathname === "/workspace/admin" &&
+                  (!searchParams.get("tab") ||
+                    searchParams.get("tab") === "users")
+                  ? "text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--ink-secondary)]"
+              )}
+            >
+              <Users className="h-[19px] w-[19px]" />
+              <span>用户管理</span>
+            </Link>
+          )}
+          <NavLink
+            to="/workspace/tokens"
+            className={({ isActive }) =>
+              cn(
+                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
+                isActive || location.pathname.startsWith("/workspace/settings/")
+                  ? "text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--ink-secondary)]"
+              )
+            }
+          >
+            <KeyRound className="h-[19px] w-[19px]" />
+            <span>角色管理</span>
+          </NavLink>
+          <NavLink
+            to="/workspace/game"
+            className={({ isActive }) =>
+              cn(
+                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
+                isActive
+                  ? "text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--ink-secondary)]"
+              )
+            }
+          >
+            <Gamepad2 className="h-[19px] w-[19px]" />
+            <span>游戏助手</span>
+          </NavLink>
+          <NavLink
+            to="/workspace/task-control"
+            className={({ isActive }) =>
+              cn(
+                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
+                isActive
+                  ? "text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--ink-secondary)]"
+              )
+            }
+          >
+            <Bot className="h-[19px] w-[19px]" />
+            <span>任务调度</span>
+          </NavLink>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen(true)}
+              className={cn(
+                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium cursor-pointer",
+                location.pathname === "/workspace/account" ||
+                  (location.pathname === "/workspace/admin" &&
+                    Boolean(searchParams.get("tab")) &&
+                    searchParams.get("tab") !== "users")
+                  ? "text-[var(--accent-primary)] font-semibold"
+                  : "text-[var(--ink-secondary)]"
+              )}
+            >
+              <MoreHorizontal className="h-[19px] w-[19px]" />
+              <span>更多</span>
+            </button>
+          ) : (
+            <NavLink
+              to="/workspace/account"
+              className={({ isActive }) =>
+                cn(
+                  "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
+                  isActive
+                    ? "text-[var(--accent-primary)] font-semibold"
+                    : "text-[var(--ink-secondary)]"
+                )
+              }
+            >
+              <UserCog className="h-[19px] w-[19px]" />
+              <span>个人中心</span>
+            </NavLink>
+          )}
+        </div>
+      </nav>
+
+      {/* Mobile More Action Sheet (Monster-style overflow sheet for admins) */}
+      {mobileMoreOpen && (
+        <div className="fixed inset-0 z-50 flex items-end md:hidden">
           <div
-            className="fixed inset-0 bg-black/35 backdrop-blur-[2px]"
-            onClick={() => setMobileMenuOpen(false)}
+            className="fixed inset-0 bg-black/35 backdrop-blur-[1.5px]"
+            onClick={() => setMobileMoreOpen(false)}
           />
-          <div className="liquid-glass pt-safe relative z-10 m-2 flex h-[calc(100dvh-1rem)] w-[280px] max-w-[82vw] flex-col overflow-hidden rounded-[24px]">
-            <div className="absolute right-3 top-3 pt-safe">
-              <Button
-                variant="secondary"
-                size="icon"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="关闭导航抽屉"
+          <div className="pb-safe relative z-10 w-full rounded-t-[20px] bg-[var(--surface-panel)] p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                更多功能
+              </span>
+              <button
+                type="button"
+                aria-label="关闭更多菜单"
+                onClick={() => setMobileMoreOpen(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--surface-fill)] text-[var(--ink-secondary)] cursor-pointer"
               >
                 <X className="h-4 w-4" />
-              </Button>
+              </button>
             </div>
-            {renderSidebarBody(false)}
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                {
+                  to: "/workspace/account",
+                  label: "个人中心",
+                  icon: UserCog,
+                },
+                {
+                  to: "/workspace/admin?tab=ops",
+                  label: "公告模块",
+                  icon: Megaphone,
+                },
+                {
+                  to: "/workspace/admin?tab=codes",
+                  label: "卡密系统",
+                  icon: Ticket,
+                },
+                {
+                  to: "/workspace/admin?tab=logs",
+                  label: "操作日志",
+                  icon: FileText,
+                },
+                {
+                  to: "/workspace/admin?tab=system",
+                  label: "系统状态",
+                  icon: Shield,
+                },
+              ].map((entry) => {
+                const Icon = entry.icon;
+                return (
+                  <Link
+                    key={entry.to}
+                    to={entry.to}
+                    onClick={() => setMobileMoreOpen(false)}
+                    className="flex items-center gap-2.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)]/70 px-3.5 py-3 text-[13px] font-medium text-[var(--ink-primary)] no-underline"
+                  >
+                    <Icon className="h-4 w-4 text-[var(--accent-primary)]" />
+                    <span>{entry.label}</span>
+                  </Link>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setAnnouncementOpen(true);
+                }}
+                className="flex items-center gap-2.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)]/70 px-3.5 py-3 text-left text-[13px] font-medium text-[var(--ink-primary)] cursor-pointer"
+              >
+                <Bell className="h-4 w-4 text-[var(--accent-primary)]" />
+                <span>公告通知</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Liquid Glass Top Navigation Toolbar */}
-        <header className="liquid-glass-bar pt-safe sticky top-0 z-30">
-          <div className="flex h-14 items-center justify-between gap-2 px-3 sm:px-5 lg:px-7">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setMobileMenuOpen(true)}
-                className="min-h-11 min-w-11 lg:hidden"
-                aria-label="打开完整目录"
-              >
-                <Menu className="h-5 w-5" />
-              </Button>
-              <Link
-                to="/workspace/tokens"
-                className="flex shrink-0 items-center lg:hidden"
-                aria-label="XYZW 控制台"
-              >
-                <BrandMark size="sm" />
-              </Link>
-              <h1 className="truncate text-[17px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-                {pageTitle}
-              </h1>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {user && (
-                <Link
-                  to="/workspace/account"
-                  className="hidden items-center gap-1.5 rounded-full bg-[var(--surface-fill)] px-3 py-1.5 text-[12px] no-underline transition-colors hover:bg-[var(--surface-fill-hover)] md:flex"
-                >
-                  <span className="font-medium text-[var(--ink-primary)]">
-                    {user.username}
-                  </span>
-                  <span className="text-[var(--ink-muted)]">{user.role}</span>
-                </Link>
-              )}
-
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={logoutMutation.isPending}
-                aria-label="退出登录"
-                onClick={() => {
-                  logoutMutation.mutate(undefined, {
-                    onSettled: () => navigate("/login"),
-                  });
-                }}
-              >
-                <LogOut className="h-4 w-4" />
-                <span className="hidden sm:inline">退出</span>
-              </Button>
-            </div>
-          </div>
-        </header>
-
-        <main className="mx-auto w-full max-w-[1200px] flex-1 px-4 py-6 pb-28 sm:px-6 lg:px-8 lg:pb-10">
-          {maintenance?.enabled && user?.role === "admin" && (
-            <div className="mb-4">
-              <Alert tone="warn" title={`全局维护模式已开启 · ${maintenance.title}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span>{maintenance.message}（普通业务接口当前返回 503，仅管理员后台可用）</span>
-                  {location.pathname !== "/workspace/admin" && (
-                    <Button variant="secondary" size="sm" asChild>
-                      <Link to="/workspace/admin" className="no-underline">
-                        <Wrench className="h-3.5 w-3.5" />
-                        前往关闭维护
-                      </Link>
-                    </Button>
-                  )}
-                </div>
-              </Alert>
-            </div>
-          )}
-          <Outlet />
-        </main>
-
-        {/* Mobile Floating Liquid Glass Capsule Tab Bar (tab-bars.md › Phone iOS) */}
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] lg:hidden">
-          <nav
-            aria-label="移动端快捷导航"
-            className="liquid-glass pointer-events-auto mx-auto grid max-w-[380px] grid-cols-4 rounded-full p-1.5"
-          >
-            {MOBILE_BOTTOM_TABS.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={({ isActive }) =>
-                    cn(
-                      "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.95] no-underline",
-                      isActive
-                        ? "bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)]"
-                        : "text-[var(--ink-secondary)]"
-                    )
-                  }
-                >
-                  <Icon className="h-[19px] w-[19px]" />
-                  <span>{item.shortLabel}</span>
-                </NavLink>
-              );
-            })}
-          </nav>
-        </div>
-      </div>
+      {/* Global Right-Side Announcement Drawer & Desktop Profile Settings Modal */}
+      <AnnouncementDialog
+        open={announcementOpen}
+        onOpenChange={handleAnnouncementOpenChange}
+      />
+      <ProfileSettingsModal
+        open={profileSettingsOpen}
+        onOpenChange={handleProfileSettingsOpenChange}
+      />
 
       {/* Persistent in-workbench H5 embedded game viewport & minimized pill */}
       <H5GameHost />

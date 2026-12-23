@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  API_CLIENT_UNREADABLE_RESPONSE,
   ApiClientError,
   apiFetch,
   clearCsrfTokenCache,
@@ -217,6 +218,31 @@ test("ApiClientError preserves error.details on 409 conflict and parseSettingsCo
     assert.equal(parsed[0]?.roleId, roleId);
     assert.equal(parsed[0]?.latest.updatedAt, latestUpdatedAt);
     assert.deepEqual(parsed[0]?.conflictKeys, ["daily.claimHangup"]);
+  } finally {
+    clearCsrfTokenCache();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("C3-01: apiFetch throws API_CLIENT_UNREADABLE_RESPONSE on HTTP 200 truncated/non-JSON body instead of returning undefined", async () => {
+  const originalFetch = globalThis.fetch;
+  clearCsrfTokenCache();
+  registerSessionHooks({});
+
+  globalThis.fetch = (async () =>
+    new Response('{"ok": true, "data": {', {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () => apiFetch("/api/v1/roles/demo/resource-batches"),
+      (err: unknown) =>
+        err instanceof ApiClientError &&
+        err.status === 200 &&
+        err.code === API_CLIENT_UNREADABLE_RESPONSE
+    );
   } finally {
     clearCsrfTokenCache();
     globalThis.fetch = originalFetch;

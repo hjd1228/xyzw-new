@@ -153,6 +153,8 @@ test("settings preview is read-only, versions advance within a millisecond and s
   );
   assert.equal(after.affectedRoles, 1);
   assert.equal(after.versions[roleIds[0]!], before.versions[roleIds[0]!]);
+  await a.call(batch, 400, { roleIds, values }, "PUT");
+  await a.call(batch, 400, { roleIds, expectedUpdatedAt, values }, "PUT");
   await a.call(batch, 400, { roleIds, expectedUpdatedAt: {}, values }, "PUT");
   await a.call(
     batch,
@@ -194,7 +196,7 @@ test("Shanghai daily status captures official progress and never carries it into
   const read = async (q = "") =>
     c.DailyStatusSchema.parse(await a.call(path + q, 200, undefined, "GET"));
   assert.deepEqual((await read()).items, []);
-  const now = await read("?refresh=true");
+  const now = c.DailyStatusSchema.parse(await a.call(path + "/refresh", 200, {}));
   assert.equal(now.items.length, 10);
   assert.equal(
     now.items.find((i) => i.key === "daily.loginOnce")?.status,
@@ -213,8 +215,8 @@ test("Shanghai daily status captures official progress and never carries it into
   t.mock.timers.tick(3000);
   assert.deepEqual((await read()).items, []);
   assert.deepEqual(await read("?date=" + day), now);
-  await a.call(path + "?date=" + day + "&refresh=true", 400, undefined, "GET");
-  await a.call(path + "?refresh=true", 502, undefined, "GET");
+  await a.call(path + "/refresh", 400, { date: day });
+  await a.call(path + "/refresh", 502, {});
 });
 
 test("OpenAPI lists the supported role import routes with an authorization provider configured", async (t) => {
@@ -234,6 +236,7 @@ test("OpenAPI lists the supported role import routes with an authorization provi
   assert.deepEqual(imports.sort(), [
     "/api/v1/roles/import",
     "/api/v1/roles/import-bin",
+    "/api/v1/roles/import-bin/batch/preview",
     "/api/v1/roles/import-bin/preview",
     "/api/v1/roles/import-url-proxy",
   ]);
@@ -264,30 +267,25 @@ test("a failed task stays failed until the official read confirms completion", a
   const { id } = c.RoleSummarySchema.parse(
     await a.call("/roles", 200, { name: "A", server: "S", rawToken: key() }),
   );
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { values: { "daily.shareOnce": true } },
-    "PUT",
   );
   await a.call("/tasks/" + id + "/run", 200, { modules: ["daily-tasks"] });
   await new Promise<void>((resolve) => setImmediate(resolve));
-  const read = async (query = "") =>
+  const read = async (refresh = false) =>
     c.DailyStatusSchema.parse(
-      await a.call(
-        `/tasks/roles/${id}/daily-status${query}`,
-        200,
-        undefined,
-        "GET",
-      ),
+      refresh
+        ? await a.call(`/tasks/roles/${id}/daily-status/refresh`, 200, {})
+        : await a.call(`/tasks/roles/${id}/daily-status`, 200, undefined, "GET"),
     ).items.find((i) => i.key === "daily.shareOnce")?.status;
   assert.equal(await read(), "failed");
   complete[2] = -1;
-  assert.equal(await read("?refresh=true"), "done");
+  assert.equal(await read(true), "done");
 });
 
 test("all 100 batch targets are previewed in request order, including unchanged roles", async (t) => {
-  const { call } = await fixture(t)();
+  const { saveSettings, call } = await fixture(t)();
   await call("register", 200, account());
   const entries = Array.from({ length: 100 }, (_, i) => ({
     name: `role-${i}`,
@@ -300,12 +298,7 @@ test("all 100 batch targets are previewed in request order, including unchanged 
     .items.map((r) => r.id)
     .reverse();
   const patch = { "daily.shareOnce": true };
-  await call(
-    "/roles/" + roleIds[0] + "/settings",
-    200,
-    { values: patch },
-    "PUT",
-  );
+  await saveSettings("/roles/" + roleIds[0] + "/settings", { values: patch });
   const result = c.SettingsPreviewSchema.parse(
     await call("/roles/settings/batch/preview", 200, { roleIds, patch }),
   );
@@ -393,7 +386,7 @@ test("A2 settings round-trip through template, versioned single write and 100-ro
     { "event.skinKeepTimes": "04" },
     { "event.skinKeepTimes": 4 },
   ])
-    await call(path, 400, { values: invalid }, "PUT");
+    await call(path, 400, { values: invalid, expectedUpdatedAt: row.updatedAt }, "PUT");
   for (let n = 0; n <= 10; n++)
     assert.equal(
       c.RoleSettingValuesSchema.shape["event.skinKeepTimes"].parse(String(n)),

@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { commands } from "./registry.js";
+import {
+  parseArenaTargets,
+  parseBattleId,
+  parseBattleVersion,
+  checkArenaArea,
+} from "./battles.js";
+
+test("arena selectors accept bounded integer aliases without changing the selected identity", () => {
+  for (const field of [
+    "target",
+    "targets",
+    "rankList",
+    "roleList",
+    "targetList",
+    "list",
+  ]) {
+    assert.deepEqual(
+      parseArenaTargets({
+        [field]: [{ roleId: "51", targetId: 51, teamType: "A" }],
+      }),
+      [{ targetId: 51, lineupType: "A" }],
+    );
+  }
+  assert.equal(parseArenaTargets({ id: "1" })[0]?.targetId, 1);
+  assert.equal(
+    parseArenaTargets({ list: { 1: { roleId: 81 } } })[0]?.targetId,
+    81,
+  );
+  assert.equal(parseArenaTargets([{ targetId: 34 }])[0]?.targetId, 34);
+  for (const bad of [
+    { list: [{}, { id: 1 }] },
+    { target: [{ id: "0" }] },
+    { target: [{ id: "01" }] },
+    { target: [{ id: "34x" }] },
+    { list: [{ id: "9007199254740992" }] },
+    { target: [{ roleId: 1, targetId: "2" }] },
+    { list: [{ id: 2 }, { id: 2 }] },
+    { list: [{ id: 2 }], targets: [{ id: 3 }] },
+    { success: false, list: [{ id: 1 }] },
+    { targets: Array.from({ length: 501 }, (_, i) => ({ roleId: i + 1 })) },
+  ])
+    assert.throws(() => parseArenaTargets(bad));
+});
+
+test("arena and PVP take an explicit version, paid refresh, skipped tower fights and club recruitment are not allowed", () => {
+  for (const battle of [
+    commands.fight_startpvp,
+    commands.fight_startareaarena,
+  ]) {
+    assert.ok(
+      battle.payload.safeParse({ targetId: 4, battleVersion: 123 }).success,
+    );
+    for (const battleVersion of [
+      undefined,
+      0,
+      -1,
+      "1",
+      Number.MAX_SAFE_INTEGER + 1,
+    ])
+      assert.ok(
+        !battle.payload.safeParse({ targetId: 4, battleVersion }).success,
+      );
+  }
+  assert.ok(commands.arena_startarea.payload.safeParse({}).success);
+  assert.ok(
+    commands.arena_getareatarget.payload.safeParse({ refresh: false }).success,
+  );
+  assert.ok(
+    !commands.arena_getareatarget.payload.safeParse({ refresh: true }).success,
+  );
+  assert.ok(
+    !commands.evotower_fight.payload.safeParse({
+      battleNum: 1,
+      winNum: 1,
+      isSkip: true,
+    }).success,
+  );
+  const draw = { recruitNumber: 1, recruitType: 1, byClub: false };
+  for (const recruitNumber of [1, 10])
+    assert.ok(
+      commands.hero_recruit.payload.safeParse({ ...draw, recruitNumber })
+        .success,
+    );
+  assert.ok(
+    !commands.hero_recruit.payload.safeParse({ ...draw, byClub: true }).success,
+  );
+  assert.ok(
+    !commands.hero_recruit.payload.safeParse({ ...draw, recruitNumber: 7 })
+      .success,
+  );
+  assert.ok(
+    !commands.hero_recruit.payload.safeParse({ ...draw, recruitType: 3 })
+      .success,
+  );
+});
+
+test("battle proof requires one positive version or ID and rejects conflicting opponents", () => {
+  for (const data of [
+    { version: 5 },
+    { battleVersion: "5" },
+    { battleData: { version: "5" }, version: 5 },
+  ])
+    assert.equal(parseBattleVersion(data), 5);
+  for (const data of [
+    {},
+    { version: 0 },
+    { battleVersion: 2, version: 1 },
+    { battleData: { version: -1 } },
+  ])
+    assert.throws(() => parseBattleVersion(data));
+  checkArenaArea({ areaArena: { id: 3 } });
+  for (const v of [
+    {},
+    { areaArena: [] },
+    { areaArena: {} },
+    { success: false, areaArena: {} },
+  ])
+    assert.throws(() => checkArenaArea(v));
+  assert.equal(
+    parseBattleId(
+      {
+        battleData: {
+          id: 9007199254740993n,
+          rightTeam: { roleId: 4 },
+          result: { isWin: false },
+        },
+      },
+      4,
+    ),
+    "9007199254740993",
+  );
+  for (const data of [
+    {},
+    { battleId: 0 },
+    { battleId: 3, battleData: { id: 4 } },
+    { battleData: { id: 2, rightTeam: { roleId: 7 } } },
+    { battleId: "1", targetId: 6 },
+    { battleData: { id: 1, result: { accept: { roleId: 8 } } } },
+    { battleId: 1, success: false },
+  ])
+    assert.throws(() => parseBattleId(data, 4));
+});

@@ -11,6 +11,13 @@ export const SystemHealthSchema = z.object({
 
 export type SystemHealth = z.infer<typeof SystemHealthSchema>;
 
+// A normal access-cookie rotation closes the old socket without requesting
+// another token refresh. The next connection must authenticate independently.
+export const WS_CLOSE_CODES = {
+  rotated: 1000,
+  policy: 1008,
+} as const;
+
 export const WsEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("task.log.appended"),

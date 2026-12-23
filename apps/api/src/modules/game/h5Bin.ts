@@ -5,7 +5,7 @@ import { scannedRoles } from "../../db/schema/game.js";
 import {
   accountDigest,
   fileIdentity,
-  storedGameRoleId,
+  storedGameIdentity,
 } from "../wechat/roleFiles.js";
 import type { Db } from "../../db/client.js";
 import type { Role } from "../../db/schema/roles.js";
@@ -62,22 +62,35 @@ function openFile(
   };
 }
 
-function expectedIdentity(db: Db, key: string, role: Role) {
+type TargetIdentity = Pick<H5Identity, "gameRoleId" | "serverId"> & {
+  account?: string | null;
+  conflicting?: boolean;
+};
+export type VerifiedH5Identity = Required<
+  Pick<H5Identity, "gameRoleId" | "serverId">
+>;
+
+function expectedIdentity(db: Db, key: string, role: Role): TargetIdentity {
   const scan = db
     .select()
     .from(scannedRoles)
     .where(eq(scannedRoles.roleId, role.id))
     .get();
+  const known = scan ?? storedGameIdentity(key, role);
+  const knownId = known?.gameRoleId;
   return {
-    gameRoleId: scan?.gameRoleId ?? storedGameRoleId(key, role),
-    serverId: scan?.serverId,
+    gameRoleId: knownId ?? role.gameRoleId ?? undefined,
+    conflicting:
+      known?.serverId === null ||
+      (!!knownId && !!role.gameRoleId && role.gameRoleId !== knownId),
+    serverId: known?.serverId ?? undefined,
     account: scan?.accountDigest,
   };
 }
 
 export function compareMetadata(
   server: string,
-  expected: ReturnType<typeof expectedIdentity>,
+  expected: TargetIdentity,
   fileServerId: number | null,
   declaredId: string | null,
   fileAccount: string | null,
@@ -88,6 +101,7 @@ export function compareMetadata(
   const fileRoleId = scanGameRoleId ?? declaredId;
   const displayServer = (fileServerId % 1_000_000) - 27 + "服";
   if (
+    expected.conflicting ||
     (serverId !== undefined && serverId !== fileServerId) ||
     (/^\d+服$/.test(server) && server !== displayServer) ||
     (declaredId && scanGameRoleId && declaredId !== scanGameRoleId) ||
@@ -110,32 +124,53 @@ export function compareMetadata(
 function compareIdentity(
   key: string,
   role: Role,
-  expected: ReturnType<typeof expectedIdentity>,
-  bytes: Uint8Array,
+  expected: TargetIdentity,
+  decoded: unknown,
   scanGameRoleId?: string | null,
 ): H5Identity {
   const { gameRoleId, serverId } = expected;
-  const result: H5Identity = { state: "unverified", gameRoleId, serverId };
-  let body: Uint8Array | undefined;
-  try {
-    body = unpack(bytes, 8 * 1024 * 1024);
-    const parsed = fileIdentity.safeParse(bon.decode(body));
-    if (!parsed.success) return result;
-    const file = parsed.data;
-    result.fileRoleId = scanGameRoleId ?? file.roleId;
-    result.fileServerId = file.serverId;
-    const fileAccount = accountDigest(key, role.userId, file.info?.uid);
-    result.state = compareMetadata(
+  const parsed = fileIdentity.safeParse(decoded);
+  if (!parsed.success) return { state: "unverified", gameRoleId, serverId };
+  const file = parsed.data;
+  return {
+    gameRoleId,
+    serverId,
+    fileRoleId: scanGameRoleId ?? file.roleId,
+    fileServerId: file.serverId,
+    state: compareMetadata(
       role.server,
       expected,
       file.serverId,
       file.roleId ?? null,
-      fileAccount,
+      accountDigest(key, role.userId, file.info?.uid),
+      scanGameRoleId,
+    ),
+  };
+}
+
+function inspectFile(
+  key: string,
+  role: Role,
+  expected: TargetIdentity,
+  bytes: Uint8Array,
+  scanGameRoleId?: string | null,
+): H5Identity {
+  let body: Uint8Array | undefined;
+  try {
+    body = unpack(bytes, 8 * 1024 * 1024);
+    return compareIdentity(
+      key,
+      role,
+      expected,
+      bon.decode(body),
       scanGameRoleId,
     );
-    return result;
   } catch {
-    return result;
+    return {
+      state: "unverified",
+      gameRoleId: expected.gameRoleId,
+      serverId: expected.serverId,
+    };
   } finally {
     body?.fill(0);
   }
@@ -164,7 +199,7 @@ export function h5Identity(
   );
   try {
     return {
-      ...compareIdentity(key, role, expected, bytes, scanGameRoleId),
+      ...inspectFile(key, role, expected, bytes, scanGameRoleId),
       binId,
     };
   } finally {
@@ -180,36 +215,24 @@ export function verifyH5File(
 ) {
   const expected = expectedIdentity(db, key, role);
   if (typeof source !== "string") {
-    verifyIdentity(key, role, expected, source);
-    return;
-  }
-  if (!expected.gameRoleId) {
-    const file = db
-      .select({ scanGameRoleId: bins.scanGameRoleId })
-      .from(bins)
-      .where(linked(role, source))
-      .get();
-    if (!file?.scanGameRoleId) return;
-    throw new ApiError(409, "CONFLICT", "请重新扫码确认启动文件对应的角色。");
+    return requireMatch(inspectFile(key, role, expected, source));
   }
   const { bytes, scanGameRoleId } = openFile(db, key, role, source);
   try {
-    verifyIdentity(key, role, expected, bytes, scanGameRoleId);
+    return requireMatch(
+      inspectFile(key, role, expected, bytes, scanGameRoleId),
+    );
   } finally {
     bytes.fill(0);
   }
 }
 
-function verifyIdentity(
-  key: string,
-  role: Role,
-  expected: ReturnType<typeof expectedIdentity>,
-  bytes: Buffer,
-  scanGameRoleId?: string | null,
-) {
-  if (!expected.gameRoleId && !scanGameRoleId) return;
-  const identity = compareIdentity(key, role, expected, bytes, scanGameRoleId);
-  if (identity.state !== "matched")
+function requireMatch(identity: H5Identity): VerifiedH5Identity {
+  if (
+    identity.state !== "matched" ||
+    !identity.gameRoleId ||
+    !identity.fileServerId
+  )
     throw new ApiError(
       409,
       "CONFLICT",
@@ -217,19 +240,33 @@ function verifyIdentity(
         ? "启动文件与所选游戏角色不一致。"
         : "无法确认启动文件对应的游戏角色，请核对角色 ID 和同区分号。",
     );
+  return { gameRoleId: identity.gameRoleId, serverId: identity.fileServerId };
 }
 
-export function readH5Bin(db: Db, key: string, role: Role, id: string) {
+export function readH5Bin(
+  db: Db,
+  key: string,
+  role: Role,
+  id: string,
+  pinned: VerifiedH5Identity,
+) {
   const { bytes, scanGameRoleId } = openFile(db, key, role, id);
   try {
-    verifyIdentity(
-      key,
-      role,
-      expectedIdentity(db, key, role),
-      bytes,
-      scanGameRoleId,
-    );
-    return prepareH5Bin(bytes);
+    const expected = expectedIdentity(db, key, role);
+    return prepareH5Bin(bytes, (decoded) => {
+      const current = requireMatch(
+        compareIdentity(key, role, expected, decoded, scanGameRoleId),
+      );
+      if (
+        current.gameRoleId !== pinned.gameRoleId ||
+        current.serverId !== pinned.serverId
+      )
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "角色身份或完整区服已变化，请重新启动。",
+        );
+    });
   } catch (error) {
     if (error instanceof ApiError) throw error;
     throw new ApiError(400, "VALIDATION_ERROR", "无法解析该角色的启动文件");

@@ -56,6 +56,7 @@ import {
 } from "@/features/role-settings/catalog";
 import {
   analyzeScheduleLinkage,
+  APPROVAL_REQUIRED_BADGE,
   getRequiredModuleForSetting,
   getSettingExecutionCondition,
   getSettingSupportMeta,
@@ -151,9 +152,6 @@ export function TaskControlPage() {
   const [onlyEnabled, setOnlyEnabled] = useState(true);
 
   const [runRoleFilter, setRunRoleFilter] = useState<string>("");
-  const [runStatusFilter, setRunStatusFilter] = useState<
-    "all" | TaskRunSummary["status"]
-  >("all");
   const [runDateFilter, setRunDateFilter] = useState<string>("");
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [opRunIdFilter, setOpRunIdFilter] = useState<string>("");
@@ -191,6 +189,7 @@ export function TaskControlPage() {
 
   const configs = configsQuery.data?.items ?? EMPTY_CONFIGS;
   const runs = runsState.items;
+  const runStatusFilter = runsState.status;
   const todayShanghai = getTodayShanghaiDate();
 
   useEffect(() => {
@@ -1000,15 +999,10 @@ export function TaskControlPage() {
   const handleRunStatusFilterChange = (
     nextStatus: "all" | TaskRunSummary["status"]
   ) => {
-    setRunStatusFilter(nextStatus);
-    const nextFiltered =
-      nextStatus === "all" ? runs : runs.filter((r) => r.status === nextStatus);
-    const nextSelected =
-      nextFiltered.find((r) => r.id === selectedRunId) ??
-      nextFiltered[0] ??
-      null;
-    setSelectedRunId(nextSelected?.id ?? null);
-    setOpRunIdFilter((prev) => (prev && nextSelected ? nextSelected.id : ""));
+    if (runStatusFilter === nextStatus) return;
+    setSelectedRunId(null);
+    setOpRunIdFilter("");
+    void runsControllerRef.current?.setFilters({ status: nextStatus });
   };
 
   const hasActiveRunFilter =
@@ -1492,9 +1486,12 @@ export function TaskControlPage() {
                           <div className="flex flex-wrap items-center gap-1.5 text-[14px] font-medium text-[var(--ink-primary)]">
                             <span>{item.label}</span>
                             {isUnimplemented && (
-                              <Badge tone="warn" title={support.reason}>
+                              <Badge tone="danger" title={support.reason}>
                                 {UNIMPLEMENTED_TASK_BADGE}
                               </Badge>
+                            )}
+                            {!isUnimplemented && support.requiresApproval && (
+                              <Badge tone="warn">{APPROVAL_REQUIRED_BADGE}</Badge>
                             )}
                             {showModuleTag && (
                               <Badge tone={moduleMissing ? "warn" : "neutral"}>
@@ -1757,15 +1754,7 @@ export function TaskControlPage() {
               </div>
             ) : filteredRuns.length === 0 ? (
               <div className="p-6 text-center text-[13px] text-[var(--ink-secondary)]">
-                {runs.length === 0
-                  ? "当前筛选条件下暂无服务端调度记录（仅查站内历史，不触发任务）。"
-                  : runsState.pagination?.hasMore
-                    ? `当前已加载页（${runs.length} / ${runsState.pagination.total} 条）中暂无「${
-                        runStatusFilter !== "all"
-                          ? RUN_STATUS_META[runStatusFilter].label
-                          : "匹配"
-                      }」状态的调度记录；状态筛选仅作用于已加载页，请点击下方「加载更多记录」继续查找。`
-                    : "当前状态筛选条件下暂无匹配的调度记录。"}
+                当前筛选条件下暂无调度记录。
               </div>
             ) : (
               <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-subtle)]">
@@ -1938,9 +1927,7 @@ export function TaskControlPage() {
             <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border-subtle)] font-mono text-[12px]">
               {!selectedRun ? (
                 <div className="p-5 text-center text-[var(--ink-muted)]">
-                  {runs.length > 0 && filteredRuns.length === 0
-                    ? "当前状态筛选在已加载页暂无匹配运行，已隐藏旧运行明细。"
-                    : "点击上方任意一条调度记录以查看持久化运行日志"}
+                  点击上方任意一条调度记录以查看运行日志
                 </div>
               ) : runLogsState.loading ? (
                 <div className="p-5 text-center text-[var(--ink-muted)]">

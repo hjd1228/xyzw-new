@@ -97,23 +97,39 @@ test("lineup restore requires a fresh preview, checks ownership and verifies eac
   );
   const apply = path + "/" + preset.id + "/apply";
   team = { 0: 10, 1: 40, 2: 20 };
-  const expected = c.TeamsSchema.parse(
-    await a.call(path + "/current", 200, undefined, "GET"),
-  ).items[1]!;
-  await b.call(apply, 404, { expected });
-  await a.call(apply, 409);
-  await a.call(apply, 409, { expected: preset.snapshot });
+  const prepare = async () => {
+    const preview = c.LineupPreviewSchema.parse(
+      await a.call(path + "/" + preset.id + "/preview", 200, {
+        expectedUpdatedAt: preset.updatedAt,
+      }),
+    );
+    return {
+      expected: preview.current,
+      preview: {
+        expectedUpdatedAt: preview.updatedAt,
+        previewHash: preview.previewHash,
+      },
+    };
+  };
+  const input = await prepare();
+  await b.call(apply, 404, input);
+  await a.call(apply, 400);
+  await a.call(apply, 409, { ...input, expected: preset.snapshot });
   await a.call(apply, 400, {
-    expected: { teamId: 6, heroes: [expected.heroes[0], expected.heroes[0]] },
+    ...input,
+    expected: {
+      teamId: 6,
+      heroes: [input.expected.heroes[0], input.expected.heroes[0]],
+    },
   });
-  await a.call(apply, 409, { expected });
+  await a.call(apply, 409, input);
   assert.equal(changes.length, 0);
   owned = true;
   ignore = true;
-  await a.call(apply, 409, { expected });
+  await a.call(apply, 409, await prepare());
   assert.deepEqual(changes, ["presetteam_saveteam", "hero_gointobattle"]);
   ignore = false;
-  const applied = c.TeamsSchema.parse(await a.call(apply, 200, { expected }));
+  const applied = c.TeamsSchema.parse(await a.call(apply, 200, await prepare()));
   assert.equal(applied.active, 6);
   assert.deepEqual(applied.items[1], preset.snapshot);
   assert.deepEqual(changes.slice(2), [
@@ -121,7 +137,7 @@ test("lineup restore requires a fresh preview, checks ownership and verifies eac
     "hero_gointobattle",
     "hero_gobackbattle",
   ]);
-  await a.call(apply, 200);
+  await a.call(apply, 200, await prepare());
   assert.equal(changes.length, 5);
 });
 
@@ -192,12 +208,24 @@ test("asset snapshots project known fields, preserve positions and verify option
   toy = 1;
   artifact = 0;
   pearl = 0;
-  const before = c.TeamsSchema.parse(await a.call(apply));
+  const preview = c.LineupPreviewSchema.parse(
+    await a.call(path + "/" + saved.id + "/preview", 200, {
+      expectedUpdatedAt: saved.updatedAt,
+    }),
+  );
+  const input = {
+    expected: preview.current,
+    preview: {
+      expectedUpdatedAt: preview.updatedAt,
+      previewHash: preview.previewHash,
+    },
+  };
+  const before = c.TeamsSchema.parse(await a.call(apply, 200, input));
   assert.ok(before.assetChecks?.some((a) => a.status === "different"));
   assert.equal(writes.length, 0);
   const restored = c.TeamsSchema.parse(
     await a.call(apply, 200, {
-      expected: before.items[0],
+      ...input,
       restoreAssets: true,
     }),
   );

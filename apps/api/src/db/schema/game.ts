@@ -7,6 +7,8 @@ import {
   primaryKey,
 } from "drizzle-orm/sqlite-core";
 import type {
+  AutomationGrant,
+  AutomationOptions,
   CampStrategy,
   PushLineups,
   CloudLineup,
@@ -15,6 +17,10 @@ import type {
   ResourceSources,
   CommandReceipt,
   ResourceBatch,
+  GameOperationReceipt,
+  LineupApplicationReceipt,
+  DuelSeries,
+  FullLineupReceipt,
 } from "@xyzw/contracts";
 import { roles } from "./roles.js";
 const owner = () =>
@@ -64,6 +70,37 @@ export const lineups = sqliteTable(
   },
   (t) => [index("lineup_role").on(t.roleId)],
 );
+export const lineupApplications = sqliteTable(
+  "lineup_applications",
+  {
+    roleId: owner(),
+    requestId: text("request_id").notNull(),
+    inputSignature: text("input_signature").notNull(),
+    pending: integer({ mode: "boolean" }).notNull(),
+    receipt: text({ mode: "json" }).$type<LineupApplicationReceipt>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.roleId, t.requestId] }),
+    index("lineup_application_pending").on(t.pending),
+  ],
+);
+export const duelSeries = sqliteTable("duel_series", {
+  id: integer().primaryKey({ autoIncrement: true }),
+  roleId: owner(),
+  requestId: text("request_id").notNull(),
+  active: integer({ mode: "boolean" }).notNull(),
+  snapshot: text({ mode: "json" }).$type<DuelSeries>().notNull(),
+}, t => [
+  uniqueIndex("duel_series_request").on(t.roleId, t.requestId),
+  index("duel_series_role").on(t.roleId, t.id),
+]);
+export const lineupRestores = sqliteTable("lineup_restores", {
+  roleId: owner(),
+  requestId: text("request_id").notNull(),
+  signature: text().notNull(),
+  active: integer({ mode: "boolean" }).notNull(),
+  receipt: text({ mode: "json" }).$type<FullLineupReceipt>().notNull(),
+}, t => [primaryKey({ columns: [t.roleId, t.requestId] })]);
 export const reports = sqliteTable(
   "battle_reports",
   {
@@ -163,5 +200,34 @@ export const resourceBatches = sqliteTable(
     uniqueIndex("resource_batch_request").on(t.roleId, t.requestId),
     index("resource_batch_latest").on(t.roleId, t.id),
     index("resource_batch_active").on(t.active),
+  ],
+);
+
+export const automationApprovals = sqliteTable("automation_approvals", {
+  roleId: owner().primaryKey(),
+  scope: text().notNull(),
+  settingsUpdatedAt: text("settings_updated_at").notNull(),
+  grants: text({ mode: "json" }).$type<AutomationGrant[]>().notNull(),
+  options: text({ mode: "json" })
+    .$type<AutomationOptions>()
+    .notNull()
+    .default({}),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const gameOperations = sqliteTable(
+  "game_operations",
+  {
+    id: integer().primaryKey({ autoIncrement: true }),
+    roleId: owner(),
+    requestId: text("request_id").notNull().unique(),
+    pending: integer({ mode: "boolean" }).notNull(),
+    binding: text().notNull(),
+    scope: text().notNull(),
+    receipt: text({ mode: "json" }).$type<GameOperationReceipt>().notNull(),
+  },
+  (t) => [
+    index("game_operation_role").on(t.roleId, t.id),
+    index("game_operation_pending").on(t.pending),
   ],
 );

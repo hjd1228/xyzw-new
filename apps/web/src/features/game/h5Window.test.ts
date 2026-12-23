@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { H5SessionBootstrap } from "@xyzw/contracts";
 import { ApiClientError } from "@/lib/api-client";
+import { missingH5Requirements } from "./h5Features";
 import {
   createH5WorkbenchController,
   isSameWorkbenchOrigin,
@@ -12,6 +13,18 @@ const ORIGIN = "http://localhost:5173";
 const ROLE_ID = "11111111-1111-4111-8111-111111111111";
 const BIN_ID = "22222222-2222-4222-8222-222222222222";
 const LEASE_ID = "33333333-3333-4333-8333-333333333333";
+
+test("preset dependency hints cover missing transitive choices and clear when repaired", () => {
+  const features = [
+    { id: "d1", name: "Base", category: "test", published: true },
+    { id: "d2", name: "First", category: "test", published: true, requires: ["d1"] },
+    { id: "d3", name: "Second", category: "test", published: true, requires: ["d2"] },
+  ];
+  assert.deepEqual(missingH5Requirements(["d3"], features), ["d3 需要先启用 d2"]);
+  assert.deepEqual(missingH5Requirements(["d2", "d3"], features), ["d2 需要先启用 d1"]);
+  assert.deepEqual(missingH5Requirements(["d1", "d2", "d3", "f1"], features), []);
+  assert.deepEqual(missingH5Requirements([], features), []);
+});
 
 function makeBootstrap(): H5SessionBootstrap {
   return {
@@ -39,7 +52,7 @@ function createHarness(overrides: Partial<H5ControllerDeps> = {}) {
       leaseId: LEASE_ID,
       expiresAt: new Date(currentNow + 60_000).toISOString(),
       role: { id: roleId, name: "测试咸鱼", server: "100服" },
-      binId: request?.binId,
+      binId: request?.binId ?? BIN_ID,
     }),
     fetchH5Context: async (roleId) => ({
       expiresAt: new Date(currentNow + 60_000).toISOString(),
@@ -368,7 +381,7 @@ test("duplicate launch on same role focuses existing session without calling lau
         leaseId: roleId === ROLE_B ? LEASE_B : LEASE_ID,
         expiresAt: new Date(1_700_000_060_000).toISOString(),
         role: { id: roleId, name: roleId === ROLE_B ? "二号咸鱼" : "一号咸鱼", server: "100服" },
-        binId: request?.binId,
+        binId: request?.binId ?? (roleId === ROLE_B ? BIN_B : BIN_ID),
       };
     },
     fetchH5Context: async (roleId) => ({
@@ -384,7 +397,7 @@ test("duplicate launch on same role focuses existing session without calling lau
         expiresAt: Date.now() + 60_000,
         heartbeatIntervalSeconds: 20,
         serverId: "1001",
-        scripts: ["feature-d1.js"],
+        scripts: ["d1.js"],
       },
     }),
   });
@@ -404,7 +417,7 @@ test("duplicate launch on same role focuses existing session without calling lau
   assert.deepEqual(launchCalls[0]?.enabled, ["d1"]);
   assert.equal(controller.useStore.getState().panelOpen, true);
   assert.deepEqual(controller.useStore.getState().sessions[ROLE_ID]?.scripts, [
-    "feature-d1.js",
+    "d1.js",
   ]);
 
   // Launch second role independently and switch back & forth
@@ -423,4 +436,105 @@ test("duplicate launch on same role focuses existing session without calling lau
   assert.equal(controller.useStore.getState().sessions[ROLE_ID]?.active, false);
   assert.equal(controller.useStore.getState().sessions[ROLE_B]?.active, true);
   assert.equal(controller.useStore.getState().focusedRoleId, ROLE_B);
+});
+
+test("H5 feature status tracks available/loaded/failed per window, isolates dual windows, and resets cleanly on close/restart", async () => {
+  const ROLE_B = "44444444-4444-4444-8444-444444444444";
+  const BIN_B = "55555555-5555-4555-8555-555555555555";
+  const LEASE_B = "66666666-6666-4666-8666-666666666666";
+
+  const harness = createHarness({
+    launchH5: async (roleId, request) => ({
+      leaseId: roleId === ROLE_B ? LEASE_B : LEASE_ID,
+      expiresAt: new Date(1_700_000_060_000).toISOString(),
+      role: { id: roleId, name: roleId === ROLE_B ? "二号咸鱼" : "一号咸鱼", server: "100服" },
+      binId: request?.binId ?? (roleId === ROLE_B ? BIN_B : BIN_ID),
+    }),
+    fetchH5Context: async (roleId) => ({
+      expiresAt: new Date(1_700_000_060_000).toISOString(),
+      role: { id: roleId, name: roleId === ROLE_B ? "二号咸鱼" : "一号咸鱼", server: "100服" },
+      binId: roleId === ROLE_B ? BIN_B : BIN_ID,
+      preset: { enabled: roleId === ROLE_ID ? ["d1", "f1"] : ["e1"] },
+    }),
+    issueH5Session: async (roleId) => ({
+      type: "xyfb-h5-session-bootstrap",
+      session: {
+        cookieName:
+          roleId === ROLE_ID
+            ? "XYFB_H5_aaaaaaaaaaaaaaaaaaaaaaaa"
+            : "XYFB_H5_bbbbbbbbbbbbbbbbbbbbbbbb",
+        expiresAt: Date.now() + 60_000,
+        heartbeatIntervalSeconds: 20,
+        serverId: "1001",
+        scripts: roleId === ROLE_ID ? ["d1.js", "f1.js"] : ["e1.js"],
+      },
+    }),
+  });
+  const { controller } = harness;
+
+  controller.openGameWindow(ROLE_ID, BIN_ID, { enabled: ["d1", "f1"] });
+  controller.openGameWindow(ROLE_B, BIN_B, { enabled: ["e1"] });
+  await harness.flushMicrotasks();
+
+  const winA = { postMessage() {} };
+  const winB = { postMessage() {} };
+  const seqA = controller.useStore.getState().sessions[ROLE_ID]!.launchSeq;
+  const seqB = controller.useStore.getState().sessions[ROLE_B]!.launchSeq;
+  controller.attachGameFrame(ROLE_ID, seqA, { contentWindow: winA });
+  controller.attachGameFrame(ROLE_B, seqB, { contentWindow: winB });
+
+  // Window A reports loaded d1.js, failed f1.js, plus an unapproved extra e1.js that must be stripped
+  harness.dispatchMessage({
+    origin: ORIGIN,
+    source: winA,
+    data: {
+      type: "xyfb-h5-features-status",
+      phase: "settled",
+      available: ["d1.js", "f1.js", "e1.js"],
+      loaded: ["d1.js", "e1.js"],
+      failed: [{ name: "f1.js", reason: "not-found" }],
+    },
+  });
+
+  assert.deepEqual(controller.useStore.getState().sessions[ROLE_ID]?.featureStatus, {
+    phase: "settled",
+    available: ["d1.js", "f1.js"],
+    loaded: ["d1.js"],
+    failed: [{ name: "f1.js", reason: "not-found" }],
+  });
+  // Window B remains completely unaffected by Window A
+  assert.deepEqual(controller.useStore.getState().sessions[ROLE_B]?.featureStatus, {
+    phase: "idle",
+    available: ["e1.js"],
+    loaded: [],
+    failed: [],
+  });
+
+  // Closing Window A clears its feature status and prevents stale state on restart
+  controller.closeGameWindow(ROLE_ID);
+  assert.deepEqual(controller.useStore.getState().sessions[ROLE_ID]?.featureStatus, {
+    phase: "idle",
+    available: [],
+    loaded: [],
+    failed: [],
+  });
+
+  // Late message from old winA must be ignored
+  harness.dispatchMessage({
+    origin: ORIGIN,
+    source: winA,
+    data: {
+      type: "xyfb-h5-features-status",
+      phase: "settled",
+      available: ["d1.js"],
+      loaded: ["d1.js"],
+      failed: [],
+    },
+  });
+  assert.deepEqual(controller.useStore.getState().sessions[ROLE_ID]?.featureStatus, {
+    phase: "idle",
+    available: [],
+    loaded: [],
+    failed: [],
+  });
 });

@@ -6,9 +6,15 @@ import {
   type ResourceBatchStart,
 } from "@xyzw/contracts";
 import { iso } from "../../plugins/auth.js";
-import { consumeResourceGroup, type Send } from "./actions.js";
+import {
+  consumeResourceGroup,
+  resourceGroupSize,
+  type Send,
+} from "./actions.js";
 import { formation, FormationUnconfirmed } from "./formation.js";
-import { monthlyPeriod, opponent, readProgress } from "./monthly.js";
+import { arenaSession } from "./battles.js";
+import { monthlyPeriod, readFishingProgress, readProgress } from "./monthly.js";
+import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
 import { shanghaiDay } from "./reports.js";
 import { readBatchBalances } from "./resources.js";
 
@@ -49,18 +55,29 @@ export function newResourceBatch(
 }
 
 export async function verifyBatch(send: Send, batch: ResourceBatch) {
+  const date = shanghaiDay();
+  const role = await send("role_getroleinfo");
   const balances = readBatchBalances(
-    await send("role_getroleinfo"),
+    role,
     batch.lines.map((line) => line.key),
   );
   const progress =
     batch.action.actionId === "monthly.fill" ? await readProgress(send) : null;
+  const fishing = batch.lines.some((l) => l.fishing)
+    ? {
+        date,
+        freeRemaining: freeFishingRemaining(role),
+        progress: progress?.fish ?? (await readFishingProgress(send)),
+      }
+    : undefined;
+  if (fishing && shanghaiDay() !== date) throw new Error("Fishing day changed");
   return {
     roleId: batch.roleId,
     batchId: batch.batchId,
     checkedAt: iso(),
     balances,
     progress,
+    fishing,
   };
 }
 
@@ -77,37 +94,51 @@ export async function executeResourceBatch(
 ): Promise<ResourceBatchReason | null> {
   const { action } = batch;
   const monthly = action.actionId === "monthly.fill";
-  const month = shanghaiDay(Date.parse(batch.startedAt)).slice(0, 7);
-  function sameMonth() {
-    if (shanghaiDay().slice(0, 7) !== month) throw new Halt("period_changed");
+  const date = shanghaiDay(Date.parse(batch.startedAt));
+  function samePeriod() {
+    const today = shanghaiDay();
+    if (today !== date) throw new Halt("period_changed");
   }
   function check(arena = false) {
     if (batch.status === "stopping") throw new Halt("user_stop");
-    sameMonth();
+    samePeriod();
     if (arena && !monthlyPeriod().arenaOpen) throw new Halt("arena_closed");
   }
   async function balance(line: Line) {
-    return readBatchBalances(await send("role_getroleinfo"), [line.key])[0]!
-      .value;
+    const role = await send("role_getroleinfo");
+    return {
+      value: readBatchBalances(role, [line.key])[0]!.value,
+      free:
+        line.key === "normal-fishing-rod" ? freeFishingRemaining(role) : null,
+    };
   }
-  function consume(n: number, targetId?: number) {
-    if (targetId !== undefined)
-      return send("fight_startareaarena", { targetId });
-    return consumeResourceGroup(
-      send,
-      action.actionId === "monthly.fill"
-        ? { actionId: "fish", type: 1, count: n }
-        : action,
-      n,
-    );
-  }
+  const prepareArena = arenaSession(send, () => check(true));
   async function run(line: Line, arena: boolean) {
     while (line.remaining) {
       check(arena);
-      const n = Math.min(line.remaining, arena ? 1 : 10);
+      const fish = line.fishing;
+      const freeBefore = fish?.freeRemaining ?? null;
+      const free = (freeBefore ?? 0) > 0;
+      const n =
+        arena || free
+          ? 1
+          : resourceGroupSize(line.remaining, action.actionId === "recruit");
       const before = line.balance!;
-      if (before < n) throw new Halt("insufficient_balance");
-      const target = arena ? await opponent(send) : undefined;
+      if (!free && before < n) throw new Halt("insufficient_balance");
+      let consume: () => Promise<unknown>;
+      if (arena) {
+        const fight = await prepareArena(
+          action.actionId === "arena" ? action.avoid : undefined,
+        );
+        if (!fight) throw new Halt("no_eligible_target");
+        consume = fight;
+      } else {
+        if (action.actionId === "arena") throw new Halt("upstream_error");
+        const group = action.actionId === "monthly.fill"
+          ? { actionId: "fish" as const, type: 1 as const, count: n }
+          : action;
+        consume = () => consumeResourceGroup(send, group, n);
+      }
       check(arena);
       // Persist the maximum uncertain quantity before handing off to the transport.
       line.remaining -= n;
@@ -115,25 +146,51 @@ export async function executeResourceBatch(
       persist();
       let failed = false;
       try {
-        const result = acknowledgment.parse(await consume(n, target));
+        const result = acknowledgment.parse(
+          await consume(),
+        );
         failed = result.success === false;
       } catch {
         failed = true;
       }
       // No repeat writes, including when an acknowledgement was lost.
-      sameMonth();
+      samePeriod();
       const after = await balance(line).catch(() => null);
-      sameMonth();
+      samePeriod();
       const previous = batch.progress;
       const progress = monthly
         ? await readProgress(send).catch(() => null)
         : null;
-      sameMonth();
-      if (after !== null) line.balance = after;
+      const fishProgress = monthly
+        ? progress?.fish
+        : fish
+          ? await readFishingProgress(send).catch(() => undefined)
+          : undefined;
+      samePeriod();
+      if (after !== null) line.balance = after.value;
       if (progress) batch.progress = progress;
-      if (after === null || (monthly && !progress))
+      const lastFish = fish?.progress;
+      if (fish) {
+        fish.freeRemaining = after?.free ?? null;
+        if (fishProgress !== undefined) fish.progress = fishProgress;
+      }
+      if (
+        (arena && failed) ||
+        after === null ||
+        (monthly && !progress) ||
+        (fish && fishProgress === undefined)
+      )
         throw new Halt("upstream_error");
-      if (before - after !== n) throw new Halt("balance_mismatch");
+      if (fish) {
+        const reason = checkFishingBalance(
+          { rods: before, free: freeBefore },
+          { rods: after.value, free: after.free },
+          n,
+        );
+        if (reason) throw new Halt(reason);
+        if (fish.progress !== lastFish! + n || fish.freeRemaining === null)
+          throw new Halt("progress_mismatch");
+      } else if (before - after.value !== n) throw new Halt("balance_mismatch");
       if (
         progress &&
         previous &&
@@ -141,6 +198,10 @@ export async function executeResourceBatch(
           progress.arena - previous.arena !== (arena ? 1 : 0))
       )
         throw new Halt("progress_mismatch");
+      if (fish) {
+        if (free) fish.freeCompleted++;
+        else fish.rodsUsed += n;
+      }
       line.completed += n;
       line.unconfirmed = 0;
       persist();
@@ -151,7 +212,7 @@ export async function executeResourceBatch(
     check();
     if (monthly) {
       const initial = await readProgress(send);
-      sameMonth();
+      samePeriod();
       batch.initial = batch.progress = initial;
       batch.lines = lines(action, initial);
       persist();
@@ -160,11 +221,26 @@ export async function executeResourceBatch(
       if (!line.remaining) continue;
       const arena = line.key === "arena-ticket";
       check(arena);
-      line.before = line.balance = await balance(line);
+      const initial = await balance(line);
+      check(arena);
+      line.before = line.balance = initial.value;
+      if (initial.free && initial.free > 0) {
+        const progress =
+          batch.progress?.fish ?? (await readFishingProgress(send));
+        samePeriod();
+        line.fishing = {
+          date,
+          freeBefore: initial.free,
+          freeRemaining: initial.free,
+          freeCompleted: 0,
+          rodsUsed: 0,
+          progressBefore: progress,
+          progress,
+        };
+      }
       persist();
       check(arena);
-      if (line.balance < Math.min(line.remaining, arena ? 1 : 10))
-        throw new Halt("insufficient_balance");
+      if (arena && line.balance < 1) throw new Halt("insufficient_balance");
       if (arena && action.actionId === "monthly.fill" && action.teamId)
         await formation(
           send,

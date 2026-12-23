@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commands } from "@xyzw/protocol";
-import { RoleSettingValuesSchema } from "@xyzw/contracts";
+import { defaultCampStrategy, RoleSettingValuesSchema } from "@xyzw/contracts";
 import { runCamp } from "./camp.js";
 import type { Send } from "../modules/game/actions.js";
 import { shanghaiDay } from "../modules/game/reports.js";
@@ -12,25 +13,42 @@ function setup(initial: number, advance = true) {
     "club.campClaimTasks": true,
     "club.campFormation": "3",
   });
+  const roleId = randomUUID(),
+    updatedAt = new Date().toISOString();
   const day = shanghaiDay().slice(2).replaceAll("-", "");
   let attacks = initial;
   const targets: number[] = [],
     claimed: number[] = [];
+  const defender = (roleId: number) => ({
+    roleId,
+    challengeCnt: targets.filter((id) => id === roleId && advance).length,
+    failCnt: 0,
+  });
+  const stamp = Math.floor(Date.now() / 1000);
   const send: Send = async (command, payload) => {
     commands[command].payload.parse(payload ?? {});
     switch (command) {
+      case "system_getdatabundlever":
+        return { dataBundleVer: "test" };
       case "club_getinfo":
         return {
-          siege: { attackMap: { [day]: { attackCnt: attacks } } },
+          siege: {
+            taskResetTime: stamp,
+            taskProgress: { 4: 3, 5: 1, 6: 1, 7: 1 },
+            taskClaimedMap: Object.fromEntries(
+              [1, ...claimed].map((i) => [i, 1]),
+            ),
+            attackMap: { [day]: { attackCnt: attacks } },
+          },
           club: {
             oppoMap: {
-              1: {
+              2: {
                 defenders: {
                   1: { roleId: 11, defeated: true },
-                  2: { roleId: 12 },
-                  3: { roleId: 13 },
-                  4: { roleId: 14 },
-                  5: { roleId: 15 },
+                  2: defender(12),
+                  3: defender(13),
+                  4: defender(14),
+                  5: defender(15),
                 },
               },
             },
@@ -39,6 +57,7 @@ function setup(initial: number, advance = true) {
       case "presetteam_getinfo":
         return {
           presetTeamInfo: {
+            useTeamId: 3,
             presetTeamInfo: { 3: { teamInfo: { 1: { heroId: 99 } } } },
           },
         };
@@ -53,7 +72,7 @@ function setup(initial: number, advance = true) {
           },
         };
       case "club_gettargetteam":
-        return {};
+        return { targetId: payload?.targetId, team: { heroes: [101] } };
       case "club_attack":
         assert.equal(payload?.useItem, false);
         assert.deepEqual(payload?.teamSetParams, {
@@ -72,17 +91,43 @@ function setup(initial: number, advance = true) {
     }
   };
   return {
-    invoke: () => runCamp(send, () => settings),
+    invoke: (current = false) =>
+      runCamp(
+        send,
+        () => settings,
+        () => ({ roleId, updatedAt, strategy: defaultCampStrategy() }),
+        undefined,
+        async () => ({
+          COMMIT_ID: "test",
+          ClubWarTaskConf: Object.fromEntries(
+            [1, 2, 3, 4, 5, 6, 7].map((id) => [
+              id,
+              {
+                id,
+                taskTeam: id < 5 ? 1 : 3,
+                ClubWarTaskType: id === 1 ? 4 : id,
+                completeValue: id === 1 ? 3 : 1,
+                ifAbandon: id > 1 && id < 5 ? 1 : 0,
+              },
+            ]),
+          ),
+        }),
+        () => (current ? { "club.campFormation": "current" } : {}),
+      ),
     targets,
     claimed,
     settings,
   };
 }
-test("camp respects available attempts and claim progress", async () => {
+test("camp respects available attempts and claim progress", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-15T12:00:00+08:00"),
+  });
   const last = setup(9);
-  await last.invoke();
+  await last.invoke(true);
   assert.deepEqual(last.targets, [12]);
-  assert.deepEqual(last.claimed, [3, 4]);
+  assert.deepEqual(last.claimed, [5, 6, 7]);
   const many = setup(0);
   await many.invoke();
   assert.deepEqual(many.targets, [12, 13, 14]);
@@ -93,9 +138,13 @@ test("camp respects available attempts and claim progress", async () => {
   assert.deepEqual(off.targets, []);
   assert.deepEqual(off.claimed, []);
 });
-test("camp stops after an unconfirmed challenge", async () => {
+test("camp stops after an unconfirmed challenge", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-15T12:00:00+08:00"),
+  });
   const stale = setup(0, false);
-  await assert.rejects(stale.invoke(), /did not increase/);
+  await assert.rejects(stale.invoke(), /Unconfirmed camp progress/);
   assert.deepEqual(stale.targets, [12]);
   assert.deepEqual(stale.claimed, []);
 });

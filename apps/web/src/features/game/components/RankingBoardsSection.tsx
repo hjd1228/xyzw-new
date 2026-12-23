@@ -11,6 +11,7 @@ import {
   buildRankingScopeKey,
   createEmptyRankingQueryState,
   createRankingQueryController,
+  formatPowerCompact,
   formatPowerDisplay,
   formatRankDisplay,
   formatScoreDisplay,
@@ -345,6 +346,9 @@ export function RankingBoardsSection({
                   <th scope="col" className="px-3 py-2 text-right font-medium">
                     积分
                   </th>
+                  <th scope="col" className="px-3 py-2 text-right font-medium">
+                    红淬
+                  </th>
                   {onFillDuelTarget && (
                     <th scope="col" className="px-3 py-2 text-right font-medium">
                       切磋对象
@@ -383,11 +387,17 @@ export function RankingBoardsSection({
                       <td className="px-3 py-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
                         {row.serverId ? `区服 ${row.serverId}` : "未知"}
                       </td>
-                      <td className="px-3 py-2 text-right font-mono text-[11px] font-medium text-[var(--ink-primary)] tabular-nums">
-                        {formatPowerDisplay(row.power)}
+                      <td
+                        title={formatPowerDisplay(row.power)}
+                        className="px-3 py-2 text-right font-mono text-[11px] font-semibold text-[var(--accent-primary)] tabular-nums dark:text-[var(--accent-primary)]"
+                      >
+                        {formatPowerCompact(row.power)}
                       </td>
                       <td className="px-3 py-2 text-right font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
                         {formatScoreDisplay(row.score)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                        {formatScoreDisplay(row.redQuench)}
                       </td>
                       {onFillDuelTarget && (
                         <td className="px-3 py-2 text-right">
@@ -463,6 +473,9 @@ export function RankingBoardsSection({
                     <th scope="col" className="px-3 py-2 text-right font-medium">
                       积分
                     </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      红淬
+                    </th>
                     <th scope="col" className="px-3 py-2 font-medium">
                       联盟推测
                     </th>
@@ -499,11 +512,17 @@ export function RankingBoardsSection({
                         <td className="px-3 py-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
                           {row.serverId ? `区服 ${row.serverId}` : "未知"}
                         </td>
-                        <td className="px-3 py-2 text-right font-mono text-[11px] font-medium text-[var(--ink-primary)] tabular-nums">
-                          {formatPowerDisplay(row.power)}
+                        <td
+                          title={formatPowerDisplay(row.power)}
+                          className="px-3 py-2 text-right font-mono text-[11px] font-semibold text-[var(--accent-primary)] tabular-nums dark:text-[var(--accent-primary)]"
+                        >
+                          {formatPowerCompact(row.power)}
                         </td>
                         <td className="px-3 py-2 text-right font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
                           {formatScoreDisplay(row.score)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                          {formatScoreDisplay(row.redQuench)}
                         </td>
                         <td className="max-w-[220px] px-3 py-2">
                           <Badge

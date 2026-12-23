@@ -109,6 +109,8 @@ function makeMonthlyFixture(roleId: string): MonthlyReports {
         opponentRevives: 1,
         ownKills: 15,
         opponentKills: 8,
+        ownBattleScore: 0,
+        opponentBattleScore: null,
         ownPills: 5,
         opponentPills: 2,
         ownAlliance: ALL_SEVEN_AMBIGUOUS,
@@ -140,9 +142,18 @@ function makeMonthlyFixture(roleId: string): MonthlyReports {
     ],
     missingDates: ["2026-01-10"],
     legacyDates: [],
-    clubTotals: [],
-    memberRankings: [],
-    alliances: [],
+    clubTotals: [{
+      id: "10", name: "青岚俱乐部", matches: 1, kills: 15, deaths: null,
+      buildings: null, revives: 3, pills: 5, battleScore: 0, killDeathRatio: null,
+    }],
+    memberRankings: [{
+      id: "1", name: "本方甲", clubId: "10", matches: 1, kills: 0, deaths: 5,
+      buildings: null, revives: null, streak: null, pills: null, killDeathRatio: 0,
+    }],
+    alliances: [{
+      name: "龙盟", source: "announcement", clubCount: 1, matches: 1,
+      kills: 15, deaths: null, buildings: null, revives: 3, pills: 5, battleScore: 0,
+    }],
     csv: "\uFEFFsection\n",
   };
 }
@@ -167,6 +178,7 @@ test("B3-02/03/04/05 component mount: WarStandingsDetail blocks mismatched expec
   );
   assert.ok(html1.includes("对手九号"));
   assert.ok(html1.includes("查询当前阵容"));
+  assert.equal(html1.includes("K/D"), false);
   assert.ok(html1.includes("公告：仅本方已获取"));
   assert.ok(html1.includes("whitespace-normal"));
   assert.ok(html1.includes("break-words"));
@@ -279,6 +291,11 @@ test("B3-01/05/06 component mount: WarMonthlyReportView handles empty month with
   );
   assert.ok(mismatchHtml.includes("whitespace-normal"));
   assert.ok(mismatchHtml.includes("金砖联盟"));
+  assert.match(mismatchHtml, /<span>历史总分 0<\/span>/);
+  assert.match(mismatchHtml, /<span>历史总分 未知<\/span>/);
+  assert.match(mismatchHtml, /<th[^>]*>历史总分<\/th>/);
+  assert.match(mismatchHtml, /<th[^>]*>K\/D<\/th>/);
+  assert.match(mismatchHtml, /<td[^>]*>0\.00<\/td>/);
   assert.match(
     mismatchHtml,
     /<button[^>]*disabled=""[^>]*>填入同步日期<\/button>/

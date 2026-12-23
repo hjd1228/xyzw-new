@@ -1,22 +1,30 @@
+import {
+  automationDefinitions,
+  type Definitions,
+  dataVersion,
+} from "./automation/definitions.js";
 import { z } from "zod";
 import { ne } from "drizzle-orm";
-import type { RoleSettingValues } from "@xyzw/contracts";
+import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
 import { formation } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
 import type { Db } from "../db/client.js";
 import { dailyActions } from "../db/schema/game.js";
-import { action, gameDate, type Send } from "../modules/game/actions.js";
+import { gameDate, runScheduledResource, type Send } from "../modules/game/actions.js";
 import { dream, jar } from "../modules/game/helpers.js";
 import { shanghaiDay } from "../modules/game/reports.js";
 import {
   buyDreamItems,
   dreamOptions,
   weirdTower,
+  weirdTowerSteps,
   claimTowerPass,
+  type TowerStep,
+  type TowerStepRunner,
 } from "./dungeon.js";
 import { signup } from "./signup.js";
 import { mergeBox } from "./mergeBox.js";
-import { fallbackBuy, shopClub, shopKeys } from "./shops.js";
+import { fallbackBuy, shopClub, shopKeys, type ReadOptions } from "./shops.js";
 import { runLegacy, runProgress, runMatch, towerClub } from "./progress.js";
 import { genieKeys, runGenie } from "./genie.js";
 import { runSkin } from "./skin.js";
@@ -69,6 +77,8 @@ export async function daily(
   send: Send,
   log: Log,
   answers: ReadonlyMap<string, number> = new Map(),
+  definitions: Definitions = automationDefinitions(),
+  options: ReadOptions = () => ({}),
 ) {
   const initial = await send("role_getroleinfo");
   const data = z.object({ role: state.optional() }).parse(initial ?? {}).role;
@@ -83,6 +93,7 @@ export async function daily(
   const available = (stamp: number | undefined) =>
     !!current && (stamp ?? 0) < current.dailyTime;
   const supported = new Set<string>([
+    ...AutomationKeySchema.options,
     "daily.loginOnce",
     "dungeon.dailyBossFridayNoon",
     "daily.jarSaveMode",
@@ -97,13 +108,7 @@ export async function daily(
     "club.campAutoChallenge",
     "club.campClaimTasks",
     ...dreamOptions,
-    "dungeon.weirdTowerClimb",
-    "dungeon.weirdTowerBox",
-    "dungeon.weirdTowerKey",
-    "dungeon.weirdTowerAutoMerge",
-    "dungeon.weirdTowerMergeReward",
-    "dungeon.weirdTowerClubReward",
-    "dungeon.weirdTowerPass",
+    ...Object.keys(weirdTowerSteps),
   ]);
   function remaining(condition: number, target: number) {
     if (!current) return 0;
@@ -199,11 +204,19 @@ export async function daily(
         platinum: 2004,
         diamond: 2005,
       }[s["daily.openBoxType"]];
-      await action(
-        db,
-        id,
+      await runScheduledResource(
+        (cmd, payload) => {
+          const latest = settings();
+          if (
+            cmd === "item_openbox" &&
+            (gameDate() !== day ||
+              !latest["daily.openBoxes3"] ||
+              latest["daily.openBoxType"] !== s["daily.openBoxType"])
+          )
+            throw new Error("Chest plan changed");
+          return send(cmd, payload);
+        },
         { actionId: "chest", itemId, count: remaining(7, 3) },
-        send,
       );
     },
     remaining(7, 3) > 0,
@@ -216,8 +229,20 @@ export async function daily(
         await send("hero_recruit", { recruitType: 3, recruitNumber: 1 });
         count--;
       }
-      if (count && settings()["daily.recruitEnable"])
-        await action(db, id, { actionId: "recruit", count }, send);
+      if (count)
+        await runScheduledResource(
+          (cmd, payload) => {
+            const latest = settings();
+            if (
+              gameDate() !== day ||
+              !latest["daily.recruitEnable"] ||
+              latest["daily.recruitTimes"] !== s["daily.recruitTimes"]
+            )
+              throw new Error("Recruit plan changed");
+            return send(cmd, payload);
+          },
+          { actionId: "recruit", count },
+        );
     },
     remaining(4, Number(v["daily.recruitTimes"])) > 0,
   );
@@ -225,13 +250,39 @@ export async function daily(
     "daily.arena",
     (s) =>
       formation(send, s["daily.arenaFormation"], () =>
-        action(db, id, { actionId: "arena", count: 1 }, send),
+        runScheduledResource(
+          (cmd, payload) => {
+            const latest = settings();
+            if (
+              gameDate() !== day ||
+              !latest["daily.arena"] ||
+              latest["daily.arenaFormation"] !== s["daily.arenaFormation"]
+            )
+              throw new Error("Arena plan changed");
+            return send(cmd, payload);
+          },
+          { actionId: "arena", count: 1 },
+        ),
       ),
     remaining(13, 1) > 0 && monthlyPeriod().arenaOpen,
   );
   await run(
     "living.normalFish",
-    () => action(db, id, { actionId: "fish", type: 1, count: 1 }, send),
+    () =>
+      runScheduledResource(
+        (cmd, payload) => {
+          const latest = settings();
+          if (
+            cmd === "artifact_lottery" &&
+            (gameDate() !== day ||
+              !latest["living.normalFish"] ||
+              latest["living.normalFishMonthly"])
+          )
+            throw new Error("Fishing plan changed");
+          return send(cmd, payload);
+        },
+        { actionId: "fish", type: 1, count: 1 },
+      ),
     !!current && !v["living.normalFishMonthly"],
   );
   await run(
@@ -418,6 +469,8 @@ export async function daily(
             settings,
             () => reserve("daily.blackMarket"),
             log,
+            current!.dailyTime,
+            options,
           ))
         )
           return;
@@ -466,16 +519,79 @@ export async function daily(
   await run(
     "dungeon.weirdTowerEnable",
     async () => {
-      await weirdTower(send, settings, formation);
-      if (current && settings()["dungeon.weirdTowerPass"])
-        await claimTowerPass(send, settings, () =>
-          reserve("dungeon.weirdTowerPass"),
+      const selected = new Map<
+        TowerStep,
+        { confirmed: number; detail?: string }
+      >();
+      const initial = settings();
+      for (const key of Object.keys(weirdTowerSteps) as TowerStep[]) {
+        if (initial[key]) selected.set(key, { confirmed: 0 });
+      }
+      let failed: TowerStep | undefined;
+      const step: TowerStepRunner = async (key, work) => {
+        const receipt = selected.get(key);
+        if (!receipt) return;
+        const latest = settings();
+        if (
+          !latest["dungeon.weirdTowerEnable"] ||
+          !latest[key] ||
+          gameDate() !== day
+        ) {
+          receipt.detail = "设置或日期已变化";
+          return;
+        }
+        try {
+          const detail = await work(() => receipt.confirmed++);
+          receipt.detail =
+            detail ?? (receipt.confirmed ? undefined : "未满足执行条件");
+        } catch (error) {
+          failed ??= key;
+          throw error;
+        }
+      };
+      try {
+        await weirdTower(send, settings, formation, step);
+        await step("dungeon.weirdTowerPass", async (confirm) =>
+          current
+            ? claimTowerPass(
+                send,
+                settings,
+                () => reserve("dungeon.weirdTowerPass"),
+                confirm,
+              )
+            : "缺少当日角色进度",
         );
-      if (current && settings()["dungeon.weirdTowerClubReward"])
-        await towerClub(send, settings, () =>
-          reserve("dungeon.weirdTowerClubReward"),
+        await step("dungeon.weirdTowerClubReward", async (confirm) =>
+          current
+            ? towerClub(
+                send,
+                settings,
+                () => reserve("dungeon.weirdTowerClubReward"),
+                confirm,
+              )
+            : "缺少当日角色进度",
         );
-      await mergeBox(send, settings);
+        await mergeBox(send, settings, step);
+      } finally {
+        for (const [key, receipt] of selected) {
+          const prefix = "怪异塔 · " + weirdTowerSteps[key] + "：";
+          const confirmed = receipt.confirmed
+            ? "已回读确认 " + receipt.confirmed + " 次；"
+            : "";
+          if (key === failed) {
+            log(prefix + confirmed + "本次操作结果未确认，已停止后续写入", "warn");
+          } else {
+            const detail =
+              receipt.detail ??
+              (receipt.confirmed
+                ? "本项已结束"
+                : failed
+                  ? "前序操作中止，本项未执行"
+                  : "未满足执行条件，本项未执行");
+            log(prefix + confirmed + detail);
+          }
+        }
+      }
     },
     true,
     false,
@@ -527,7 +643,8 @@ export async function daily(
     },
     !!current && !!stats && !!times,
   );
-  if (current) await runGenie(send, settings, current.dailyTime, reserve);
+  if (current)
+    await runGenie(send, settings, current.dailyTime, reserve, options);
   await run(
     "event.skinEnable",
     () => runSkin(send, settings, () => reserve("event.skinEnable")),
@@ -542,20 +659,66 @@ export async function daily(
   );
   await run(
     "event.gachaWorkshop",
-    () => send("gacha_drawreward", { num: 1, isGroup: false }),
+    async () => {
+      const version = dataVersion.safeParse(
+        await send("system_getdatabundlever"),
+      ).data;
+      const rules =
+        version &&
+        (await definitions(version.dataBundleVer).catch(() => undefined));
+      const active = z
+        .object({
+          gachaFreeDay: z.array(z.int().min(1).max(7)).min(1).max(7),
+          gachaFreeNum: z.literal(1),
+        })
+        .safeParse(rules?.GachaConstant).data;
+      if (!active || !active.gachaFreeDay.includes(weekday || 7)) {
+        log("无已核实的当日免费扭蛋，已跳过", "warn");
+        return;
+      }
+      const before = z
+        .object({ role: state })
+        .parse(await send("role_getroleinfo")).role;
+      if (
+        !before.statistics ||
+        before.dailyTask?.dailyTime !== current?.dailyTime ||
+        !available(before.statistics["gacha:free"]) ||
+        !settings()["event.gachaWorkshop"] ||
+        !reserve("event.gachaWorkshop")
+      )
+        return;
+      await send("gacha_drawreward", { num: 1, isGroup: false });
+      const after = z
+        .object({ role: state })
+        .parse(await send("role_getroleinfo")).role;
+      const at = after.statistics?.["gacha:free"];
+      if (
+        after.dailyTask?.dailyTime !== current?.dailyTime ||
+        !at ||
+        available(at) ||
+        at > Date.now() / 1000
+      )
+        throw Error("Free gacha not confirmed");
+    },
     !!stats && available(stats["gacha:free"]),
+    false,
   );
   await run("living.fishPointExchange", () => send("artifact_exchange"));
   await run(
     "living.weeklyQuiz",
-    () =>
-      weeklyQuiz(
+    () => {
+      const fromGame = options()["living.quizFromGameTable"];
+      return weeklyQuiz(
         send,
         answers,
-        () => settings()["living.weeklyQuiz"],
+        () =>
+          settings()["living.weeklyQuiz"] &&
+          options()["living.quizFromGameTable"] === fromGame,
         () => reserve("living.weeklyQuiz"),
         log,
-      ),
+        fromGame ? definitions : undefined,
+      );
+    },
     !!current,
     false,
   );

@@ -32,11 +32,31 @@
 - 发布前运行 `npm run release:check`。Git 和源码 ZIP 应包含客户端、入口模板和 `deploy/h5Assets.json`。清单逐项记录 SHA-256，构建及发布会校验内容。更新客户端时请审核其来源、分发许可和每个文件，再同步修改清单、布局与测试。切勿直接导入整个下载目录。
 - H5 仍依赖游戏服务及其在线资源。随附 Nginx 示例仅对 `/game/` 放行客户端所用的资源域名、游戏连接和动态脚本执行。客户端与工作台同源，远程脚本必须可信。仅在确认有权分发并信任该版本及其资源来源时公开和部署。
 
+### H5 游戏版本同步
+
+每次打开新的游戏页，启动器都会向游戏服请求 `platform=hortor&version=0.1.0-androidh5` 对应的清单。这个参数选择 H5 渠道，实际游戏版本由响应中的 `bundleVers.codeVersion` 决定。不要把某次返回的游戏版本填入请求参数。应用新清单时保留本地 internal 包，其余分包按同一份响应更新。旧窗口不会在运行中切换版本，结束后重新打开即可取新清单。
+
+请求不携带凭据，禁止缓存和重定向。缺少 launcher、game 或 codeVersion 时停止本次启动，避免新旧分包混用。排查版本时先核对站内发布的 `main.2a00e.js` 与 `deploy/h5Assets.json`，再对照启动日志的 codeVersion 和分包摘要。不要修改登录平台、手工更换单个分包或使用资源生成快照覆盖远程清单。共享图片分发开关与此版本请求相互独立。
+
 ### H5 启动排查
+
+发布自有或授权扩展时，将脚本与 `H5_FEATURE_MANIFEST` 放在同一目录。使用 `requires` 声明前置扩展，使用 `clientBuilds` 列出通过验收的内置客户端构建编号。可在同一源码工作区读取构建编号。
+
+```bash
+node --input-type=module -e 'import { bundledH5ClientBuild } from "./deploy/h5Dev.ts"; process.stdout.write(bundledH5ClientBuild + "\n")'
+```
+
+预设中须显式选中所需的前置扩展。基础游戏可在扩展版本不兼容、依赖初始化失败时继续启动，具体原因在游戏顶栏查看。
 
 从工作台启动时需要当前角色的 H5 运行时授权和已关联的 BIN。微信直连扫码导入时，服务端会在当前用户已上传的未关联 BIN 中核对角色身份与完整区服编号。仅有一个匹配项时自动关联。扫码生成的临时账号数据在导入结束后清除。
 
-工作台桥接脚本先请求启动授权，再加载客户端登录脚本。每个游戏页面使用独立的内存存储。未授权或取件失败时终止启动。可运行 `node --test deploy/h5Dev.test.ts` 验证本地资源和启动入口。场景加载成功只代表引擎就绪。
+服务端只允许身份匹配的 BIN 启动。没有关联文件或存在多个文件但未指定时返回 409，不占用角色。提供文件 ID 时仍需核对所有者、角色和完整区服编号。角色卡片与游戏工作区共享占用。同一用户的重复角色记录也不能同时进入同一游戏身份。
+
+工作台桥接先请求授权，等待入口脚本加载完成后才领取本次 BIN。每个游戏页面使用独立内存存储。必要脚本失败时检查开发服务或 Nginx 的 `/game/` 文件状态、版本与清单。不要用直接改摘要的方式绕过校验。用 `node --test deploy/h5Dev.test.ts` 验证本地资源和启动入口。场景就绪仅说明引擎已加载。
+
+工作台续期和游戏页心跳每 20 秒各发一次，任一有效期到达 60 秒都会回收角色。运行时 Cookie 的路径为 `/api/h5`，生产环境须使用 HTTPS。首次心跳 401 会等待工作台刷新登录，短暂故障只在有效期内重试心跳。取件不会重放。失败后重新启动或核对 BIN，不要在日志、录屏和问题报告中附带会话信息。
+
+示例 Nginx 仅对清单里的两张带版本号且没有查询参数的 PNG 使用浏览器默认缓存。其余游戏页文件和授权响应禁止缓存。升级时同时核对 `h5Assets.json`、Nginx 图片路径和 `h5Dev.test.ts`，整套保留可回退的发行文件。当前按单个 API 进程管理占用，重启后需要重新启动游戏。
 
 ## 可选上游
 
@@ -57,3 +77,44 @@
 | /roles/authorize | grant、ids | 已授权 items，每项含 id 和仅供 API 加密入库的 rawToken |
 
 二维码必须与授权服务同源，无查询参数、片段和用户信息。所有凭据类字段不得写入日志或前端持久化存储。
+
+## H5 服务器共享资源中心
+
+该模块默认关闭。未设置 `GAME_ASSETS_ROOT` 时不创建资源目录，不影响角色授权或单次取件。首期只允许审核通过且可以公开分发的静态 PNG、WebP、JPEG。没有远程下载、请求回填、账号透传或自动更新。当前游戏客户端仍走原有加载路径。对接下载器时需要在 iframe 内使用共享契约，单独上线服务端不会让现有请求自动改道。
+
+### 用合成样本验证
+
+在项目根目录使用 Node 24、npm 11，先执行 `npm ci` 和 `npm run build`。离线工具通过项目已有的 tsx 执行，不需要工作台账号、数据库或环境密钥。以下示例在新建的临时目录运行，`sample` 拒绝写入已有目录。
+
+```bash
+sandbox="$(mktemp -d)"
+root="$sandbox/game-assets"
+node --import tsx scripts/gameAssets.ts sample "$root"
+node --import tsx scripts/gameAssets.ts import "$root" sample-a
+node --import tsx scripts/gameAssets.ts publish "$root" sample-1 1
+node --import tsx scripts/gameAssets.ts enable "$root" 2
+node --import tsx scripts/gameAssets.ts import "$root" sample-delta
+node --import tsx scripts/gameAssets.ts publish "$root" sample-2 4
+node --import tsx scripts/gameAssets.ts verify "$root" sample-2
+node --import tsx scripts/gameAssets.ts rollback "$root" 5
+node --import tsx scripts/gameAssets.ts disable "$root" 6
+node --import tsx scripts/gameAssets.ts status "$root"
+```
+
+末尾数字是操作前的 `revision`，只适用于上述顺序和全新的目录。其他场景先用 `status` 读取版本号。旧版本号不能覆盖新操作。样本提供 sample-a、sample-b 两份整包和一份等价的 sample-delta。后两者生成同一发布编号，择一导入。每个版本包含一张共用图片、一张同名换图、一个空分包和一组仅用于离线检查的自制图集、骨骼占位文件及图页。两版共三个线上对象。首次导入只生成候选，发布与启用要分别执行。
+
+`node --import tsx scripts/gameAssets.ts inventory <快照目录> [相邻快照目录]` 只读 versions.json 和 bundles，输出计数与差异。没有实体、完整摘要或授权的状态文件无法发布。缺记录、非空 failed、gone 均不会触发自动删除。
+
+### 审核和导入真实材料
+
+1. 在 Web 根目录、Git 和工作台数据库目录之外配置专用绝对路径。API 与离线工具使用同一个本地文件系统和服务账号。示例为 `/srv/xyzw/game-assets`。只让 Nginx 具有逐级遍历目录和读取 `objects/` 的权限。禁止把整个资源根目录设为网站根或上传目录。不要给普通用户、其他进程或网站账号写权限。备份 `state/` 元数据和不可变的 `releases/`、`objects/`、受信来源，使用 SQLite 一致性备份或停服复制。
+2. 由受信审核人员在 `sources/<sourceId>/manifest.json` 放入清单，图片放在 `sources/<sourceId>/files/<分包名>/<逻辑路径>`。来源编号、发布编号分别唯一。离线样本展示完整结构。整包声明 `schemaVersion=1`、`mode=full`、`releaseId`、`platform`、`build`、`manifestVersion` 和 `bundles`。每个分包有 name、version、files，图片含 path、format、bytes、sha256。逻辑路径只用相对路径，格式为 png、jpeg 或 webp。授权须覆盖完整索引和目标用户，图片不得携带身份参数、来源 URL、脚本或敏感元数据。
+3. 增量清单使用 `mode=delta`、当前 `baseReleaseId`、`changes` 和 `targetSha256`。add 提供完整 bundle，replace 提供旧版本 from、新 bundle 和明确的 removed 文件列表，remove 提供 name 和 from。用 `node --import tsx scripts/gameAssets.ts index-hash <目标整包清单所在目录>` 从独立审核的目标整包生成标准摘要。无变化的引用复用已验证对象。审核目标包括复用部分。每个发布使用独立来源编号，不能覆盖旧版审核记录。
+4. 将审核登记在 `state/approvals.json` 的数组中，每项为 `{ "sourceId": "review-01", "manifestSha256": "<原始清单的64位小写SHA-256>", "scope": "public", "reviewer": "reviewer-01", "expiresAt": "<UTC ISO 时间>" }`。通过临时文件原子替换，保留仍在使用的旧版。审核清单必须来自独立可信来源，不能直接认可上传方自报的摘要。许可到期、移除登记、撤回发布或关闭映射会停止相应的新读取。需要即时远程删除所有副本的素材不得进入公共缓存。
+5. 单图不超过 16 MiB、单边 8,192、总像素 16,777,216。清单最多 8 MiB、4,096 个分包、20,000 条图片引用，批次按声明字节计最多 512 MiB。预留 256 MiB，最多保留 128 个版本。单写任务独占，取消或中断不移动指针。失联任务超过 120 秒后由下一次启动或导入回收。重新导入时重新校验，已发布对象按摘要复用。失败详情只保存原因分类。校验或修复通过 `verify <root> <releaseId>`、`repair <root> <releaseId>` 执行，修复只恢复原摘要。增量索引重建仍需要已核验的基线。
+6. 设置 `GAME_ASSETS_ROOT` 后启动 API。同步调整 [Nginx 配置](nginx/xyzw.conf) 中的 `alias`，指向同一根目录的 objects 子目录，检查配置后重载。外部只请求 `/game-assets/objects/<前两位>/<摘要>.<扩展名>`。代理不转发客户端凭据与请求体。Fastify 检查开关、发布、许可、文件和摘要，Nginx 通过内部位置发送图片。请通过 Nginx 验证，直连 Fastify 的对象响应不包含图片正文。当前 Vite 代理只处理工作台 API 和 WS。
+7. 启用后用 `GET /api/v1/game-assets/index?platform=h5web&build=sample-1&manifestVersion=test-1` 检查上述样本。使用原分包版本和相对路径精确查找，单窗口固定索引。索引和错误禁止缓存。摘要对象最多缓存一天，且不超过许可剩余整秒。未命中或校验失败仅回原路径一次。不得重复申请角色或领取 BIN。紧急停用执行 `disable <root> <revision>`。单版撤回执行 `revoke <root> <releaseId> <revision>`。旧窗口如已在本地缓存内容，服务器无法清除其设备上的副本。
+
+管理端 API 在 `/api/v1/admin/game-assets` 下，需管理员、MFA，写操作还需 CSRF。详情见 [共享契约](../packages/contracts/src/gameAssets.ts)。先查清理预览，再提交相同 planId。当前、回退和有效候选均受保护，有活动 H5 窗口时保守保留其余未撤回的有效发布。只允许在负责该站点 H5 占用的单一 API 实例执行清理。禁止直接清空 objects 或删除用户目录。
+
+监测时分开记录状态中的 `delivery.allowed`、`missed`、`allowedBytes` 与 Nginx 实际发送量。前者是本进程作出的对象许可决定和对应整文件字节数，包含 HEAD、304、范围请求。实际出口使用 Nginx 的 `$status $body_bytes_sent $request_time` 三字段专用日志，必要时在 http 块定义 log_format 并仅为内部图片位置启用。不要记录 URI、查询、来源、Cookie、账号、IP 或请求头。浏览器命中缓存时服务器可能收不到请求。默认关闭静态访问日志。

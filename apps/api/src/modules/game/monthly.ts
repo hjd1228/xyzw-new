@@ -1,10 +1,9 @@
 import { z } from "zod";
-import type {
-  ArenaAvoid,
-  RoleAction,
-  MonthlyStopSchema,
-} from "@xyzw/contracts";
+import type { RoleAction, MonthlyStopSchema } from "@xyzw/contracts";
 import type { Send } from "./actions.js";
+import { arenaSession } from "./battles.js";
+import { fishingBalance, checkFishingBalance } from "./fishing.js";
+import { readBatchBalances } from "./resources.js";
 import { formation } from "./formation.js";
 import { shanghaiDay } from "./reports.js";
 
@@ -28,89 +27,25 @@ export function monthlyPeriod(now = Date.now()) {
     arenaOpen: hour >= 6 && hour < 22,
   };
 }
-export async function readProgress(send: Send) {
+async function readActivity(send: Send) {
   const data = record.parse(await send("activity_get"));
   const body = data.body === undefined ? data : record.parse(data.body);
+  return body.activity ?? body;
+}
+export async function readFishingProgress(send: Send) {
+  return progressSchema
+    .pick({ myMonthInfo: true })
+    .parse(await readActivity(send)).myMonthInfo["2"].num;
+}
+export async function readProgress(send: Send) {
   const { myMonthInfo, myArenaInfo } = progressSchema.parse(
-    body.activity ?? body,
+    await readActivity(send),
   );
   return { fish: myMonthInfo["2"].num, arena: myArenaInfo.num };
 }
 export async function monthlyStatus(send: Send) {
   const progress = await readProgress(send);
   return { period: monthlyPeriod(), progress };
-}
-
-async function targetsForArena(send: Send) {
-  const response = await send("arena_getareatarget");
-  const targets = Array.isArray(response)
-    ? { list: response }
-    : record.parse(response);
-  const candidates = targets.rankList ??
-    targets.roleList ??
-    targets.targets ??
-    targets.targetList ??
-    targets.list ?? [targets];
-  return Array.isArray(candidates)
-    ? candidates
-    : Object.values(record.parse(candidates));
-}
-export async function opponent(send: Send) {
-  const first = record.parse((await targetsForArena(send))[0]);
-  return count.positive().parse(first.roleId ?? first.id ?? first.targetId);
-}
-const teamSlot = z.object({
-  heroId: count.positive().optional(),
-  id: count.positive().optional(),
-});
-const team = z.record(z.string().regex(/^[0-4]$/), teamSlot);
-export async function filteredArena(send: Send, avoid: ArenaAvoid) {
-  const candidates = z
-    .array(record)
-    .max(500)
-    .parse(await targetsForArena(send));
-  for (const row of candidates) {
-    const targetId = count
-      .positive()
-      .parse(row.roleId ?? row.id ?? row.targetId);
-    if (avoid.roleIds?.includes(targetId)) continue;
-    if (avoid.lineupTypes) {
-      const type = z
-        .string()
-        .trim()
-        .min(1)
-        .max(48)
-        .safeParse(row.lineupType ?? row.lineup ?? row.teamType);
-      if (!type.success || avoid.lineupTypes.includes(type.data)) continue;
-    }
-    if (avoid.heroIds) {
-      const data = z
-        .object({
-          roleBattleTeam: z.object({ battleTeam: team }).optional(),
-          teamInfo: z.object({ team }).optional(),
-        })
-        .parse(await send("role_gettargetteam", { targetId }));
-      const heroes = Object.values(
-        data.roleBattleTeam?.battleTeam ?? data.teamInfo?.team ?? {},
-      );
-      const excluded = avoid.heroIds;
-      if (
-        !heroes.length ||
-        heroes.some((hero) => {
-          const id = hero.heroId ?? hero.id;
-          return !id || excluded.includes(id);
-        })
-      )
-        continue;
-    }
-    await send("fight_startareaarena", { targetId });
-    return true;
-  }
-  return false;
-}
-export async function arena(send: Send) {
-  const targetId = await opponent(send);
-  return send("fight_startareaarena", { targetId });
 }
 
 type ScheduledFishing = { enabled: () => boolean; reserve: () => boolean };
@@ -134,11 +69,29 @@ export async function fillMonthly(
   const fishGoal = scheduled
     ? Math.ceil((320 * period.day) / period.days)
     : 320;
+  const prepareArena = arenaSession(send);
+  const tickets = async () =>
+    readBatchBalances(await send("role_getroleinfo"), ["arena-ticket"])[0]!
+      .value;
+  let fishing: ReturnType<typeof fishingBalance> | undefined;
+  let ticketCount: number | undefined;
   let reserved = false;
   async function fill(key: "fish" | "arena"): Promise<Reason | undefined> {
     const goal = key === "fish" ? fishGoal : 240;
     while (progress[key] < goal && completed[key] < input[key]) {
       if (crossedMonth()) return "period_changed";
+      if (key === "fish") {
+        fishing ??= fishingBalance(await send("role_getroleinfo"));
+        if (period.date !== shanghaiDay()) return "period_changed";
+      }
+      const free = key === "fish" && (fishing?.free ?? 0) > 0;
+      const n = Math.min(
+        key === "fish" && !free ? 10 : 1,
+        goal - progress[key],
+        input[key] - completed[key],
+      );
+      if (!free && (key === "fish" ? fishing!.rods : ticketCount!) < n)
+        return "insufficient_balance";
       if (scheduled) {
         if (period.date !== shanghaiDay()) return "period_changed";
         if (!scheduled.enabled()) return;
@@ -147,11 +100,6 @@ export async function fillMonthly(
           reserved = true;
         }
       }
-      const n = Math.min(
-        key === "fish" ? 10 : 1,
-        goal - progress[key],
-        input[key] - completed[key],
-      );
       if (key === "fish") {
         await send("artifact_lottery", {
           type: 1,
@@ -160,25 +108,45 @@ export async function fillMonthly(
         });
       } else {
         if (!monthlyPeriod().arenaOpen) return "arena_closed";
-        const targetId = await opponent(send);
+        const fight = await prepareArena();
         if (crossedMonth()) return "period_changed";
         if (!monthlyPeriod().arenaOpen) return "arena_closed";
-        await send("fight_startareaarena", { targetId });
+        if (!fight) throw new Error("Missing arena opponent");
+        await fight();
       }
-      if (crossedMonth()) return "period_changed";
+      if (crossedMonth() || (key === "fish" && period.date !== shanghaiDay()))
+        return "period_changed";
       const after = await readProgress(send);
-      if (crossedMonth()) return "period_changed";
+      if (crossedMonth() || (key === "fish" && period.date !== shanghaiDay()))
+        return "period_changed";
       const gain = after[key] - progress[key];
-      const regressed =
-        after.arena < progress.arena || after.fish < progress.fish;
+      const other = key === "fish" ? "arena" : "fish";
+      const changed = after[other] !== progress[other];
       progress = after;
-      completed[key] += Math.max(0, Math.min(n, gain));
-      if (gain !== n || regressed) return "progress_mismatch";
+      if (gain <= 0 || gain > n || changed) return "progress_mismatch";
+      if (key === "fish") {
+        const next = fishingBalance(await send("role_getroleinfo"));
+        if (period.date !== shanghaiDay()) return "period_changed";
+        const reason = checkFishingBalance(fishing!, next, gain);
+        if (reason) return reason;
+        fishing = next;
+      } else {
+        const next = await tickets();
+        if (crossedMonth()) return "period_changed";
+        if (ticketCount! - next !== 1) return "balance_mismatch";
+        ticketCount = next;
+      }
+      completed[key] += gain;
+      if (gain !== n) return "progress_mismatch";
     }
   }
   const reason = await fill("fish");
   if (reason || !input.arena || progress.arena >= 240) return finish(reason);
   if (!monthlyPeriod().arenaOpen) return finish("arena_closed");
+  ticketCount = await tickets();
+  if (crossedMonth()) return finish("period_changed");
+  if (!monthlyPeriod().arenaOpen) return finish("arena_closed");
+  if (!ticketCount) return finish("insufficient_balance");
   const stop = input.teamId
     ? await formation(send, input.teamId, () => fill("arena"))
     : await fill("arena");

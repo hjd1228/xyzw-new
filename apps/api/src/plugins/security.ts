@@ -11,6 +11,18 @@ import { digest, equal, randomToken } from "../modules/auth/crypto.js";
 import { iso, type Sessions } from "./auth.js";
 import { ApiError } from "./errorHandler.js";
 
+// Use only the authenticated account for an account-scoped route. Many
+// workbenches can arrive via one reverse proxy, sharing its remote address.
+export function accountRateLimit(max: number) {
+  return {
+    rateLimit: {
+      max,
+      timeWindow: "1 minute",
+      keyGenerator: (req: FastifyRequest) => req.identity?.user.id ?? req.ip,
+    },
+  };
+}
+
 export async function installSecurity(
   app: FastifyInstance,
   db: Db,
@@ -43,11 +55,13 @@ export async function installSecurity(
   });
   app.addHook("onRequest", async (req) => {
     if (!req.routeOptions.url || req.method === "OPTIONS") return;
-    // The H5 runtime shell has no CSRF token. /api/h5/* is instead bound to
+    // Only the H5 runtime heartbeat has no CSRF token. It is bound to
     // the login session family and an HttpOnly cookie on Path=/api/h5, which
     // SameSite=Lax never attaches to a cross-site POST.
-    const h5Runtime = req.routeOptions.url.startsWith("/api/h5/");
-    if (!["GET", "HEAD"].includes(req.method) && !h5Runtime) {
+    const heartbeat =
+      req.method === "POST" &&
+      req.routeOptions.url === "/api/h5/sessions/heartbeat";
+    if (!["GET", "HEAD"].includes(req.method) && !heartbeat) {
       const headers = CsrfHeaderSchema.safeParse(req.headers);
       const value = req.cookies[name];
       if (
@@ -59,9 +73,24 @@ export async function installSecurity(
     }
     if (!req.routeOptions.config.public) sessions.guard(req);
   });
+  app.addHook("preHandler", async (req) => {
+    // A slow request body can finish after logout. Check again before a
+    // guarded write can change privileges, publish, or reserve a role.
+    if (
+      req.routeOptions.config.recheckAfterBody &&
+      (req.method === "POST" || req.method === "PUT" || req.method === "PATCH")
+    )
+      sessions.guard(req);
+  });
   app.addHook("onResponse", async (req, reply) => {
     const path = req.routeOptions.url;
-    if (!path || ["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+    if (
+      !path ||
+      req.method === "HEAD" ||
+      req.method === "OPTIONS" ||
+      (req.method === "GET" && !req.routeOptions.config.auditRead)
+    )
+      return;
     db.insert(auditLogs)
       .values({
         id: req.id,

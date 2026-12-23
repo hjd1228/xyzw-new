@@ -1,6 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +28,7 @@ async function setup(t: TestContext, options: NodeJS.ProcessEnv = {}) {
   );
   db.update(users).set({ role: "admin" }).where(eq(users.id, user.id)).run();
   await admin.call("/admin/users", 403, undefined, "GET");
+  await admin.call("/admin/changelog", 403, undefined, "GET");
   const { secret } = c.MfaSetupResponseSchema.parse(
     await admin.call("mfa/setup"),
   );
@@ -41,7 +43,7 @@ async function setup(t: TestContext, options: NodeJS.ProcessEnv = {}) {
   const target = c.RegisterResponseSchema.parse(
     await other.call("register", 200, input),
   ).user;
-  return { client, admin, other, target, input, user };
+  return { client, admin, other, target, input, user, db };
 }
 
 test("admin inspection separates configured services, active sockets and saved plans", async (t) => {
@@ -65,6 +67,12 @@ test("admin inspection separates configured services, active sockets and saved p
     smtpConfigured: false,
     authorizationConfigured: false,
     importConfigured: true,
+  });
+  assert.deepEqual(state.gameCapabilities, {
+    publishedH5Scripts: 0,
+    localQuizQuestions: 0,
+    saltMapConfigured: false,
+    assetRootConfigured: false,
   });
   assert.deepEqual(state.gameConnections, {
     connecting: 0,
@@ -278,7 +286,10 @@ test("batch generation, masked lists, single-use registration, expiry and VIP re
   const next = await client();
   const input = { ...account(), username: "Third", email: "third@example.org" };
   await next.call("register", 409, { ...input, inviteCode: revoked.code });
-  await next.call("register", 200, { ...input, inviteCode: ` ${invite.code} ` });
+  await next.call("register", 200, {
+    ...input,
+    inviteCode: ` ${invite.code} `,
+  });
   await next.call("register", 409, {
     ...input,
     username: "Fourth",
@@ -366,3 +377,160 @@ test(
     await closed;
   },
 );
+
+test("announcement edits, pinning and withdrawal preserve independent read and explicit confirmation semantics", async (t) => {
+  const { admin, other, target, client } = await setup(t);
+  const base = "/admin/changelog",
+    guest = await client();
+  const body = {
+    version: "v2",
+    title: "Title",
+    summary: "Message",
+    highlights: ["Detail"],
+    confirmationRequired: true,
+  };
+  const event = c.ChangelogEntrySchema.parse(
+    await admin.call(base + "/broadcast", 200, body),
+  );
+  const second = c.ChangelogEntrySchema.parse(
+    await admin.call(base + "/broadcast", 200, {
+      ...body,
+      title: "Later",
+      confirmationRequired: false,
+    }),
+  );
+  const path = base + "/" + event.id,
+    recipient = "/account/notifications/" + event.id;
+  const rev = { expectedUpdatedAt: event.updatedAt };
+  await guest.call(base, 401, undefined, "GET");
+  await other.call(base, 403, undefined, "GET");
+  await other.call(path, 403, { ...rev, pinned: true }, "PATCH");
+  await other.call(path + "/withdraw", 403, rev);
+  await other.call(path + "/confirmations", 403, undefined, "GET");
+  const csrf = await admin.app.inject({
+    url: "/api/v1" + path,
+    method: "PATCH",
+    cookies: admin.cookies,
+    payload: { ...rev, pinned: true },
+  });
+  assert.equal(csrf.statusCode, 403);
+  await admin.call(path, 400, rev, "PATCH");
+  const seen = c.NotificationSchema.parse(
+    await other.call(recipient + "/read"),
+  );
+  assert.ok(seen.readAt);
+  assert.equal(seen.confirmedAt, null);
+  const confirmed = c.NotificationSchema.parse(
+    await other.call(recipient + "/confirm", 200, rev),
+  );
+  assert.ok(confirmed.confirmedAt);
+  assert.deepEqual(
+    await other.call(recipient + "/confirm", 200, rev),
+    confirmed,
+  );
+  await other.call("/account/notifications/" + second.id + "/confirm", 409, {
+    expectedUpdatedAt: second.updatedAt,
+  });
+  const pinned = c.ManagedReleaseSchema.parse(
+    await admin.call(path, 200, { ...rev, pinned: true }, "PATCH"),
+  );
+  assert.ok(pinned.pinned);
+  assert.equal(pinned.confirmedCount, 1);
+  assert.equal(pinned.readCount, 1);
+  assert.equal(pinned.recipients, 2);
+  const listed = c.ChangelogListSchema.parse(
+    await guest.call("/system/announcements", 200, undefined, "GET"),
+  );
+  assert.equal(listed.items[0]?.id, event.id);
+  assert.ok(!JSON.stringify(listed).includes(target.id));
+  await admin.call(path, 409, { ...rev, summary: "stale" }, "PATCH");
+  const edited = c.ManagedReleaseSchema.parse(
+    await admin.call(
+      path,
+      200,
+      { expectedUpdatedAt: pinned.updatedAt, summary: "Updated" },
+      "PATCH",
+    ),
+  );
+  assert.equal(edited.confirmedCount, 0);
+  assert.equal(edited.readCount, 0);
+  await other.call(recipient + "/confirm", 409, rev);
+  const latest = { expectedUpdatedAt: edited.updatedAt };
+  const current = c.NotificationSchema.parse(
+    await other.call(recipient + "/confirm", 200, latest),
+  );
+  assert.ok(current.readAt && current.confirmedAt);
+  const withdrawn = c.ManagedReleaseSchema.parse(
+    await admin.call(path + "/withdraw", 200, latest),
+  );
+  assert.ok(withdrawn.withdrawnAt);
+  const audit = c.NotificationConfirmationListSchema.parse(
+    await admin.call(path + "/confirmations", 200, undefined, "GET"),
+  );
+  assert.equal(
+    audit.items.find((r) => r.userId === target.id)?.confirmedAt,
+    current.confirmedAt,
+  );
+  assert.equal(audit.nextCursor, null);
+  for (const name of ["announcements", "changelogs"]) {
+    const list = c.ChangelogListSchema.parse(
+      await guest.call("/system/" + name, 200, undefined, "GET"),
+    );
+    assert.deepEqual(
+      list.items.map((i) => i.id),
+      [second.id],
+    );
+  }
+  const roles = c.NotificationListSchema.parse(
+    await other.call("/account/notifications", 200, undefined, "GET"),
+  );
+  assert.ok(!roles.items.some((r) => r.id === event.id));
+  await other.call(recipient + "/read", 404);
+  await other.call(recipient + "/confirm", 404, latest);
+  await admin.call(path, 404, { ...latest, pinned: true }, "PATCH");
+  assert.ok(
+    c.ManagedReleaseListSchema.parse(
+      await admin.call(base, 200, undefined, "GET"),
+    ).items.some((i) => i.withdrawnAt),
+  );
+});
+
+test("announcement confirmation pagination is stable and contains only the intended recipient fields", async (t) => {
+  const { admin, db } = await setup(t);
+  db.insert(users)
+    .values(
+      Array.from({ length: 101 }, (_, i) => ({
+        id: randomUUID(),
+        username: "Guest" + i,
+        usernameKey: "guest" + i,
+        email: "guest" + i + "@example.org",
+        passwordHash: randomUUID(),
+        createdAt: new Date().toISOString(),
+      })),
+    )
+    .run();
+  const release = c.ChangelogEntrySchema.parse(
+    await admin.call("/admin/changelog/broadcast", 200, {
+      title: "Announcement",
+      version: "v1",
+      summary: "Update",
+      highlights: [],
+      confirmationRequired: true,
+    }),
+  );
+  const path = "/admin/changelog/" + release.id + "/confirmations";
+  const a = c.NotificationConfirmationListSchema.parse(
+    await admin.call(path, 200, undefined, "GET"),
+  );
+  assert.equal(a.items.length, 100);
+  assert.ok(a.nextCursor);
+  const b = c.NotificationConfirmationListSchema.parse(
+    await admin.call(path + "?cursor=" + a.nextCursor, 200, undefined, "GET"),
+  );
+  assert.equal(b.nextCursor, null);
+  assert.equal(b.items.length, 3);
+  const all = [...a.items, ...b.items];
+  assert.equal(new Set(all.map((r) => r.userId)).size, 103);
+  assert.ok(all.every((r) => r.confirmedAt === null && r.readAt === null));
+  await admin.call(path + "?cursor=bad", 400, undefined, "GET");
+});

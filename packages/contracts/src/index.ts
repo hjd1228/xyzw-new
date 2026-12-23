@@ -6,6 +6,10 @@ export * from "./game.js";
 export * from "./admin.js";
 export * from "./settings.js";
 export * from "./gameplay.js";
+export * from "./lineupApplications.js";
+export * from "./roleSessions.js";
+export * from "./gameQueries.js";
+export * from "./gameOperations.js";
 export * from "./account.js";
 export * from "./imports.js";
 export * from "./campStrategy.js";
@@ -15,3 +19,6 @@ export * from "./rankings.js";
 export * from "./operations.js";
 export * from "./resources.js";
 export * from "./resourceBatches.js";
+
+export * from "./gameAssets.js";
+export * from "./automation.js";

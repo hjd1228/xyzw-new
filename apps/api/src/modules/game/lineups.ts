@@ -4,6 +4,7 @@ import {
   TeamsSchema,
   TeamSnapshotSchema,
   type TeamSnapshot,
+  type LineupStep,
 } from "@xyzw/contracts";
 import { ApiError } from "../../plugins/errorHandler.js";
 import type { Send } from "./actions.js";
@@ -24,11 +25,63 @@ export function same(a: TeamSnapshot, b: TeamSnapshot) {
     )
   );
 }
+type PlacementStep = Extract<
+  LineupStep,
+  { operation: "switch_team" | "deploy_hero" | "remove_hero" }
+>;
+export function planPlacement(
+  active: number,
+  slot: TeamSnapshot,
+  target: TeamSnapshot,
+) {
+  const steps: Array<{ step: PlacementStep; after: TeamSnapshot }> = [];
+  let heroes = [...slot.heroes];
+  function add(step: PlacementStep) {
+    const after = TeamSnapshotSchema.parse({ teamId: target.teamId, heroes });
+    steps.push({ step, after });
+  }
+  if (active !== target.teamId)
+    add({ operation: "switch_team", teamId: target.teamId });
+  // The game swaps two occupied positions and replaces an occupant when
+  // deploying a benched hero. Simulate exactly the same steps for the preview.
+  for (const hero of target.heroes) {
+    const at = heroes.find((h) => h.position === hero.position);
+    if (at?.heroId === hero.heroId) continue;
+    const previous = heroes.find((h) => h.heroId === hero.heroId);
+    heroes = heroes.filter((h) => h !== at && h !== previous);
+    if (previous && at)
+      heroes.push({ position: previous.position, heroId: at.heroId });
+    heroes.push(hero);
+    add({
+      operation: "deploy_hero",
+      heroId: hero.heroId,
+      position: hero.position,
+    });
+  }
+  for (const extra of heroes.filter(
+    (h) => !target.heroes.some((t) => t.position === h.position),
+  )) {
+    heroes = heroes.filter((h) => h.position !== extra.position);
+    add({
+      operation: "remove_hero",
+      heroId: extra.heroId,
+      position: extra.position,
+    });
+  }
+  return steps;
+}
+export type ApplyProgress = {
+  plan: (steps: LineupStep[]) => void;
+  begin: () => void;
+  confirm: () => void;
+};
+
 export async function applyLineup(
   send: Send,
   saved: TeamSnapshot,
   expected?: TeamSnapshot,
   expectedActive?: number,
+  progress?: ApplyProgress,
 ) {
   const target = TeamSnapshotSchema.parse(saved);
   if (!target.heroes.length) throw conflict("阵容快照为空，不能应用");
@@ -56,44 +109,30 @@ export async function applyLineup(
     if (!same(refreshed.slot, slot) || refreshed.state.active !== state.active)
       throw conflict("换阵前卡槽或站位已变化，请重新预览");
   }
-  if (state.active !== target.teamId) {
-    await send("presetteam_saveteam", { teamId: target.teamId });
-    const activated = await read();
-    if (activated.state.active !== target.teamId || !same(activated.slot, slot))
-      throw conflict("未确认卡槽切换结果，请重新同步");
-    state = activated.state;
-  }
-  if (same(slot, target)) return state;
-  const verify = async (next: TeamSnapshot["heroes"]) => {
-    const check = await read();
-    if (
-      check.state.active !== target.teamId ||
-      !same(check.slot, { teamId: target.teamId, heroes: next })
-    )
-      throw conflict("未确认武将站位，已停止后续调整，请重新同步");
-    state = check.state;
-    slot = check.slot;
-  };
-  // A move can replace the occupant or swap two heroes. Accept only the exact resulting positions.
-  for (const hero of target.heroes) {
-    const at = slot.heroes.find((h) => h.position === hero.position);
-    if (at?.heroId === hero.heroId) continue;
-    const previous = slot.heroes.find((h) => h.heroId === hero.heroId);
-    const next = slot.heroes.filter((h) => h !== at && h !== previous);
-    if (previous && at)
-      next.push({ position: previous.position, heroId: at.heroId });
-    next.push(hero);
-    await send("hero_gointobattle", {
-      heroId: hero.heroId,
-      slot: hero.position,
-    });
-    await verify(next);
-  }
-  for (const extra of slot.heroes.filter(
-    (h) => !target.heroes.some((t) => t.position === h.position),
-  )) {
-    await send("hero_gobackbattle", { slot: extra.position });
-    await verify(slot.heroes.filter((h) => h.position !== extra.position));
+  const plan = planPlacement(state.active, slot, target);
+  progress?.plan(plan.map(({ step }) => step));
+  for (const { step, after } of plan) {
+    progress?.begin();
+    switch (step.operation) {
+      case "switch_team":
+        await send("presetteam_saveteam", { teamId: step.teamId });
+        break;
+      case "deploy_hero":
+        await send("hero_gointobattle", {
+          heroId: step.heroId,
+          slot: step.position,
+        });
+        break;
+      case "remove_hero":
+        await send("hero_gobackbattle", { slot: step.position });
+        break;
+    }
+    const checked = await read();
+    if (checked.state.active !== target.teamId || !same(checked.slot, after))
+      throw conflict("未确认卡槽或武将站位，已停止后续调整，请重新同步");
+    progress?.confirm();
+    state = checked.state;
+    slot = checked.slot;
   }
   if (!same(slot, target)) throw conflict("最终站位与快照不一致，请重新同步");
   return state;

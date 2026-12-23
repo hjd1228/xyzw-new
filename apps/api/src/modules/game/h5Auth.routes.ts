@@ -1,10 +1,19 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { z } from "zod";
+import type { z } from "zod";
 import * as c from "@xyzw/contracts";
 import { identity } from "../../plugins/auth.js";
+import { accountRateLimit } from "../../plugins/security.js";
 import { ApiError } from "../../plugins/errorHandler.js";
 import type { Scheduler } from "../../scheduler/tasks.js";
+import { H5_TTL_SECONDS } from "./h5Runtime.js";
+
+export function h5RequestConfig(max = 12) {
+  return { ...accountRateLimit(max), recheckAfterBody: true, auditRead: true };
+}
+export function h5Cookie(secure: boolean) {
+  return { httpOnly: true, sameSite: "lax" as const, secure, path: "/api/h5" };
+}
 
 // The reference H5 shell expects a { success, data } body and reads the
 // session cookie whose name it sends in X-H5-Cookie. Responses are therefore
@@ -21,13 +30,17 @@ function secretOf(cookies: Record<string, string | undefined>, name: string) {
   return secret;
 }
 
-export function h5AuthRoutes(instance: FastifyInstance, tasks: Scheduler) {
+export function h5AuthRoutes(
+  instance: FastifyInstance,
+  tasks: Scheduler,
+  secure: boolean,
+) {
   const app = instance.withTypeProvider<ZodTypeProvider>();
-  const config = { rateLimit: { max: 12, timeWindow: "1 minute" } };
   app.get(
     "/api/h5/sessions/context",
     {
-      config,
+      exposeHeadRoute: false,
+      config: h5RequestConfig(),
       schema: {
         headers: c.H5RuntimeHeadersSchema,
         response: envelope(c.H5AuthContextSchema),
@@ -42,6 +55,7 @@ export function h5AuthRoutes(instance: FastifyInstance, tasks: Scheduler) {
           name,
           secretOf(req.cookies, name),
           req.headers["x-h5-device"],
+          req.headers["x-h5-client-build"],
         ),
       };
     },
@@ -49,32 +63,43 @@ export function h5AuthRoutes(instance: FastifyInstance, tasks: Scheduler) {
   app.post(
     "/api/h5/sessions/heartbeat",
     {
-      config,
+      config: h5RequestConfig(30),
       schema: {
         headers: c.H5RuntimeHeadersSchema,
-        body: z.strictObject({}),
+        body: c.H5HeartbeatRequestSchema,
         response: envelope(c.H5AuthHeartbeatSchema),
       },
     },
-    async (req) => {
+    async (req, reply) => {
       const name = req.headers["x-h5-cookie"];
-      return {
-        success: true as const,
-        data: tasks.h5Heartbeat(
-          identity(req).session.family,
-          name,
-          secretOf(req.cookies, name),
-          req.headers["x-h5-device"],
-        ),
-      };
+      const secret = secretOf(req.cookies, name);
+      const data = tasks.h5Heartbeat(
+        identity(req).session.family,
+        name,
+        secret,
+        req.headers["x-h5-device"],
+      );
+      reply.setCookie(name, secret, {
+        ...h5Cookie(secure),
+        maxAge: H5_TTL_SECONDS,
+      });
+      return { success: true as const, data };
     },
   );
   app.get(
     "/api/h5/features/:name/bundle",
     {
-      config: { rateLimit: { max: 60, timeWindow: "1 minute" } },
+      exposeHeadRoute: false,
+      config: h5RequestConfig(108),
+      // A disabled feature stays unavailable even without a runtime header.
+      preValidation: async (req) => {
+        const { name } = c.H5BundleParamsSchema.parse(req.params);
+        if (!tasks.publishedBundle(name))
+          throw new ApiError(404, "RESOURCE_NOT_FOUND", "H5 功能脚本未启用");
+      },
       schema: {
         params: c.H5BundleParamsSchema,
+        headers: c.H5RuntimeHeadersSchema,
         produces: ["text/javascript"],
         response: {
           200: {
@@ -87,16 +112,13 @@ export function h5AuthRoutes(instance: FastifyInstance, tasks: Scheduler) {
       },
     },
     async (req, reply) => {
-      if (!tasks.publishedBundle(req.params.name))
-        throw new ApiError(404, "RESOURCE_NOT_FOUND", "H5 功能脚本未启用");
-      const headers = c.H5RuntimeHeadersSchema.parse(req.headers);
-      const cookieName = headers["x-h5-cookie"];
+      const cookieName = req.headers["x-h5-cookie"];
       const body = tasks.h5Bundle(
         req.params.name,
         identity(req).session.family,
         cookieName,
         secretOf(req.cookies, cookieName),
-        headers["x-h5-device"],
+        req.headers["x-h5-device"],
       );
       return reply
         .header("Cache-Control", "private, no-store")

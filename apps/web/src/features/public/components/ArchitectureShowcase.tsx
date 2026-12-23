@@ -41,7 +41,7 @@ const ARCH_NODE_MAP: Record<NodeId, ArchNode> = {
       "严禁打包原始协议文件，全部请求经统一 Cookie + CSRF 客户端发出",
     ],
     stackTags: [
-      "React 19.1",
+      "React 19.3",
       "Vite 7",
       "Tailwind v4",
       "React Router 7",
@@ -80,7 +80,7 @@ const ARCH_NODE_MAP: Record<NodeId, ArchNode> = {
       "Argon2 密码哈希、HttpOnly Cookie、CSRF 双检、TOTP MFA 与限流审计",
       "node-cron 防重入调度队列 + @fastify/websocket 实时推送运行状态",
     ],
-    stackTags: ["Node.js 24", "Fastify 5.3", "Drizzle 0.44", "Argon2", "Pino"],
+    stackTags: ["Node.js 24", "Fastify 5.12", "Drizzle 0.45", "Sharp 0.35", "Argon2", "Pino"],
   },
   protocol: {
     id: "protocol",

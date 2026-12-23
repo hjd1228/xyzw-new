@@ -16,6 +16,7 @@ export type TaskRunListResponse = z.infer<typeof TaskRunListSchema>;
 export type TaskLogsQuery = z.infer<typeof TaskLogsQuerySchema>;
 export type TaskLogListResponse = z.infer<typeof TaskLogListSchema>;
 export type TaskListPagination = NonNullable<TaskRunListResponse["pagination"]>;
+type TaskStatusFilter = "all" | TaskRunSummary["status"];
 
 export function formatTaskQueryError(
   error: unknown,
@@ -38,6 +39,7 @@ export interface TaskRunsViewState {
   roleId: string;
   /** Empty string means all dates; YYYY-MM-DD filters by startedAt in Shanghai timezone. */
   date: string;
+  status: TaskStatusFilter;
   pageSize: number;
   pagination: TaskListPagination | null;
   items: TaskRunSummary[];
@@ -54,6 +56,7 @@ export function createInitialTaskRunsState(
   return {
     roleId,
     date: "",
+    status: "all",
     pageSize,
     pagination: null,
     items: [],
@@ -67,6 +70,7 @@ export function createInitialTaskRunsState(
 export function buildTaskRunsQuery(options: {
   roleId?: string;
   date?: string;
+  status?: TaskStatusFilter;
   page: number;
   pageSize: number;
 }): TaskRunsQuery {
@@ -76,6 +80,7 @@ export function buildTaskRunsQuery(options: {
   };
   if (options.roleId?.trim()) raw.roleId = options.roleId.trim();
   if (options.date?.trim()) raw.date = options.date.trim();
+  if (options.status && options.status !== "all") raw.status = options.status;
   return TaskRunsQuerySchema.parse(raw);
 }
 
@@ -86,14 +91,14 @@ export interface TaskRunWsLogEntry extends TaskLogEntry {
 
 export interface RunSelectionContext {
   runs: readonly TaskRunSummary[];
-  statusFilter: "all" | TaskRunSummary["status"];
+  statusFilter: TaskStatusFilter;
   selectedRunId: string | null;
   receiptRunIdFilter: string;
 }
 
 export function filterTaskRunsByStatus(
   runs: readonly TaskRunSummary[],
-  statusFilter: "all" | TaskRunSummary["status"]
+  statusFilter: TaskStatusFilter
 ): TaskRunSummary[] {
   if (statusFilter === "all") return [...runs];
   return runs.filter((run) => run.status === statusFilter);
@@ -124,6 +129,7 @@ export function validateTaskRunsResponse(
   expected: {
     roleId: string | null;
     date: string | null;
+    status?: TaskRunSummary["status"];
     page: number;
     pageSize?: number;
     minTotal?: number | null;
@@ -158,6 +164,9 @@ export function validateTaskRunsResponse(
   }
   if (data.date !== undefined && data.date !== expected.date) {
     return { ok: false, error: "任务运行列表日期筛选不匹配，已丢弃过期结果。" };
+  }
+  if (data.status !== expected.status) {
+    return { ok: false, error: "任务运行列表状态筛选不匹配，已丢弃过期结果。" };
   }
   if (data.pagination) {
     if (data.pagination.page !== expected.page) {
@@ -207,7 +216,11 @@ export function validateTaskRunsResponse(
 
 export interface TaskRunsController {
   getState: () => TaskRunsViewState;
-  setFilters: (filters: { roleId?: string; date?: string }) => Promise<boolean>;
+  setFilters: (filters: {
+    roleId?: string;
+    date?: string;
+    status?: TaskStatusFilter;
+  }) => Promise<boolean>;
   refresh: () => Promise<boolean>;
   loadMore: () => Promise<boolean>;
   dispose: () => void;
@@ -257,6 +270,7 @@ export function createTaskRunsController(options: {
       query = buildTaskRunsQuery({
         roleId: reqRoleId ?? undefined,
         date: reqDate ?? undefined,
+        status: state.status,
         page: targetPage,
         pageSize: state.pageSize,
       });
@@ -296,6 +310,7 @@ export function createTaskRunsController(options: {
       const validated = validateTaskRunsResponse(raw, {
         roleId: reqRoleId,
         date: reqDate,
+        status: query.status,
         page: targetPage,
         pageSize: state.pageSize,
         minTotal: reqMinTotal,
@@ -371,6 +386,7 @@ export function createTaskRunsController(options: {
       emit({
         ...createInitialTaskRunsState(nextRoleId, state.pageSize),
         date: nextDate,
+        status: filters.status ?? state.status,
       });
       return fetchTargetPage(1);
     },

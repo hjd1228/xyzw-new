@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   parseSharedSettingsPatch,
   resolveShareImportOutcome,
+  resolveSingleRoleServerPreview,
 } from "./shareImport";
 import { ROLE_TASK_SETTINGS_CATALOG } from "./catalog";
 import { computeSettingsDiff } from "./dependencies";
@@ -147,4 +148,47 @@ test("A2 extended options parse strictly in share import, templates, and catalog
   assert.equal(byKey.get("login.kickReconnectDelay")?.defaultValue, "5");
   assert.equal(byKey.get("daily.hangupDuration")?.defaultValue, "8h5m");
   assert.equal(byKey.get("event.skinKeepTimes")?.defaultValue, "0");
+});
+
+test("resolveSingleRoleServerPreview extracts authoritative server diffs and version lock", () => {
+  const roleId = "10000000-0000-4000-8000-000000000001";
+  const version = "2026-12-20T10:30:00.000Z";
+  const patch = {
+    "other.claimMail": true,
+    "daily.shareOnce": true,
+  };
+
+  const okRes = resolveSingleRoleServerPreview(roleId, patch, {
+    totalRoles: 1,
+    affectedRoles: 1,
+    versions: { [roleId]: version },
+    keyDiffs: {
+      "other.claimMail": {
+        sameCount: 0,
+        changedCount: 1,
+        currentValues: [false],
+      },
+      "daily.shareOnce": {
+        sameCount: 1,
+        changedCount: 0,
+        currentValues: [true],
+      },
+    },
+  });
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.data.expectedUpdatedAt, version);
+    assert.equal(okRes.data.diffs.length, 1);
+    assert.equal(okRes.data.diffs[0]?.key, "other.claimMail");
+    assert.equal(okRes.data.diffs[0]?.before, false);
+    assert.equal(okRes.data.diffs[0]?.after, true);
+  }
+
+  const missingLock = resolveSingleRoleServerPreview(roleId, patch, {
+    totalRoles: 1,
+    affectedRoles: 0,
+    versions: {},
+    keyDiffs: {},
+  });
+  assert.equal(missingLock.ok, false);
 });

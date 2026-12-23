@@ -7,16 +7,23 @@ const difficulty = z.enum(["easy", "hard", "inferno"]);
 const rank = z.enum(["commander", "general", "vanguard"]);
 const lane = z.enum(["top", "middle", "bottom"]);
 const heroGroup = z.array(z.int().positive()).min(1).max(5).refine(unique);
-export const CampStrategySchema = z.strictObject({
-  enabled: z.boolean(),
-  difficulties: z.array(difficulty).min(1).max(3).refine(unique),
-  ranks: z.array(rank).min(1).max(3).refine(unique),
-  lanes: z.array(lane).min(1).max(3).refine(unique),
-  reserveCount: z.int().min(0).max(CAMP_DAILY_LIMIT),
-  targetLineups: z.array(heroGroup).max(16),
-  order: z.enum(["node", "lowest_power", "highest_campfire", "closest_break"]),
-  petFallback: z.literal(false),
-});
+export const CampStrategySchema = z
+  .strictObject({
+    enabled: z.boolean(),
+    difficulties: z.array(difficulty).min(1).max(3).refine(unique),
+    ranks: z.array(rank).min(1).max(3).refine(unique),
+    lanes: z.array(lane).min(1).max(3).refine(unique),
+    reserveCount: z.int().min(0).max(CAMP_DAILY_LIMIT),
+    targetLineups: z.array(heroGroup).max(16),
+    order: z.enum([
+      "node",
+      "lowest_power",
+      "highest_campfire",
+      "closest_break",
+    ]),
+    petFallback: z.boolean(),
+  })
+  .refine((value) => !value.petFallback || value.enabled);
 export type CampStrategy = z.infer<typeof CampStrategySchema>;
 export function defaultCampStrategy(): CampStrategy {
   return {
@@ -50,6 +57,7 @@ export type CampStrategyPreviewRequest = z.infer<
 const baseTarget = CampPreviewSchema.shape.targets.element;
 export const CampStrategyPreviewSchema = CampPreviewSchema.extend({
   strategy: CampStrategySchema,
+  petFallbackEligible: z.boolean().optional(),
   targets: z
     .array(
       baseTarget.extend({

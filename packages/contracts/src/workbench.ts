@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { GAME_MODULE_KEYS, TASK_RUN_STATUSES } from "@xyzw/shared";
+import { PaginationMetaSchema } from "./envelope.js";
 import {
   ResourcesSchema,
   LogPageQuerySchema,
@@ -18,6 +19,8 @@ export const RoleConnectionStateSchema = z.enum([
 
 export type RoleConnectionState = z.infer<typeof RoleConnectionStateSchema>;
 
+export const GameServerIdSchema = z.int().positive().max(1_000_000_000);
+
 export const RoleSummarySchema = z.object({
   id: z.string(),
   name: z.string().min(1).max(64),
@@ -28,6 +31,7 @@ export const RoleSummarySchema = z.object({
   lastActiveAt: z.string().datetime().nullable(),
   createdAt: z.string().datetime(),
   gameRoleId: z.string().min(1).max(128).nullable().optional(),
+  serverId: GameServerIdSchema.optional(),
   avatarUrl: z
     .url({ protocol: /^https$/ })
     .max(1024)
@@ -41,7 +45,14 @@ export const RoleSummarySchema = z.object({
 export type RoleSummary = z.infer<typeof RoleSummarySchema>;
 
 export const RoleParamsSchema = z.object({ roleId: z.uuid() });
-export const RoleListSchema = z.object({ items: z.array(RoleSummarySchema) });
+export const RoleListQuerySchema = LogPageQuerySchema.pick({
+  page: true,
+  pageSize: true,
+}).extend({ q: z.string().trim().max(128).optional() });
+export const RoleListSchema = z.object({
+  items: z.array(RoleSummarySchema),
+  pagination: PaginationMetaSchema.optional(),
+});
 const orderIds = z
   .array(z.uuid())
   .max(1000)
@@ -98,10 +109,18 @@ export type BatchImportRolesRequest = z.infer<
   typeof BatchImportRolesRequestSchema
 >;
 
+export const RoleImportOutcomeSchema = z.strictObject({
+  candidateId: z.string().min(1).max(128),
+  roleId: RoleParamsSchema.shape.roleId,
+  status: z.enum(["imported", "renewed", "skipped"]),
+});
+export type RoleImportOutcome = z.infer<typeof RoleImportOutcomeSchema>;
+
 export const BatchImportRolesResponseSchema = z.object({
   importedCount: z.number().int().nonnegative(),
   skippedCount: z.number().int().nonnegative(),
   items: z.array(RoleSummarySchema),
+  outcomes: z.array(RoleImportOutcomeSchema).max(100).optional(),
 });
 
 export type BatchImportRolesResponse = z.infer<
@@ -246,6 +265,7 @@ export type TaskLogEntry = z.infer<typeof TaskLogEntrySchema>;
 export const TaskRunParamsSchema = z.object({ runId: z.uuid() });
 export const TaskRunsQuerySchema = LogPageQuerySchema.extend({
   roleId: z.uuid().optional(),
+  status: TaskRunSummarySchema.shape.status.optional(),
 });
 export const TaskConfigListSchema = z.object({
   items: z.array(TaskScheduleConfigSchema),
@@ -255,10 +275,11 @@ export const TaskRunListSchema = z
     pagination: LogPageSchema.optional(),
     date: z.iso.date().nullable().optional(),
     roleId: z.uuid().nullable().optional(),
+    status: TaskRunSummarySchema.shape.status.optional(),
     items: z.array(TaskRunSummarySchema),
   })
   .refine(
-    ({ pagination, date, roleId, items }) =>
+    ({ pagination, date, roleId, status, items }) =>
       (!pagination ||
         (roleId !== undefined &&
           date !== undefined &&
@@ -267,6 +288,7 @@ export const TaskRunListSchema = z
       items.every(
         (row) =>
           (!roleId || roleId === row.roleId) &&
+          (!status || status === row.status) &&
           onShanghaiDate(row.startedAt, date),
       ),
   );

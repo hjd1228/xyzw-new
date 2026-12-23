@@ -61,6 +61,7 @@ export async function towerClub(
   send: Send,
   settings: Settings,
   reserve: () => boolean,
+  confirm?: () => void,
 ) {
   const read = async () =>
     clubProgress.parse(await send("evotower_getinfo")).evoTower;
@@ -74,19 +75,20 @@ export async function towerClub(
       !v["dungeon.weirdTowerClubReward"] ||
       gameDate() !== day
     )
-      return;
+      return "设置或日期已变化";
     if (
       info.legionTaskClaimMap[taskId] ||
       (info.legionTaskMap[taskId] ?? 0) <
         (taskId === 4 || taskId === 9 ? 5 : 10)
     )
       continue;
-    if (!started && !reserve()) return;
+    if (!started && !reserve()) return "今日已尝试";
     started = true;
     await send("evotower_claimlegiontask", { taskId });
     info = await read();
     if (!info.legionTaskClaimMap[taskId])
       throw new Error("Club reward not confirmed");
+    confirm?.();
   }
 }
 const progress = z.object({

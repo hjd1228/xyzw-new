@@ -356,15 +356,28 @@ window.parseRemoteBundleVers = function (settingsObj) {
     bundleVers = JSON.parse(bundleVers)
   }
 
-  if (!bundleVers || typeof bundleVers !== 'object') {
+  if (!bundleVers || typeof bundleVers !== 'object' || Array.isArray(bundleVers)) {
     throw new Error('invalid remote bundleVers')
   }
-
+  // Validate the new response before replacing any previous window state.
+  const entries = Object.entries(bundleVers)
+  if (entries.length > 4096 || entries.some(([name, version]) =>
+    !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$/.test(name) ||
+    ['__proto__', 'constructor', 'prototype'].includes(name) ||
+    typeof version !== 'string' || !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,79}$/.test(version)
+  )) {
+    throw new Error('invalid remote bundle entry')
+  }
+  if (!Object.hasOwn(bundleVers, 'launcher') || !Object.hasOwn(bundleVers, 'game') ||
+      !Object.hasOwn(bundleVers, 'codeVersion') || !/^v?\d+\.\d+\.\d+$/.test(bundleVers.codeVersion)) {
+    throw new Error('incomplete remote game version')
+  }
   return bundleVers
 }
 
 window.loadRemoteBundleVers = async function () {
-  const manifestUrl = `https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.32.0-android`
+  // Select the H5 release channel. The server supplies the actual code and bundle versions.
+  const manifestUrl = 'https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.1.0-androidh5'
   console.log('[remoteAssets] POST manifest', manifestUrl)
 
   const settingsRes = await fetch(
@@ -376,6 +389,8 @@ window.loadRemoteBundleVers = async function () {
         'Content-Type': 'application/json;charset=UTF-8'
       },
       body: '',
+      credentials: 'omit',
+      redirect: 'error',
       cache: 'no-store'
     }
   )
@@ -387,14 +402,15 @@ window.loadRemoteBundleVers = async function () {
   let settingsObj
   try {
     settingsObj = JSON.parse(settingsTxt)
-  } catch (err) {
-    console.error('[remoteAssets] manifest 返回非 JSON', settingsTxt.slice(0, 120))
-    throw err
+  } catch {
+    throw new Error('invalid remote manifest')
   }
 
   const bundleVers = window.parseRemoteBundleVers(settingsObj)
-  Object.assign(window._CCSettings.bundleVers, bundleVers)
+  // Only the internal bundle is packaged locally. Removed remote bundles must not survive a refresh.
+  window._CCSettings.bundleVers = { ...bundleVers, internal: window._CCSettings.bundleVers.internal }
   console.log('[remoteAssets] 远程版本已拉取', {
+    codeVersion: bundleVers.codeVersion,
     launcher: bundleVers.launcher,
     game: bundleVers.game,
     COMMIT_ID: bundleVers.COMMIT_ID

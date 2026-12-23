@@ -1,5 +1,6 @@
 import type { AllianceHint, MonthlyReports } from "@xyzw/contracts";
 import { encodeCsv } from "./csv.js";
+import { pillEstimate } from "./warRules.js";
 
 function alliance(hint: AllianceHint | null) {
   if (!hint) return null;
@@ -35,6 +36,9 @@ export function warCsv(report: MonthlyReports) {
     "联盟来源与命中词",
     "数据说明",
     "所属方",
+    "用丹折算（参考元）",
+    "历史战场总分",
+    "K/D",
   ];
   const rows: (string | number | null)[][] = [headers];
   const prefix = [report.month, report.mode === "peach" ? "蟠桃园" : "盐场"];
@@ -73,6 +77,9 @@ export function warCsv(report: MonthlyReports) {
         alliance(d[`${side}Alliance`]),
         note,
         d.reportId ? (side === "own" ? "本方" : "对手") : null,
+        pillEstimate(d[`${side}Pills`]) ?? null,
+        d[`${side}BattleScore`] ?? null,
+        null,
       ]);
     }
   }
@@ -108,6 +115,9 @@ export function warCsv(report: MonthlyReports) {
       "source" in row ? "公告推测" : null,
       null,
       null,
+      row.pillEstimateYuan ?? null,
+      row.battleScore ?? null,
+      row.killDeathRatio?.toFixed(2) ?? null,
     ]);
   }
   for (const row of report.clubTotals) totals("俱乐部", row);

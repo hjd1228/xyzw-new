@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import { H5FrameEventSchema, type H5SessionBootstrap } from "@xyzw/contracts";
+import {
+  H5FeaturesStatusEventSchema,
+  H5FrameEventSchema,
+  type H5FeatureFailure,
+  type H5FeatureFailureReason,
+  type H5SessionBootstrap,
+} from "@xyzw/contracts";
 import { ApiClientError } from "@/lib/api-client";
 import { useAuthStore } from "@/stores/auth.store";
 import {
@@ -18,18 +24,68 @@ export type H5SessionPhase =
   | "ready"
   | "stopped";
 
+export type H5BootStage =
+  | "waiting"
+  | "session"
+  | "bin"
+  | "login"
+  | "features"
+  | "boot";
+
+export interface H5FeatureLoadState {
+  phase: "idle" | "loading" | "settled";
+  available: string[];
+  loaded: string[];
+  failed: H5FeatureFailure[];
+}
+
+export const H5_FEATURE_FAILURE_LABELS: Readonly<
+  Record<H5FeatureFailureReason, string>
+> = {
+  "not-found": "未发布或未在本次预设中 (404)",
+  unauthorized: "运行时会话已失效 (401)",
+  conflict: "角色占用或会话冲突 (409)",
+  "http-error": "脚本接口异常",
+  "network-error": "网络请求失败或超时",
+  "invalid-bundle": "脚本文本校验未通过",
+  "runtime-error": "脚本初始化执行异常",
+  "incompatible-build": "扩展与当前 H5 构建不兼容",
+  "dependency-failed": "所依赖的扩展未能初始化",
+  aborted: "窗口已关闭或中止",
+};
+
+export function createEmptyH5FeatureLoadState(
+  available: readonly string[] = []
+): H5FeatureLoadState {
+  return {
+    phase: "idle",
+    available: [...available],
+    loaded: [],
+    failed: [],
+  };
+}
+
+export interface H5SharedAssetStatus {
+  releaseId: string | null;
+  hits: number;
+  fallbacks: number;
+}
+
 export interface H5WindowState {
   roleId: string;
   roleName: string;
   roleServer: string;
   binId?: string;
   phase: H5SessionPhase;
+  bootStage?: H5BootStage;
+  sharedAssets?: H5SharedAssetStatus;
   active: boolean;
   message: string;
   frameSrc: string | null;
   launchSeq: number;
   stoppedByError?: boolean;
   scripts?: string[];
+  featureStatus?: H5FeatureLoadState;
   presetEnabled?: string[];
 }
 
@@ -87,6 +143,7 @@ const BOOT_STAGE_MESSAGES: Record<string, string> = {
   session: "正在拉取角色运行上下文…",
   bin: "已载入角色配置，正在初始化登录组件…",
   login: "正在初始化游戏登录组件…",
+  features: "正在加载已发布的扩展功能脚本…",
   boot: "正在启动游戏引擎…",
 };
 
@@ -289,6 +346,9 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
           frameSrc: null,
           launchSeq,
           stoppedByError: byError,
+          scripts: [],
+          featureStatus: createEmptyH5FeatureLoadState(),
+          presetEnabled: prev?.presetEnabled,
         };
         const nextSessions: Record<string, H5WindowState> = {
           ...state.sessions,
@@ -379,6 +439,7 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
         if (
           data.stage === "bin" ||
           data.stage === "login" ||
+          data.stage === "features" ||
           data.stage === "boot"
         ) {
           bootstrap = undefined;
@@ -386,8 +447,70 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
         const stageText = BOOT_STAGE_MESSAGES[data.stage];
         const currentPhase = useStore.getState().sessions[roleId]?.phase;
         if (stageText && currentPhase !== "ready") {
-          patchSession({ phase: "loading", message: stageText });
+          patchSession({
+            phase: "loading",
+            bootStage: data.stage as H5BootStage,
+            message: stageText,
+          });
         }
+        return;
+      }
+
+      if (data?.type === "xyfb-h5-features-status") {
+        const parsedFeatures = H5FeaturesStatusEventSchema.safeParse(event.data);
+        if (!parsedFeatures.success) return;
+        const current = useStore.getState().sessions[roleId];
+        if (!current || current.launchSeq !== launchSeq) return;
+        const allowed = new Set(current.scripts ?? []);
+        const available = parsedFeatures.data.available.filter((name) =>
+          allowed.has(name)
+        );
+        const availableSet = new Set(available);
+        const loaded = parsedFeatures.data.loaded.filter((name) =>
+          availableSet.has(name)
+        );
+        const loadedSet = new Set(loaded);
+        const seenFailed = new Set<string>();
+        const failed = parsedFeatures.data.failed.filter((item) => {
+          if (
+            !availableSet.has(item.name) ||
+            loadedSet.has(item.name) ||
+            seenFailed.has(item.name)
+          ) {
+            return false;
+          }
+          seenFailed.add(item.name);
+          return true;
+        });
+        patchSession({
+          featureStatus: {
+            phase: parsedFeatures.data.phase,
+            available,
+            loaded,
+            failed,
+          },
+        });
+        return;
+      }
+
+      if (data?.type === "xyfb-h5-assets-status") {
+        const releaseId =
+          typeof data.releaseId === "string" && data.releaseId.length <= 80
+            ? data.releaseId
+            : null;
+        const hits =
+          typeof data.hits === "number" && Number.isFinite(data.hits) && data.hits >= 0
+            ? Math.floor(data.hits)
+            : 0;
+        const fallbacks =
+          typeof data.fallbacks === "number" &&
+          Number.isFinite(data.fallbacks) &&
+          data.fallbacks >= 0
+            ? Math.floor(data.fallbacks)
+            : 0;
+        patchSession({
+          sharedAssets: { releaseId, hits, fallbacks },
+        });
         return;
       }
 
@@ -395,7 +518,11 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
       if (!parsed.success) return;
       if (parsed.data.type === "ready") {
         bootstrap = undefined;
-        patchSession({ phase: "ready", message: "游戏场景已加载。" });
+        patchSession({
+          phase: "ready",
+          bootStage: "boot",
+          message: "游戏场景已加载。",
+        });
         return;
       }
       stop(FATAL_REASONS[parsed.data.code], true);
@@ -425,6 +552,7 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
           launchSeq,
           stoppedByError: false,
           scripts: [],
+          featureStatus: createEmptyH5FeatureLoadState(),
           presetEnabled: meta?.enabled ?? [],
         },
       },
@@ -469,6 +597,12 @@ export function createH5WorkbenchController(deps: H5ControllerDeps) {
         message: "正在加载工作台内嵌游戏画面…",
         frameSrc: deps.clientPath,
         scripts: session.session.scripts,
+        featureStatus: {
+          phase: session.session.scripts.length > 0 ? "idle" : "settled",
+          available: [...session.session.scripts],
+          loaded: [],
+          failed: [],
+        },
       });
     }
 

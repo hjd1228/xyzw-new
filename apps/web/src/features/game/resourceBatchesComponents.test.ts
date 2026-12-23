@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ResourceBatchCard } from "./components/ResourceBatchCard";
+import {
+  ResourceBatchCard,
+  ResourceBatchReceiptsSlot,
+} from "./components/ResourceBatchCard";
 import {
   createInitialResourceBatchState,
   type ResourceBatch,
@@ -311,7 +314,7 @@ test("C3 ResourceBatchCard renders monthly unknown plan, atGoal plan=0, lineup_u
       },
       compact
     );
-    assert.ok(html.includes("检测到上海跨月结算"));
+    assert.ok(html.includes("检测到上海跨日/跨月结算"));
     assert.ok(html.includes("跨月进度分开展示"));
     assert.ok(html.includes("原批次月份（2026-11）"));
     assert.ok(html.includes("核对新月份（2026-12）"));
@@ -343,4 +346,122 @@ test("C3 OperationLogsSection exposes 不限日期 button and empty-receipt disc
   );
   assert.ok(html.includes("不限日期"));
   assert.ok(html.includes("空回执不代表未执行"));
+});
+
+test("C3-01..C3-07 UI rendering: serverAcknowledged hides unlock, suspended receipts slot clears old table, stale verify labels non-live, partial insufficient_balance & failed initial monthly", () => {
+  const base = createInitialResourceBatchState(ROLE_A);
+
+  // C3-01: serverAcknowledged hides manual unlock button
+  const ackHtml = renderCard(
+    {
+      ...base,
+      pendingStart: {
+        roleId: ROLE_A,
+        requestId: REQ_1,
+        action: { actionId: "chest", itemId: 2001, count: 27 },
+        label: "批量开箱 · 木质宝箱 × 27",
+        notFoundOnce: true,
+        serverAcknowledged: true,
+      },
+    },
+    false
+  );
+  assert.ok(ackHtml.includes("按原请求号查询状态"));
+  assert.equal(ackHtml.includes("确认未受理，解除锁定"), false);
+
+  // C3-02: ResourceBatchReceiptsSlot renders cleared notice when suspended
+  const suspendedHtml = renderToStaticMarkup(
+    React.createElement(ResourceBatchReceiptsSlot, {
+      roleId: ROLE_A,
+      receipts: {
+        batchId: "",
+        clearDateToken: 1,
+        refreshToken: 1,
+        suspended: true,
+        bindSeq: 1,
+      },
+      onClearExternalFilter: () => {},
+      title: "操作回执与奖励/消耗",
+    })
+  );
+  assert.ok(suspendedHtml.includes("已清除本区回执"));
+
+  // C3-04 & C3-06: stale verification & partial insufficient_balance
+  const partialBatch: ResourceBatch = {
+    roleId: ROLE_A,
+    batchId: BATCH_1,
+    requestId: REQ_1,
+    action: { actionId: "chest", itemId: 2001, count: 27 },
+    version: 4,
+    status: "failed",
+    reason: "insufficient_balance",
+    startedAt: TS,
+    updatedAt: TS,
+    initial: null,
+    progress: null,
+    lines: [
+      {
+        key: "wooden-chest",
+        planned: 27,
+        completed: 10,
+        unconfirmed: 0,
+        remaining: 17,
+        before: 18,
+        balance: 8,
+      },
+    ],
+  };
+  const staleHtml = renderCard(
+    {
+      ...base,
+      batch: partialBatch,
+      verification: {
+        roleId: ROLE_A,
+        batchId: BATCH_1,
+        checkedAt: TS,
+        balances: [{ key: "wooden-chest", value: 43 }],
+        progress: null,
+      },
+      verificationStale: true,
+      verifyError: "手动回读核对失败（502）",
+    },
+    true
+  );
+  assert.ok(staleHtml.includes("库存不足 · 后续分组未发送"));
+  assert.equal(staleHtml.includes("零下发保护"), false);
+  assert.ok(staleHtml.includes("上次成功核对结果（非实时值）"));
+  assert.ok(staleHtml.includes("上次核对库存"));
+
+  // C3-07: terminal monthly failed before initial progress never shows "正在初查" and hides slot when arena=0
+  const failedInitialMonthly: ResourceBatch = {
+    roleId: ROLE_A,
+    batchId: BATCH_1,
+    requestId: REQ_1,
+    action: { actionId: "monthly.fill", fish: 320, arena: 0, teamId: 4 },
+    version: 2,
+    status: "failed",
+    reason: "upstream_error",
+    startedAt: TS,
+    updatedAt: TS,
+    initial: null,
+    progress: null,
+    lines: [
+      {
+        key: "normal-fishing-rod",
+        planned: null,
+        completed: 0,
+        unconfirmed: 0,
+        remaining: null,
+        before: null,
+        balance: null,
+      },
+    ],
+  };
+  const monthlyHtml = renderCard(
+    { ...base, batch: failedInitialMonthly },
+    true
+  );
+  assert.ok(monthlyHtml.includes("未取得进度"));
+  assert.equal(monthlyHtml.includes("正在初查"), false);
+  assert.equal(monthlyHtml.includes("4 号槽"), false);
 });

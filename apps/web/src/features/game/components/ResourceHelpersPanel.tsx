@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ResourceKey, RoleSummary } from "@xyzw/contracts";
+import { formatHeroLabel, getHeroInfo } from "@xyzw/shared";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -29,12 +30,12 @@ import {
 } from "@/features/game/api";
 import {
   ResourceBatchCard,
+  ResourceBatchReceiptsSlot,
   useResourceBatchController,
 } from "@/features/game/components/ResourceBatchCard";
 import { isResourceBatchStartLocked } from "@/features/game/resourceBatches";
 import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
 import { useTriggerTaskRunMutation } from "@/features/task-control/api";
-import { OperationLogsSection } from "@/features/task-control/components/OperationLogsSection";
 import {
   FISH_TYPE_OPTIONS,
   isDreamDungeonOpen,
@@ -127,25 +128,18 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
     tone: "ok" | "warn" | "danger";
     message: string;
   } | null>(null);
-  const [activeBatchId, setActiveBatchId] = useState("");
-  const [clearDateToken, setClearDateToken] = useState(0);
-  const [opLogsRefreshToken, setOpLogsRefreshToken] = useState(0);
   const opLogsSectionRef = useRef<HTMLDivElement | null>(null);
   const batchCardRef = useRef<HTMLDivElement | null>(null);
 
-  const { viewState: batchState, controllerRef: batchControllerRef } =
-    useResourceBatchController({
-      roleId: role.id,
-      onBatchStarted: (batch) => {
-        setActiveBatchId(batch.batchId);
-        setClearDateToken((n) => n + 1);
-        setOpLogsRefreshToken((n) => n + 1);
-      },
-      onBatchTerminal: (batch) => {
-        setActiveBatchId((prev) => prev || batch.batchId);
-        setOpLogsRefreshToken((n) => n + 1);
-      },
-    });
+  const {
+    viewState: batchState,
+    controllerRef: batchControllerRef,
+    receipts,
+    bindReceipts,
+    clearReceiptsFilter,
+  } = useResourceBatchController({
+    roleId: role.id,
+  });
   const batchStartLocked = isResourceBatchStartLocked(batchState);
 
   const dreamOpen = isDreamDungeonOpen();
@@ -248,9 +242,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
   };
 
   const handleViewBatchReceipts = (batchId: string) => {
-    setActiveBatchId(batchId);
-    setClearDateToken((n) => n + 1);
-    setOpLogsRefreshToken((n) => n + 1);
+    bindReceipts(batchId);
     opLogsSectionRef.current?.scrollIntoView({
       behavior: "smooth",
       block: "nearest",
@@ -409,7 +401,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
             : "已回读结果";
       setNotice({
         tone: res.isWin === false ? "warn" : "ok",
-        message: `梦境单步挑战（武将 ${heroId}）${outcome}，当前梦境层数：${res.level ?? "未知"}。`,
+        message: `梦境单步挑战（${formatHeroLabel(heroId)}）${outcome}，当前梦境层数：${res.level ?? "未知"}。`,
       });
     } catch (error) {
       setNotice({
@@ -458,15 +450,24 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <span className="text-[12px] text-[var(--ink-secondary)]">
-            开箱、招募、钓鱼与月度补齐均走持久化长批次接口（确认后发起，离开页面仍执行，可随时停止与回读核对，异常禁止自动重发）。
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-3.5 py-2.5 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+        <div className="flex items-center gap-2 text-[12px]">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isRefreshing
+                ? "animate-pulse bg-[var(--status-warn)]"
+                : effectiveResources
+                  ? "bg-[var(--accent-primary)]"
+                  : "bg-[var(--ink-muted)]"
+            }`}
+          />
+          <span className="font-medium text-[var(--ink-primary)]">
+            {effectiveResources ? "角色资源已连接" : "角色资源未连接"}
           </span>
           {effectiveResources && (
-            <div className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-              上次更新 {new Date(effectiveResources.sampledAt).toLocaleString()}
-            </div>
+            <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+              {new Date(effectiveResources.sampledAt).toLocaleTimeString()}
+            </span>
           )}
         </div>
         <Button
@@ -479,11 +480,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
           <RefreshCw
             className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`}
           />
-          {isRefreshing
-            ? "同步中..."
-            : effectiveResources
-              ? "刷新背包库存"
-              : "同步背包库存"}
+          {isRefreshing ? "同步中..." : "刷新资源"}
         </Button>
       </div>
 
@@ -611,6 +608,9 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
                 onChange={(e) => setOpenBoxCount(e.target.value)}
               />
             </div>
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              按指定数量开箱（1–100），不强制凑整；由后端分批提交并核对库存。
+            </p>
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -697,6 +697,9 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
                 ))}
               </div>
             </div>
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              支持十连与单抽自动组合执行（例如 13 次按十连 + 单抽提交），库存不足时安全停止。
+            </p>
 
             {recruitWeek === null ? (
               <div className="rounded-[10px] bg-[var(--surface-fill)]/55 px-3 py-2 text-[12px] text-[var(--ink-muted)]">
@@ -805,11 +808,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
                   </div>
                 )}
               </div>
-            ) : (
-              <p className="text-[11px] text-[var(--ink-muted)]">
-                点击「查招募周」获取当期活动 ID、已完成轮数与可领轮数，再按需分配自选奖品领取。
-              </p>
-            )}
+            ) : null}
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -1074,6 +1073,15 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
               placeholder="武将 ID (101–599)"
               className="w-36 font-mono text-xs"
             />
+            {(() => {
+              const info = getHeroInfo(dreamHeroId);
+              if (!info) return null;
+              return (
+                <Badge tone="neutral" className="font-mono">
+                  {info.name} · {info.faction}
+                </Badge>
+              );
+            })()}
             <Button
               size="sm"
               disabled={actionMutation.isPending}
@@ -1112,12 +1120,10 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
       </Panel>
 
       <div ref={opLogsSectionRef}>
-        <OperationLogsSection
+        <ResourceBatchReceiptsSlot
           roleId={role.id}
-          batchIdFilter={activeBatchId}
-          clearDateToken={clearDateToken}
-          onClearExternalFilter={() => setActiveBatchId("")}
-          refreshToken={opLogsRefreshToken}
+          receipts={receipts}
+          onClearExternalFilter={clearReceiptsFilter}
           title="本角色操作回执与奖励/消耗批次"
         />
       </div>

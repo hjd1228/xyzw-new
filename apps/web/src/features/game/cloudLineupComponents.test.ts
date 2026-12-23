@@ -13,7 +13,13 @@ import type {
 } from "@xyzw/contracts";
 import { queryKeys } from "@/lib/query-keys";
 import { LineupAssistantPanel } from "./components/LineupAssistantPanel";
+import {
+  OpponentFormationBoard,
+  TeamFormationGrid,
+  UnorderedHeroGrid,
+} from "./components/LineupFormationBoard";
 import { CloudLineupContent } from "@/features/tokens/components/quick-actions/CoreQuickActionsContent";
+import { lineupResearchCandidates } from "./lineupResearch";
 import type {
   CloudLineupReviewState,
   TeamsData,
@@ -249,8 +255,10 @@ test("C1 dual entries render preview diff with slot switch, raw positions, 6 ass
     assert.ok(html.includes("将从 2 号切至 1 号"));
     assert.ok(html.includes("位置 0"));
     assert.ok(html.includes("位置 1"));
-    assert.ok(html.includes("武将 102"));
-    assert.ok(html.includes("武将 101"));
+    assert.ok(html.includes("郭嘉 (#102)"));
+    assert.ok(html.includes("司马懿 (#101)"));
+    assert.ok(html.includes("驱蚊花露水 (#8)"));
+    assert.ok(html.includes("皮鞋手机 (#2)"));
     // Equipment expanded by part
     assert.ok(html.includes("部位 1："));
     assert.ok(html.includes("Lv.10 / 淬炼 0 次"));
@@ -265,6 +273,60 @@ test("C1 dual entries render preview diff with slot switch, raw positions, 6 ass
     // Restore checkbox unchecked by default
     assert.ok(html.includes("确认应用（仅站位）"));
     assert.ok(html.includes("overflow-x-auto"));
+  }
+});
+
+test("cloud lineup offers only known one-level technology differences in both entries", () => {
+  const saved = { ...makeSavedSnapshot(), clubTech: { 101: 2, 102: 2, 103: 3, 151: 1, 201: 1, 202: 4, "0202": 3 } };
+  const current = { ...saved, clubTech: { 101: 1, 103: 1, 151: 0, 201: 1, 202: 3 } };
+  assert.deepEqual(lineupResearchCandidates({ saved, current }), [
+    { researchId: 101, currentLevel: 1, savedLevel: 2 },
+  ]);
+  assert.deepEqual(lineupResearchCandidates({ saved, current: { ...current, clubTech: undefined } }), []);
+
+  const preview: LineupPreview = {
+    roleId: ROLE_ID,
+    lineupId: LINEUP_SNAPSHOT_ID,
+    updatedAt: UPDATED_AT,
+    checkedAt: CHECKED_AT,
+    active: 1,
+    saved,
+    current,
+    canApply: true,
+    positions: [
+      { position: 0, saved: 101, current: 101, status: "matched" },
+      { position: 1, saved: 102, current: 102, status: "matched" },
+    ],
+    assets: [{
+      field: "clubTech",
+      saved: saved.clubTech,
+      current: current.clubTech,
+      status: "different",
+      reason: "compare_only",
+      operation: "none",
+      attempted: false,
+    }],
+    assetResult: "partial",
+    previewHash: "a".repeat(64),
+  };
+  const { desktopHtml, modalHtml } = renderDualEntries({
+    roleId: ROLE_ID,
+    selectedLineupId: LINEUP_SNAPSHOT_ID,
+    selectedLineupName: "盐场五人快照",
+    selectedUpdatedAt: UPDATED_AT,
+    selectedTeamId: 1,
+    phase: "preview_ready",
+    preview,
+    restoreAssets: false,
+    applyResult: null,
+    error: null,
+    errorStatus: null,
+    staleNotice: null,
+  });
+  for (const html of [desktopHtml, modalHtml]) {
+    assert.match(html, /aria-label="科技单项升级候选"/);
+    assert.equal((html.match(/Lv\.1 → Lv\.2/g) ?? []).length, 1);
+    assert.ok(!html.includes("确认执行"));
   }
 });
 
@@ -369,7 +431,7 @@ test("C1 dual entries render occupied holderHeroId, unavailable vs missing, and 
     assert.ok(html.includes("当前禁止应用该阵容"));
     assert.ok(html.includes("缺武将"));
     assert.ok(html.includes("空位"));
-    assert.ok(html.includes("占用武将 ID 102"));
+    assert.ok(html.includes("占用武将：郭嘉 (#102)"));
     assert.ok(html.includes("未拥有"));
     assert.ok(html.includes("未知（无法核实）"));
     // Confirm button is disabled
@@ -543,4 +605,98 @@ test("C1-01 dual entries suppress old preview and confirm button during/after sl
     assert.ok(!html.includes("确认应用（"));
     assert.ok(html.includes("读取中..."));
   }
+});
+
+test("both lineup entries display the equipment part and two quench faces without the comparison fingerprint", () => {
+  const pairFingerprint = "b".repeat(64);
+  const savedFace = { face: 0, pairFingerprint } as const;
+  const currentFace = { face: 1, pairFingerprint } as const;
+  const quenchIdentity = { gameRoleId: "42", serverId: 1_000_028 };
+  const snapshot = (quench: typeof savedFace | typeof currentFace): TeamSnapshot => ({
+    teamId: 1,
+    quenchIdentity,
+    heroes: [{ position: 0, heroId: 101, quench: { 2: quench } }],
+  });
+  const preview: LineupPreview = {
+    roleId: ROLE_ID, lineupId: LINEUP_SNAPSHOT_ID,
+    updatedAt: UPDATED_AT, checkedAt: CHECKED_AT, active: 1,
+    saved: snapshot(savedFace), current: snapshot(currentFace), canApply: true,
+    positions: [{ position: 0, saved: 101, current: 101, status: "matched" }],
+    assets: [{
+      field: "quench", heroId: 101, part: 2, saved: savedFace, current: currentFace,
+      status: "different", reason: "ready", attempted: false, operation: "switch_quench",
+    }],
+    assetResult: "partial", previewHash: "a".repeat(64),
+    steps: [{ operation: "switch_quench", heroId: 101, part: 2, face: 0 }],
+  };
+  const { desktopHtml, modalHtml } = renderDualEntries({
+    roleId: ROLE_ID, selectedLineupId: LINEUP_SNAPSHOT_ID,
+    selectedLineupName: "盐场五人快照", selectedUpdatedAt: UPDATED_AT,
+    selectedTeamId: 1, phase: "preview_ready", preview, restoreAssets: false,
+    applyResult: null, error: null, errorStatus: null, staleNotice: null,
+  });
+  for (const html of [desktopHtml, modalHtml]) {
+    assert.match(html, /装备洗练面 · 部位 2/);
+    assert.match(html, /洗练面 1/);
+    assert.match(html, /洗练面 2/);
+    assert.match(html, /确认应用（仅站位）/);
+    assert.ok(!html.includes(pairFingerprint));
+  }
+});
+
+test("LineupFormationBoard renders 5-slot formation grid, fish/pearl/weapon labels, and front/back opponent lanes", () => {
+  const snapshotHtml = renderToStaticMarkup(
+    React.createElement(TeamFormationGrid, {
+      snapshot: {
+        teamId: 1,
+        toyId: 8,
+        clubTech: { "101": 60 },
+        heroes: [
+          {
+            position: 0,
+            heroId: 101,
+            fish: 1304,
+            pearls: { id: 11, skillId: 1033007, slotMap: { "1": 6, "2": 5 } },
+          },
+          { position: 1, heroId: 113, fish: 1213 },
+        ],
+      },
+    })
+  );
+  assert.ok(snapshotHtml.includes("司马懿"));
+  assert.ok(snapshotHtml.includes("曹仁"));
+  assert.ok(snapshotHtml.includes("赤羽"));
+  assert.ok(snapshotHtml.includes("龙鱼·坚盾"));
+  assert.ok(snapshotHtml.includes("碎盾"));
+  assert.ok(snapshotHtml.includes("1:红色(6)"));
+  assert.ok(snapshotHtml.includes("驱蚊花露水 (#8)"));
+  assert.ok(snapshotHtml.includes("司马懿队"));
+  assert.ok(snapshotHtml.includes("空位"));
+
+  const opponentHtml = renderToStaticMarkup(
+    React.createElement(OpponentFormationBoard, {
+      targetId: 9001,
+      verified: true,
+      heroes: [
+        { slot: 1, heroId: 111, level: 4000 },
+        { slot: 3, heroId: 106, level: 4000 },
+        { slot: 4, heroId: 105, name: "周瑜", level: 4000 },
+      ],
+    })
+  );
+  assert.ok(opponentHtml.includes("前排（1–2 号位）"));
+  assert.ok(opponentHtml.includes("后排（3–5 号位）"));
+  assert.ok(opponentHtml.includes("流派：吴国"));
+  assert.ok(opponentHtml.includes("孙策 (#111)"));
+  assert.ok(opponentHtml.includes("太史慈 (#106)"));
+  assert.ok(opponentHtml.includes("周瑜"));
+
+  const unorderedHtml = renderToStaticMarkup(
+    React.createElement(UnorderedHeroGrid, {
+      heroIds: [101, 113],
+    })
+  );
+  assert.ok(unorderedHtml.includes("司马懿"));
+  assert.ok(unorderedHtml.includes("曹仁"));
+  assert.ok(!unorderedHtml.includes("前排（1–2 号位）"));
 });

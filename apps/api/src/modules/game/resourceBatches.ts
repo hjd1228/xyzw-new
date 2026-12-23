@@ -107,19 +107,21 @@ export function resourceBatchService(
               () => save(batch),
             ),
           controller.signal,
-          () => {
-            const snapshot = c.ResourceBatchSchema.parse(batch);
-            db.insert(table)
-              .values({
-                roleId: role.id,
-                requestId: input.requestId,
-                batchId,
-                active: true,
-                snapshot,
-              })
-              .run();
-            reserved = true;
-            resolve(snapshot);
+          {
+            onReserved: () => {
+              const snapshot = c.ResourceBatchSchema.parse(batch);
+              db.insert(table)
+                .values({
+                  roleId: role.id,
+                  requestId: input.requestId,
+                  batchId,
+                  active: true,
+                  snapshot,
+                })
+                .run();
+              reserved = true;
+              resolve(snapshot);
+            },
           },
         )
         .then(
@@ -151,10 +153,18 @@ export function resourceBatchService(
     job.batch.updatedAt = snapshot.updatedAt;
     return snapshot;
   }
+  async function settled(roleId: string, batchId: string) {
+    await running.get(batchId)?.done;
+    return read(roleId, batchId);
+  }
+  function abort(roleId: string, batchId: string) {
+    const job = running.get(batchId);
+    if (job?.batch.roleId === roleId) job.controller.abort();
+  }
   async function close() {
     const jobs = [...running.values()];
     for (const job of jobs) job.controller.abort();
     await Promise.allSettled(jobs.map((job) => job.done));
   }
-  return { lookup, read, start, stop, close };
+  return { lookup, read, start, stop, settled, abort, close };
 }

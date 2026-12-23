@@ -77,6 +77,41 @@ test("only explicit login conflicts terminate with a redacted cooldown signal", 
   unsubscribe?.();
 });
 
+test("terminal token expiry is redacted and distinct from a disconnect or login conflict", async () => {
+  const marker = randomUUID();
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  let conflicts = 0;
+  client.onLoginConflict?.(() => conflicts++);
+  for (const [error, expired] of [
+    ["token expired", true],
+    ["roleToken expire", true],
+    ["Token 已过期", true],
+    ["expired token", true],
+    ["session expired", false],
+    ["token not expired", false],
+    ["other login: token expired", false],
+  ] as const) {
+    const opening = client.connect("role", randomUUID());
+    socket.emit("open");
+    await opening;
+    const pending = client.sendCommand("role", { command: "role_getroleinfo" });
+    const frame = encodeFrame({
+      cmd: "_sys/fatal",
+      code: -1,
+      error: error + " " + marker,
+    });
+    assert.ok(!JSON.stringify(decodeFrame(frame, 4096)).includes(marker));
+    socket.emit("message", frame, true);
+    assert.equal(
+      (await pending).errorMessage,
+      expired ? "游戏角色凭证已过期" : "连接已断开",
+    );
+    assert.equal(client.getStatus("role"), "disconnected");
+  }
+  assert.equal(conflicts, 1);
+});
+
 test("live counters track pending commands and clear on disconnect", async () => {
   const socket = new FakeSocket();
   const client = createClient(options, () => socket);
@@ -283,4 +318,234 @@ test("WSS dispatch, timeout, cleanup and explicit reconnect", async () => {
   assert.equal(client.getStatus("r"), "connected");
   await client.disconnect("r");
   assert.equal(client.getStatus("r"), "disconnected");
+});
+
+test("store aliases distinguish a single purchase and a list by sequence, even out of order", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  const opening = client.connect("role", randomUUID());
+  socket.emit("open");
+  await opening;
+  const request = { command: "store_buy", payload: { goodsId: 16 } };
+  const reply = (n: number, resp?: number) =>
+    socket.emit(
+      "message",
+      encodeFrame({
+        cmd: "Store_BuyResp",
+        ...(resp === undefined ? {} : { resp }),
+        body: bon.encode({ n }),
+      }),
+      true,
+    );
+  const single = client.sendCommand("role", request);
+  reply(1);
+  assert.deepEqual((await single).data, { n: 1 });
+  const one = client.sendCommand("role", request);
+  const plan = client.sendCommand("role", {
+    command: "store_purchase",
+    payload: { goodsId: 1 },
+  });
+  reply(0);
+  assert.equal(client.connectionStats?.().pendingCommands, 2);
+  reply(3, decodeFrame(socket.frames[2]!, 4096).seq);
+  reply(2, decodeFrame(socket.frames[1]!, 4096).seq);
+  assert.deepEqual((await one).data, { n: 2 });
+  assert.deepEqual((await plan).data, { n: 3 });
+  await client.disconnect("role");
+});
+
+test("a late unnumbered purchase never acknowledges the other store action after timeout", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  const opening = client.connect("role", randomUUID());
+  socket.emit("open");
+  await opening;
+  const timedOut = await client.sendCommand("role", {
+    command: "store_buy",
+    payload: { goodsId: 8 },
+    timeoutMs: 5,
+  });
+  assert.equal(timedOut.ok, false);
+  const plan = client.sendCommand("role", {
+    command: "store_purchase",
+    payload: { goodsId: 1 },
+  });
+  socket.emit(
+    "message",
+    encodeFrame({ cmd: "Store_BuyResp", body: bon.encode({ late: true }) }),
+    true,
+  );
+  assert.equal(client.connectionStats?.().pendingCommands, 1);
+  socket.emit(
+    "message",
+    encodeFrame({
+      cmd: "Store_BuyResp",
+      resp: decodeFrame(socket.frames[1]!, 4096).seq,
+      body: bon.encode({ late: false }),
+    }),
+    true,
+  );
+  assert.deepEqual((await plan).data, { late: false });
+  await client.disconnect("role");
+});
+
+test("expiry between open and the first read is delivered once, never after a new connection, and kicks win", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  const query = { command: "role_getroleinfo" };
+  const open = async () => {
+    const pending = client.connect("r", randomUUID());
+    socket.emit("open");
+    await pending;
+  };
+  let kicks = 0;
+  client.onLoginConflict?.(() => kicks++);
+  const expire = (error = "role token expired") =>
+    socket.emit("message", encodeFrame({ cmd: "_sys/error", error }), true);
+  await open();
+  expire();
+  assert.equal(
+    (await client.sendCommand("r", query)).errorMessage,
+    "游戏角色凭证已过期",
+  );
+  assert.notEqual(
+    (await client.sendCommand("r", query)).errorMessage,
+    "游戏角色凭证已过期",
+  );
+  await open();
+  expire("重复登录 token expired");
+  assert.equal(kicks, 1);
+  assert.notEqual(
+    (await client.sendCommand("r", query)).errorMessage,
+    "游戏角色凭证已过期",
+  );
+  await open();
+  expire();
+  await client.disconnect("r");
+  assert.notEqual(
+    (await client.sendCommand("r", query)).errorMessage,
+    "游戏角色凭证已过期",
+  );
+  await open();
+  expire();
+  await open();
+  const good = client.sendCommand("r", query);
+  socket.emit(
+    "message",
+    encodeFrame({ cmd: "RoleGetRoleInfoResp", body: bon.encode({ owner: 1 }) }),
+    true,
+  );
+  assert.deepEqual((await good).data, { owner: 1 });
+  assert.equal(socket.frames.length, 1);
+  await client.disconnect("r");
+});
+
+test("a shared role reply needs its sequence to identify an inspected player, including after timeout", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  const open = client.connect("r", randomUUID());
+  socket.emit("open");
+  await open;
+  const inspect = {
+    command: "rank_getroleinfo",
+    payload: {
+      roleId: 7,
+      includeBottleTeam: false,
+      isSearch: false,
+      bottleType: 0,
+      includeHero: true,
+      includeHeroDetail: true,
+    },
+  };
+  const self = { command: "role_getroleinfo" };
+  function reply(roleId: number, resp?: number) {
+    socket.emit(
+      "message",
+      encodeFrame({
+        cmd: "Role_GetRoleInfoResp",
+        ...(resp ? { resp } : {}),
+        body: bon.encode({ roleId }),
+      }),
+      true,
+    );
+  }
+  const target = client.sendCommand("r", inspect);
+  const owner = client.sendCommand("r", self);
+  reply(99);
+  assert.equal(client.connectionStats?.().pendingCommands, 2);
+  reply(7, 1);
+  reply(9, 2);
+  assert.deepEqual((await target).data, { roleId: 7 });
+  assert.deepEqual((await owner).data, { roleId: 9 });
+  assert.equal(
+    (await client.sendCommand("r", { ...inspect, timeoutMs: 5 })).ok,
+    false,
+  );
+  const next = client.sendCommand("r", self);
+  reply(7);
+  reply(7, 3);
+  reply(9, 4);
+  assert.deepEqual((await next).data, { roleId: 9 });
+  await client.disconnect("r");
+});
+
+test("role operation aliases never consume unrelated pushes or another operation's reply", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => socket);
+  const open = client.connect("r", randomUUID());
+  socket.emit("open");
+  await open;
+  function answer(cmd: string, resp?: number, success = true) {
+    socket.emit(
+      "message",
+      encodeFrame({
+        cmd,
+        ...(resp ? { resp } : {}),
+        body: bon.encode({ success, role: { ignored: true } }),
+      }),
+      true,
+    );
+  }
+  for (const [command, payload, alias] of [
+    ["hero_rebirth", { heroId: 103 }, "SyncRewardResp"],
+    ["hero_heroupgradelevel", { heroId: 103, upgradeNum: 5 }, "SyncResp"],
+    [
+      "legion_resetresearch",
+      { type: 4, advanced: false },
+      "Legion_ResearchResp",
+    ],
+    [
+      "equipment_cancelenchant",
+      { heroId: 101, part: 1, enchantUId: 7 },
+      "EquipmentEnchantResp",
+    ],
+  ] as const) {
+    const sent = client.sendCommand("r", { command, payload });
+    const seq = socket.frames.length;
+    answer(alias);
+    answer("UnrelatedResp", seq);
+    answer(alias, seq + 1);
+    assert.equal(client.connectionStats?.().pendingCommands, 1);
+    answer(alias, seq);
+    assert.deepEqual(await sent, {
+      command,
+      ok: true,
+      data: { success: true },
+    });
+  }
+  const upgrade = client.sendCommand("r", {
+    command: "legion_research",
+    payload: { researchId: 101, isMax: false },
+  });
+  const reset = client.sendCommand("r", {
+    command: "legion_resetresearch",
+    payload: { type: 1, advanced: false },
+  });
+  answer("LegionResearchResp");
+  assert.equal(client.connectionStats?.().pendingCommands, 2);
+  answer("LegionResearchResp", 6, false);
+  answer("LegionResearchResp", 5, true);
+  assert.deepEqual((await reset).data, { success: false });
+  assert.deepEqual((await upgrade).data, { success: true });
+  await client.disconnect("r");
 });

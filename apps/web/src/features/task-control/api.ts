@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   DailyStatusQuerySchema,
+  DailyStatusRefreshRequestSchema,
   DailyStatusSchema,
   OperationLogsQuerySchema,
   OperationLogsSchema,
@@ -114,6 +115,7 @@ export async function fetchTaskRunsPageRaw(
   const qs = new URLSearchParams();
   if (parsedQuery.roleId) qs.set("roleId", parsedQuery.roleId);
   if (parsedQuery.date) qs.set("date", parsedQuery.date);
+  if (parsedQuery.status) qs.set("status", parsedQuery.status);
   if (parsedQuery.page) qs.set("page", parsedQuery.page);
   if (parsedQuery.pageSize) qs.set("pageSize", parsedQuery.pageSize);
   const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
@@ -276,15 +278,23 @@ export async function fetchRoleDailyStatusRaw(
   signal?: AbortSignal
 ): Promise<unknown> {
   const parsed = DailyStatusQuerySchema.parse(query);
+  const path = `/api/v1/tasks/roles/${encodeURIComponent(roleId)}/daily-status`;
+  if (parsed.refresh === "true") {
+    const payload = DailyStatusRefreshRequestSchema.parse({
+      date: parsed.date,
+      verifyRewards: parsed.verifyRewards === "true",
+    });
+    return apiFetch<unknown>(`${path}/refresh`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal,
+      cache: "no-store",
+    });
+  }
   const qs = new URLSearchParams();
   if (parsed.date) qs.set("date", parsed.date);
-  if (parsed.refresh) qs.set("refresh", parsed.refresh);
-  if (parsed.verifyRewards) qs.set("verifyRewards", parsed.verifyRewards);
   const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
-  return apiFetch<unknown>(
-    `/api/v1/tasks/roles/${encodeURIComponent(roleId)}/daily-status${suffix}`,
-    { signal, cache: "no-store" }
-  );
+  return apiFetch<unknown>(`${path}${suffix}`, { signal, cache: "no-store" });
 }
 
 export async function fetchRoleDailyStatus(

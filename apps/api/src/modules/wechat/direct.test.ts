@@ -80,7 +80,7 @@ function fakeTransport(
       return reply(options.qr?.() ?? qrHtml);
     if (url.pathname === "/connect/l/qrconnect") {
       const mode = options.mode?.() ?? "approved";
-      if (mode === "timeout") throw new Error("aborted");
+      if (mode === "timeout") throw new WechatTimeoutError();
       if (mode === "expired") return reply(expiredJs);
       if (mode === "pending")
         return reply("<script>window.wx_errcode=404;</script>");
@@ -177,6 +177,91 @@ async function startScan(client: Client) {
   await client.call(path + "/status", 200, undefined, "GET");
   return path;
 }
+
+test("an explicit rescan renews the verified role in place without retrying an expired read", async (t) => {
+  let issued = 0;
+  let current = 0;
+  let reads = 0;
+  const adapter: GameProtocolAdapter = {
+    ...createStubProtocolAdapter(),
+    getStatus: () => "disconnected",
+    async connect(_, login) {
+      current = JSON.parse(login).token === "test-renewed" ? 2 : 1;
+    },
+    async sendCommand(_, { command }) {
+      reads++;
+      if (current === 1 && reads > 1)
+        return { command, ok: false, errorMessage: "游戏角色凭证已过期" };
+      const role = { diamond: current, gold: 1, items: {} };
+      return { command, ok: true, data: { role } };
+    },
+  };
+  const a = await setup(
+    t,
+    fakeTransport({
+      authUser: () =>
+        gameReply({
+          roleId: "r1",
+          token: ++issued === 1 ? "test-original" : "test-renewed",
+        }),
+    }),
+    adapter,
+  )();
+  await a.call("register", 200, account());
+  const { id } = (await scanFirstRole(a)).items[0]!;
+  await a.call("/roles/" + id, 200, { name: "Renamed" }, "PATCH");
+  const base = "/game/roles/" + id;
+  const read = (status: number) =>
+    a.call(base + "/resources/refresh", status, {}, "POST");
+  const first = c.ResourcesSchema.parse(await read(200));
+  const error = c.ApiErrorBodySchema.shape.error.parse(await read(502));
+  assert.match(error.message, /凭证已过期/);
+  assert.equal(reads, 2);
+  const launch = c.H5LaunchSchema.parse(await a.call(base + "/h5/launch"));
+  const path = (await startScan(a)) + "/import";
+  await a.call(path, 409, { ids: ["r1"] });
+  assert.equal(issued, 1);
+  await a.call(base + "/h5/close", 200, { leaseId: launch.leaseId });
+  assert.deepEqual(await a.call(path, 200, { ids: ["r1"] }), {
+    importedCount: 0,
+    skippedCount: 1,
+    items: [],
+    outcomes: [{ candidateId: "r1", roleId: id, status: "renewed" }],
+  });
+  assert.equal(issued, 2);
+  assert.equal(reads, 2);
+  const list = c.RoleListSchema.parse(
+    await a.call("/roles", 200, undefined, "GET"),
+  );
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0]?.id, id);
+  assert.equal(list.items[0]?.name, "Renamed");
+  assert.deepEqual(list.items[0]?.lastResources, first);
+  const next = c.ResourcesSchema.parse(await read(200));
+  assert.equal(next.items.find((item) => item.key === "diamond")?.delta, 1);
+  assert.equal(reads, 3);
+});
+
+test("an in-flight rescan cannot overwrite a newer role credential", async (t) => {
+  let duringLogin: (() => Promise<void>) | undefined;
+  const transport = fakeTransport();
+  const a = await setup(t, async (input) => {
+    if (input.url.pathname === "/login/authuser") await duringLogin?.();
+    return transport(input);
+  })();
+  await a.call("register", 200, account());
+  const { id } = (await scanFirstRole(a)).items[0]!;
+  duringLogin = async () => {
+    await a.call("/roles/" + id, 200, { rawToken: key() }, "PATCH");
+  };
+  const path = (await startScan(a)) + "/import";
+  await a.call(path, 409, { ids: ["r1"] });
+  const list = c.RoleListSchema.parse(
+    await a.call("/roles", 200, undefined, "GET"),
+  );
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0]?.gameRoleId, null);
+});
 
 test("scan saves the original role BIN for its owner, H5 and rescan recovery", async (t) => {
   let loginBin: Buffer | undefined;
@@ -756,11 +841,16 @@ test("direct WeChat scan supports unwrapped HTTP messages for list and import", 
     }),
   )();
   await a.call("register", 200, account());
-  assert.equal(
+  assert.deepEqual(
     c.WechatAvailabilitySchema.parse(
       await a.call("/wechat-proxy/availability", 200, undefined, "GET"),
-    ).configured,
-    true,
+    ),
+    {
+      configured: true,
+      mode: "direct",
+      supportsBinImport: true,
+      supportsRescanRenewal: true,
+    },
   );
   const started = c.ScanStartSchema.parse(
     await a.call("/wechat-proxy/qrconnect"),
@@ -782,8 +872,15 @@ test("direct WeChat scan supports unwrapped HTTP messages for list and import", 
   assert.deepEqual(
     list.items.toSorted((a, b) => a.id.localeCompare(b.id)),
     [
-      { id: "r1", name: "Role One", server: "1001服", slot: 1, power: 1200 },
-      { id: "r2", name: "Role Two", server: "2001服", power: 900 },
+      {
+        id: "r1",
+        name: "Role One",
+        server: "1001服",
+        serverId: 1_001_028,
+        slot: 1,
+        power: 1200,
+      },
+      { id: "r2", name: "Role Two", server: "2001服", serverId: 2028, power: 900 },
     ],
   );
   const imported = c.BatchImportRolesResponseSchema.parse(
@@ -795,6 +892,10 @@ test("direct WeChat scan supports unwrapped HTTP messages for list and import", 
   assert.equal(imported.importedCount, 1);
   assert.equal(imported.items[0]?.name, "1001服-Role One");
   assert.equal(imported.items[0]?.server, "1001服");
+  assert.equal(imported.items[0]?.serverId, 1_001_028);
+  assert.deepEqual(imported.outcomes, [
+    { candidateId: "r1", roleId: imported.items[0]?.id, status: "imported" },
+  ]);
   const rows = c.RoleListSchema.parse(
     await a.call("/roles", 200, undefined, "GET"),
   );
@@ -1047,6 +1148,38 @@ test("account exchange reports safe failures once and a new scan can recover", a
   }
 });
 
+test("only real QR waits stay pending after a polling failure", async (t) => {
+  const transport = fakeTransport();
+  const failures = [
+    () => {
+      throw new Error("upstream connection detail");
+    },
+    () => reply("upstream HTTP detail", "text/html", 503),
+    () => reply("<script>window.wx_errcode=405;</script>"),
+    () => reply("unexpected response"),
+  ];
+  const a = await setup(t, (input) => {
+    const failure =
+      input.url.pathname === "/connect/l/qrconnect" && failures.shift();
+    return failure ? Promise.resolve().then(failure) : transport(input);
+  })();
+  await a.call("register", 200, account());
+  const started = c.ScanStartSchema.parse(
+    await a.call("/wechat-proxy/qrconnect"),
+  );
+  const status = scanId(started) + "/status";
+  for (let i = 0; i < 4; i++) {
+    const error = c.ApiErrorBodySchema.shape.error.parse(
+      await a.call(status, 502, undefined, "GET"),
+    );
+    assert.equal(error.code, "PROTOCOL_ERROR");
+    assert.equal(error.message, "无法获取有效的授权数据");
+  }
+  assert.deepEqual(await a.call(status, 200, undefined, "GET"), {
+    status: "approved",
+  });
+});
+
 test("direct scan rejects an unparsable QR page and disambiguates an unrelated name collision", async (t) => {
   const broken = await setup(
     t,
@@ -1130,6 +1263,7 @@ test("manual BIN preview is scoped to the matching approved account, links the o
     result.items.map((r) => r.id),
     ["r1"],
   );
+  assert.equal(result.items[0]?.serverId, 1_001_028);
   const request = { uploadToken: result.uploadToken, ids: ["r1"] };
   await b.call(path, 409, request);
   await a.call(path, 409, { ...request, ids: ["r2"] });
@@ -1171,11 +1305,17 @@ test("direct server switch requires same account evidence and preserves the sour
     await a.call(path + "/servers", 200, undefined, "GET"),
   );
   assert.equal(roster.items.length, 2);
+  assert.deepEqual(roster.items.map(({ id, serverId }) => [id, serverId]), [
+    ["r2", 2028],
+    ["r1", 1_001_028],
+  ]);
+  await a.call(path + "/switch", 409, { id: "r2", serverId: 1_002_028 });
   selected = "r2";
   const second = c.RoleSummarySchema.parse(
-    await a.call(path + "/switch", 200, { id: selected }),
+    await a.call(path + "/switch", 200, { id: selected, serverId: 2028 }),
   );
   assert.equal(second.gameRoleId, "r2");
+  assert.equal(second.serverId, 2028);
   const back = c.RoleSummarySchema.parse(
     await a.call("/game/roles/" + second.id + "/switch", 200, { id: "r1" }),
   );
@@ -1189,5 +1329,498 @@ test("direct server switch requires same account evidence and preserves the sour
         file.identityStatus === "matched" &&
         file.source === "wechat_direct_scan",
     ),
+  );
+});
+
+test("resource refresh rejects a conflicting full server before saving the profile or sample", async (t) => {
+  let serverId = 1_001_028;
+  let diamond = 100;
+  const adapter: GameProtocolAdapter = {
+    ...createStubProtocolAdapter(),
+    getStatus: () => "disconnected",
+    async sendCommand(_id, { command }) {
+      return {
+        command,
+        ok: true,
+        data: {
+          role: {
+            roleId: "r1",
+            serverId,
+            diamond,
+            gold: 1,
+            power: diamond,
+            items: {},
+          },
+        },
+      };
+    },
+  };
+  const a = await setup(t, fakeTransport(), adapter)();
+  await a.call("register", 200, account());
+  const { id } = (await scanFirstRole(a)).items[0]!;
+  const refresh = `/game/roles/${id}/resources/refresh`;
+  await a.call(refresh, 200, {}, "POST");
+  const detail = () => a.call(`/roles/${id}`, 200, undefined, "GET");
+  const before = await detail();
+
+  serverId = 2_001_028;
+  diamond = 25;
+  await a.call(refresh, 502, {}, "POST");
+  assert.deepEqual(await detail(), before);
+});
+
+test("direct aliases fill missing names and power without overriding zero or hiding malformed values", async (t) => {
+  const a = await setup(
+    t,
+    fakeTransport({
+      serverList: () =>
+        gameReply({
+          roles: [
+            {
+              roleId: "a",
+              serverId: 100,
+              roleName: " Alternate ",
+              combat: "410",
+            },
+            {
+              roleId: "b",
+              serverId: 101,
+              name: "Main",
+              roleName: "Other",
+              power: 0,
+              combat: 891,
+            },
+            {
+              roleId: "c",
+              serverId: 102,
+              roleName: "x".repeat(65),
+              power: -1,
+              combat: 999,
+            },
+            {
+              roleId: "d",
+              serverId: 103,
+              name: "  ",
+              roleName: "D",
+              combat: "123a",
+            },
+            { roleId: "e", serverId: 104, name: "E", power: null, combat: 9n },
+          ],
+        }),
+    }),
+  )();
+  await a.call("register", 200, account());
+  const path = await startScan(a);
+  const { items } = c.AuthorizedRolesSchema.parse(
+    await a.call(path + "/roles", 200, undefined, "GET"),
+  );
+  assert.deepEqual(
+    items.map((r) => [r.name, r.power]),
+    [
+      ["Alternate", 410],
+      ["E", 9],
+      ["Main", 0],
+      ["角色_c", undefined],
+      ["D", undefined],
+    ],
+  );
+});
+
+test("a changed platform authorization replaces only the matching auto-saved BIN in place", async (t) => {
+  const transport = fakeTransport();
+  let revision = 1;
+  const a = await setup(t, async (input) =>
+    input.url.hostname === "comb-platform.hortorgames.com"
+      ? reply(
+          JSON.stringify({
+            meta: { errCode: 0 },
+            data: { combUser: { ...combUser, revision } },
+          }),
+          "application/json",
+        )
+      : transport(input),
+  )();
+  await a.call("register", 200, account());
+  const id = (await scanFirstRole(a)).items[0]!.id;
+  const list = async () =>
+    c.BinListSchema.parse(await a.call("/bins", 200, undefined, "GET")).items;
+  const readRevision = async (binId: string) => {
+    const r = await a.app.inject({
+      url: "/api/v1/bins/" + binId + "/download",
+      cookies: a.cookies,
+    });
+    assert.equal(r.statusCode, 200);
+    const decoded = bon.decode(unpack(r.rawPayload, 4096)) as {
+      info: { revision: number };
+    };
+    return decoded.info.revision;
+  };
+  const file = (await list())[0]!;
+  assert.equal(await readRevision(file.id), 1);
+  const manual = await uploadFile(
+    a,
+    { serverId: 1_001_028, info: { uid: combUser.uid, revision: 9 } },
+    id,
+  );
+  revision++;
+  assert.equal((await scanFirstRole(a)).skippedCount, 1);
+  const after = await list();
+  assert.equal(after.length, 2);
+  assert.notEqual(after.find((r) => r.id === file.id)?.sha256, file.sha256);
+  assert.equal(await readRevision(file.id), 2);
+  assert.equal(await readRevision(manual!), 9);
+});
+
+test("direct import rejects a conflicting login slot even for an identical role ID", async (t) => {
+  let serverId = 2_001_028;
+  const a = await setup(
+    t,
+    fakeTransport({
+      authUser: () =>
+        gameReply({ roleId: "r1", serverId, token: "test-only" }),
+    }),
+  )();
+  await a.call("register", 200, account());
+  await a.call((await startScan(a)) + "/import", 502, { ids: ["r1"] });
+  assert.deepEqual(await a.call("/roles", 200, undefined, "GET"), {
+    items: [],
+  });
+  const previouslySaved = c.RoleSummarySchema.parse(
+    await a.call("/roles", 200, {
+      name: "1001服-Role One",
+      server: "1001服",
+      rawToken: JSON.stringify({ roleId: "r1", serverId }),
+    }),
+  );
+  serverId = 1_001_028;
+  await a.call((await startScan(a)) + "/import", 409, { ids: ["r1"] });
+  assert.deepEqual(await a.call("/roles", 200, undefined, "GET"), {
+    items: [previouslySaved],
+  });
+});
+
+test("two approved scans cannot overlap the same exchange or let a role start H5 or a task mid-rescan", async (t) => {
+  let issued = 0;
+  let duringLogin: (() => Promise<void>) | undefined;
+  const transport = fakeTransport();
+  const create = setup(t, async (input) => {
+    if (input.url.pathname === "/login/authuser") {
+      issued++;
+      await duringLogin?.();
+    }
+    return transport(input);
+  });
+  const user = account();
+  const a = await create(),
+    other = await create();
+  await a.call("register", 200, user);
+  await other.call("login", 200, {
+    identifier: user.username,
+    password: user.password,
+  });
+  const { id } = (await scanFirstRole(a)).items[0]!;
+  const primary = await startScan(a),
+    competing = await startScan(other);
+  duringLogin = async () => {
+    duringLogin = undefined;
+    await other.call(competing + "/import", 409, { ids: ["r1"] });
+    await other.call("/game/roles/" + id + "/h5/launch", 409);
+    await other.call("/tasks/" + id + "/run", 409, {
+      modules: ["daily-tasks"],
+    });
+  };
+  await a.call(primary + "/import", 200, { ids: ["r1"] });
+  assert.equal(issued, 2);
+  await other.call(competing + "/import", 200, { ids: ["r1"] });
+  assert.equal(issued, 3);
+});
+
+async function previewMany(
+  client: Client,
+  files: Buffer[],
+  status = 200,
+  csrf = true,
+) {
+  const payload = Buffer.concat([
+    ...files.flatMap((file, i) => [
+      Buffer.from(
+        '--files\r\nContent-Disposition: form-data; name="file"; filename="role-' +
+          i +
+          '.bin"\r\nContent-Type: application/octet-stream\r\n\r\n',
+      ),
+      file,
+      Buffer.from("\r\n"),
+    ]),
+    Buffer.from("--files--\r\n"),
+  ]);
+  const response = await client.app.inject({
+    method: "POST",
+    url: "/api/v1/roles/import-bin/batch/preview",
+    cookies: client.cookies,
+    headers: {
+      "content-type": "multipart/form-data; boundary=files",
+      ...(csrf && { "x-csrf-token": client.token }),
+    },
+    payload,
+  });
+  assert.equal(response.statusCode, status);
+  assert.doesNotMatch(
+    response.body,
+    /raw-login|fileAccount|combUser|fingerprint|encrypted/,
+  );
+  if (status !== 200) {
+    c.ApiErrorBodySchema.parse(response.json());
+    return;
+  }
+  return c.BinBatchPreviewSchema.parse(response.json().data);
+}
+
+test("multi-BIN preview deduplicates transport masks, excludes other accounts and never authenticates uploaded bytes", async (t) => {
+  const exchanged: number[] = [];
+  const data = fakeTransport();
+  const create = setup(t, async (req) => {
+    if (req.url.pathname !== "/login/authuser") return data(req);
+    assert.ok(req.body instanceof Uint8Array);
+    const { serverId, info } = bon.decode(unpack(req.body, 8192)) as {
+      serverId: number;
+      info: Record<string, unknown>;
+    };
+    assert.equal(info.upload, undefined);
+    exchanged.push(serverId);
+    return gameReply({
+      roleId: serverId === 2028 ? "r2" : "r1",
+      token: "test-only",
+    });
+  });
+  const a = await create(),
+    b = await create(),
+    guest = await create();
+  const first = accountBin({ ...combUser, upload: 1 }, 1_001_028);
+  const second = accountBin({ ...combUser, upload: 1 }, 2028);
+  await a.call("register", 200, account());
+  await b.call("register", 200, {
+    ...account(),
+    username: "Other",
+    email: "other@example.org",
+  });
+  await previewMany(guest, [first], 401);
+  await previewMany(a, [first], 403, false);
+  await previewMany(a, [first], 409);
+  await startScan(a);
+  const ready = await previewMany(a, [
+    first,
+    accountBin({ ...combUser, upload: 1 }, 1_001_028),
+    second,
+    accountBin({ uid: 777 }, 2028),
+    Buffer.from("invalid"),
+    accountBin(combUser, 1028),
+  ]);
+  assert.deepEqual(ready!.files, [
+    { index: 0, status: "ready", roleId: "r1" },
+    { index: 1, status: "duplicate", duplicateOf: 0 },
+    { index: 2, status: "ready", roleId: "r2" },
+    { index: 3, status: "account_mismatch" },
+    { index: 4, status: "invalid" },
+    { index: 5, status: "unmatched" },
+  ]);
+  assert.deepEqual(
+    ready!.items.map((i) => i.slot),
+    [1, 0],
+  );
+  assert.deepEqual(ready!.items.map((i) => i.serverId), [1_001_028, 2028]);
+  const request = { uploadToken: ready!.uploadToken, ids: ["r2", "r1"] };
+  await b.call("/roles/import-bin", 409, request);
+  await a.call("/roles/import-bin", 409, { ...request, ids: ["other"] });
+  await a.call("/roles/import-bin", 400, { ...request, ids: ["r1", "r1"] });
+  assert.deepEqual(exchanged, []);
+  const result = c.BatchImportRolesResponseSchema.parse(
+    await a.call("/roles/import-bin", 200, request),
+  );
+  assert.equal(result.importedCount, 2);
+  assert.deepEqual(exchanged, [2028, 1_001_028]);
+  await a.call("/roles/import-bin", 409, request);
+  const stored = c.BinListSchema.parse(
+    await a.call("/bins", 200, undefined, "GET"),
+  ).items;
+  assert.equal(stored.length, 2);
+  for (const file of stored) {
+    assert.equal(file.source, "manual_upload");
+    const download = await a.app.inject({
+      url: "/api/v1/bins/" + file.id + "/download",
+      cookies: a.cookies,
+    });
+    assert.ok(
+      download.rawPayload.equals(file.fileServerId === 2028 ? second : first),
+    );
+  }
+});
+
+test("ambiguous originals invalidate the whole identity and stale previews cannot confirm", async (t) => {
+  const a = await setup(t, fakeTransport())();
+  await a.call("register", 200, account());
+  await startScan(a);
+  const file = accountBin(combUser, 1_001_028);
+  const previous = await previewMany(a, [file]);
+  const invalid = await previewMany(a, [
+    file,
+    accountBin({ ...combUser, revision: 2 }, 1_001_028),
+    file,
+  ]);
+  assert.equal(invalid?.uploadToken, null);
+  assert.ok(invalid?.files.every((f) => f.status === "ambiguous"));
+  await a.call("/roles/import-bin", 409, {
+    ids: ["r1"],
+    uploadToken: previous!.uploadToken,
+  });
+  assert.deepEqual(await a.call("/roles", 200, undefined, "GET"), {
+    items: [],
+  });
+  assert.deepEqual(
+    c.BinListSchema.parse(await a.call("/bins", 200, undefined, "GET")).items,
+    [],
+  );
+});
+
+test("batch preview bounds input, verifies selection again and rolls back every role if any login fails", async (t) => {
+  const a = await setup(t, fakeTransport())();
+  await a.call("register", 200, account());
+  await startScan(a);
+  const first = accountBin(combUser, 1_001_028),
+    second = accountBin(combUser, 2028);
+  await previewMany(a, [Buffer.alloc(1024 * 1024 + 1)], 413);
+  await previewMany(
+    a,
+    Array.from({ length: 51 }, () => first),
+    413,
+  );
+  const ready = await previewMany(a, [first, second]);
+  await a.call("/roles/import-bin", 502, {
+    ids: ["r1", "r2"],
+    uploadToken: ready!.uploadToken,
+  });
+  assert.deepEqual(await a.call("/roles", 200, undefined, "GET"), {
+    items: [],
+  });
+  assert.deepEqual(
+    c.BinListSchema.parse(await a.call("/bins", 200, undefined, "GET")).items,
+    [],
+  );
+  const selected = c.BatchImportRolesResponseSchema.parse(
+    await a.call("/roles/import-bin", 200, {
+      ids: ["r1"],
+      uploadToken: ready!.uploadToken,
+    }),
+  );
+  assert.equal(selected.importedCount, 1);
+});
+
+test("a partial roster or disagreeing role identifiers cannot create false unique matches", async () => {
+  const hundred = Array.from({ length: 100 }, (_, i) => ({
+    roleId: i + 1,
+    serverId: i + 100,
+  }));
+  const read = (rows: unknown[]) =>
+    listGameRoles(
+      fakeTransport({ serverList: () => gameReply({ roles: rows }) }),
+      combUser,
+    );
+  assert.equal((await read(hundred)).length, 100);
+  await assert.rejects(read([...hundred, { roleId: 101, serverId: 100 }]));
+  await assert.rejects(read([...hundred, { roleId: 1, serverId: 200 }]));
+  await assert.rejects(read([{ roleId: 7, id: 9, serverId: 100 }]));
+});
+
+test("the original scan, explicit rescan, silent expiry and verified read form one continuous role history", async (t) => {
+  const transport = fakeTransport();
+  let revision = 1,
+    exchanged = 0,
+    reads = 0;
+  const marker = key();
+  let connected = "";
+  const { call } = await fixture(t, undefined, {
+    env: {
+      ...env(),
+      WECHAT_DIRECT_SCAN: "true",
+      GAME_WS_ENDPOINT: "wss://xxz-xyzw.hortorgames.com/agent",
+      GAME_WS_ALLOWED_HOSTS: "xxz-xyzw.hortorgames.com",
+    },
+    wechatTransport: async (req) => {
+      if (req.url.hostname === "comb-platform.hortorgames.com")
+        return reply(
+          JSON.stringify({
+            meta: { errCode: 0 },
+            data: { combUser: { ...combUser, revision } },
+          }),
+          "application/json",
+        );
+      if (req.url.pathname === "/login/authuser") {
+        assert.ok(req.body instanceof Uint8Array);
+        const bin = bon.decode(unpack(req.body, 8192)) as {
+          info: { revision: number };
+          serverId: number;
+        };
+        assert.equal(bin.info.revision, revision);
+        assert.equal(bin.serverId, 1_001_028);
+        return gameReply({
+          roleId: "r1",
+          serverId: 1_001_028,
+          roleToken: marker + String(++exchanged),
+        });
+      }
+      return transport(req);
+    },
+    adapter: {
+      ...createStubProtocolAdapter(),
+      getStatus: () => "disconnected",
+      async connect(_, login) {
+        connected = JSON.parse(login).roleToken;
+      },
+      async sendCommand(_, { command }) {
+        assert.equal(command, "role_getroleinfo");
+        reads++;
+        if (connected === marker + "2")
+          return { command, ok: false, errorMessage: "游戏角色凭证已过期" };
+        return {
+          command,
+          ok: true,
+          data: {
+            role: {
+              roleId: "r1",
+              serverId: 1_001_028,
+              diamond: reads === 1 ? 90 : 82,
+              gold: 0,
+              items: {},
+            },
+          },
+        };
+      },
+    },
+  })();
+  await call("register", 200, account());
+  const scan = async () => {
+    const path = scanId(
+      c.ScanStartSchema.parse(await call("/wechat-proxy/qrconnect")),
+    );
+    await call(path + "/status", 200, undefined, "GET");
+    return c.BatchImportRolesResponseSchema.parse(
+      await call(path + "/import", 200, { ids: ["r1"] }),
+    );
+  };
+  const { id } = (await scan()).items[0]!;
+  const url = "/game/roles/" + id + "/resources/refresh";
+  await call(url, 200, {}, "POST");
+  revision++;
+  assert.equal((await scan()).skippedCount, 1);
+  const refreshed = c.ResourcesSchema.parse(
+    await call(url, 200, {}, "POST"),
+  );
+  assert.equal(refreshed.items.find((row) => row.key === "diamond")?.delta, -8);
+  const again = await call(url, 200, {}, "POST");
+  assert.ok(!JSON.stringify([refreshed, again]).includes(marker));
+  assert.deepEqual([exchanged, reads], [3, 4]);
+  assert.equal(
+    c.RoleListSchema.parse(await call("/roles", 200, undefined, "GET")).items[0]
+      ?.id,
+    id,
   );
 });

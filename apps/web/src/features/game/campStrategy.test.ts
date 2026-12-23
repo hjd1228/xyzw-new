@@ -1249,3 +1249,32 @@ test("B1-04: malformed HTTP 200 responses and Zod errors map to concise Chinese 
     clearCsrfTokenCache();
   }
 });
+
+test("camp petFallback requires enabled=true, resets cleanly when disabled, and appears in conflict diff", () => {
+  const enabledDraft = strategyToDraft({
+    ...SAVED_STRATEGY,
+    enabled: true,
+    petFallback: true,
+  });
+  const okRes = validateCampStrategyDraft(enabledDraft);
+  assert.equal(okRes.ok, true);
+  if (okRes.ok) {
+    assert.equal(okRes.strategy.petFallback, true);
+  }
+
+  // When strategy enabled is false, petFallback is normalized to false
+  const disabledDraft = {
+    ...enabledDraft,
+    enabled: false,
+    petFallback: true,
+  };
+  const disabledRes = validateCampStrategyDraft(disabledDraft);
+  assert.equal(disabledRes.ok, true);
+  if (disabledRes.ok) {
+    assert.equal(disabledRes.strategy.petFallback, false);
+  }
+
+  // Conflict diff detects petFallback difference
+  const diffs = diffCampStrategyDraftWithServer(enabledDraft, SAVED_STRATEGY);
+  assert.ok(diffs.some((d) => d.key === "petFallback"));
+});

@@ -117,7 +117,7 @@ test("the original baseline and last confirmed inventory survive gaps and Shangh
   const base = "/game/roles/" + role.id;
   const read = async (k: ResourceKey = "recruit-token") =>
     ResourcesSchema.parse(
-      await a.call(base + "/resources", 200, undefined, "GET"),
+      await a.call(base + "/resources/refresh", 200, {}),
     ).items.find((i) => i.key === k)!;
   const logs = async () =>
     ResourceLogsSchema.parse(
@@ -139,7 +139,7 @@ test("the original baseline and last confirmed inventory survive gaps and Shangh
     { id: 1001, num: 42 },
     { id: 1001, num: 22 },
   ];
-  await a.call(base + "/resources", 502, undefined, "GET");
+  await a.call(base + "/resources/refresh", 502, {});
   t.mock.timers.tick(3000);
   inventory = { 1001: {} };
   assert.equal((await read()).delta, null);

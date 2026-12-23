@@ -9,6 +9,13 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { checkH5Client } from "@/features/game/h5Client";
 import {
+  checkH5FeatureAdditionConflicts,
+  findH5PresetConflicts,
+  formatH5ConflictLabel,
+  missingH5Requirements,
+  type H5ConflictPair,
+} from "@/features/game/h5Features";
+import {
   closeGameWindow,
   focusGameWindow,
   openGameWindow,
@@ -55,6 +62,7 @@ export function H5LaunchModalContent({
   const linkFile = useUpdateBinRoleMutation();
   const [presetInput, setPresetInput] = useState("");
   const [presetError, setPresetError] = useState<string | null>(null);
+  const [pendingConflicts, setPendingConflicts] = useState<H5ConflictPair[]>([]);
   const binSelectId = useId();
   const files = binsQuery.data?.items ?? [];
   const scannedRolesWithoutBin = binsQuery.data?.scannedRolesWithoutBin ?? [];
@@ -147,10 +155,14 @@ export function H5LaunchModalContent({
     message: string;
   } | null>(null);
 
+  const savedPresetIds = presetQuery.data?.enabled ?? [];
+  const allFeatures = featuresQuery.data?.items ?? [];
+  const missingRequirements = missingH5Requirements(savedPresetIds, allFeatures);
   const canLaunch =
     verified &&
     confirmed === confirmation &&
     !blocked &&
+    missingRequirements.length === 0 &&
     clientReady;
 
   function handleLaunch() {
@@ -167,31 +179,65 @@ export function H5LaunchModalContent({
     }
   }
 
-  const savedPresetIds = presetQuery.data?.enabled ?? [];
-  const publishedFeatures = (featuresQuery.data?.items ?? []).filter(
-    (item) => item.published
-  );
+  const publishedFeatures = allFeatures.filter((item) => item.published);
   const publishedIdSet = new Set(publishedFeatures.map((item) => item.id));
+  const existingConflicts = findH5PresetConflicts(savedPresetIds, allFeatures);
 
-  async function handleToggleFeatureId(id: string) {
-    setPresetError(null);
-    const exists = savedPresetIds.includes(id);
-    const next = exists
-      ? savedPresetIds.filter((item) => item !== id)
-      : [...savedPresetIds, id];
+  async function saveNextPresetIds(next: string[]) {
+    const missing = missingH5Requirements(next, allFeatures);
+    if (missing.length) {
+      setPresetError(missing.join("；"));
+      return false;
+    }
     try {
       await savePresetMutation.mutateAsync({ enabled: next });
+      setPendingConflicts([]);
+      return true;
     } catch (error) {
+      if (error instanceof ApiClientError && error.status === 409) {
+        void featuresQuery.refetch();
+        void presetQuery.refetch();
+        setPresetError(
+          `扩展配置有变化（409）：${error.message}。已刷新服务端清单和当前预设，请核对后再保存。`
+        );
+        return false;
+      }
       setPresetError(
         error instanceof ApiClientError
           ? error.message
           : "更新 H5 预设失败，请稍后重试。"
       );
+      return false;
     }
+  }
+
+  async function handleToggleFeatureId(id: string) {
+    setPresetError(null);
+    setPendingConflicts([]);
+    const exists = savedPresetIds.includes(id);
+    if (!exists) {
+      const conflicts = checkH5FeatureAdditionConflicts(
+        id,
+        savedPresetIds,
+        allFeatures
+      );
+      if (conflicts.length > 0) {
+        setPendingConflicts(conflicts);
+        setPresetError(
+          `无法同时启用：${conflicts.map(formatH5ConflictLabel).join("；")}。请先手动移除已选冲突项。`
+        );
+        return;
+      }
+    }
+    const next = exists
+      ? savedPresetIds.filter((item) => item !== id)
+      : [...savedPresetIds, id];
+    await saveNextPresetIds(next);
   }
 
   async function handleAddPresetId() {
     setPresetError(null);
+    setPendingConflicts([]);
     const trimmed = presetInput.trim().toLowerCase();
     const parsed = H5FeatureIdSchema.safeParse(trimmed);
     if (!parsed.success) {
@@ -202,33 +248,28 @@ export function H5LaunchModalContent({
       setPresetInput("");
       return;
     }
-    try {
-      await savePresetMutation.mutateAsync({
-        enabled: [...savedPresetIds, parsed.data],
-      });
-      setPresetInput("");
-    } catch (error) {
+    const conflicts = checkH5FeatureAdditionConflicts(
+      parsed.data,
+      savedPresetIds,
+      allFeatures
+    );
+    if (conflicts.length > 0) {
+      setPendingConflicts(conflicts);
       setPresetError(
-        error instanceof ApiClientError
-          ? error.message
-          : "保存 H5 预设失败，请稍后重试。"
+        `手填编号存在互斥冲突：${conflicts.map(formatH5ConflictLabel).join("；")}。请先移除冲突项，不会自动替你选择。`
       );
+      return;
+    }
+    const ok = await saveNextPresetIds([...savedPresetIds, parsed.data]);
+    if (ok) {
+      setPresetInput("");
     }
   }
 
   async function handleRemovePresetId(id: string) {
     setPresetError(null);
-    try {
-      await savePresetMutation.mutateAsync({
-        enabled: savedPresetIds.filter((item) => item !== id),
-      });
-    } catch (error) {
-      setPresetError(
-        error instanceof ApiClientError
-          ? error.message
-          : "更新 H5 预设失败，请稍后重试。"
-      );
-    }
+    setPendingConflicts([]);
+    await saveNextPresetIds(savedPresetIds.filter((item) => item !== id));
   }
 
   const refreshAllH5State = () => {
@@ -492,8 +533,26 @@ export function H5LaunchModalContent({
           </div>
         </div>
         <p className="text-[11px] leading-[16px] text-[var(--ink-secondary)]">
-          启动时仅下发「已选预设」与服务端摘要校验通过清单的交集；实际下发脚本可在内嵌游戏顶栏核对。
+          启动时按预设、客户端构建和依赖检查加载脚本。游戏顶栏可查看结果。
         </p>
+        {missingRequirements.length > 0 && (
+          <Alert tone="warn">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>{missingRequirements.join("；")}</span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={savePresetMutation.isPending || gameWindow?.active}
+                onClick={() => {
+                  setPresetError(null);
+                  void saveNextPresetIds([]);
+                }}
+              >
+                清空扩展预设
+              </Button>
+            </div>
+          </Alert>
+        )}
 
         {/* Server-published H5 Features list (BE-14) */}
         {featuresQuery.isPending ? (
@@ -520,7 +579,7 @@ export function H5LaunchModalContent({
                     type="button"
                     disabled={savePresetMutation.isPending || gameWindow?.active}
                     onClick={() => void handleToggleFeatureId(feat.id)}
-                    title={`${feat.category} · ${feat.id}${feat.version ? ` v${feat.version}` : ""}`}
+                    title={`${feat.category} · ${feat.id}${feat.version ? ` v${feat.version}` : ""}${feat.requires?.length ? ` · 依赖 ${feat.requires.join("、")}` : ""}`}
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-45 ${
                       enabled
                         ? "bg-[var(--accent-primary)] text-white"
@@ -612,11 +671,63 @@ export function H5LaunchModalContent({
               </Button>
             </div>
             {presetError && <Alert tone="warn">{presetError}</Alert>}
+            {(existingConflicts.length > 0 || pendingConflicts.length > 0) && (
+              <div
+                role="alert"
+                className="rounded-[10px] border border-[var(--status-warn)]/45 bg-[var(--status-warn-soft)]/40 p-2.5 space-y-2 text-[11px]"
+              >
+                <div className="font-semibold text-[var(--status-warn)]">
+                  检测到互斥扩展脚本（请手动选择保留或移除，系统不会自动代选）：
+                </div>
+                <ul className="space-y-1.5">
+                  {[...existingConflicts, ...pendingConflicts].map((pair, idx) => (
+                    <li
+                      key={`${pair.a.id}-${pair.b.id}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--surface-panel)] px-2.5 py-1.5"
+                    >
+                      <span className="text-[var(--ink-primary)]">
+                        {formatH5ConflictLabel(pair)}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {savedPresetIds.includes(pair.a.id) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={savePresetMutation.isPending || gameWindow?.active}
+                            onClick={() => void handleRemovePresetId(pair.a.id)}
+                          >
+                            移除 {pair.a.id}
+                          </Button>
+                        )}
+                        {savedPresetIds.includes(pair.b.id) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={savePresetMutation.isPending || gameWindow?.active}
+                            onClick={() => void handleRemovePresetId(pair.b.id)}
+                          >
+                            移除 {pair.b.id}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </>
         )}
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+        {closeOnLaunch && !gameWindow?.active && (
+          <Button asChild variant="secondary" className="hidden sm:inline-flex">
+            <Link to={`/workspace/game/${encodeURIComponent(role.id)}?display=window`}
+              target="_blank" rel="noopener noreferrer">新窗口打开</Link>
+          </Button>
+        )}
         <Button variant="secondary" onClick={onClose}>
           {closeOnLaunch ? (gameWindow?.active ? "收起" : "取消") : "返回角色列表"}
         </Button>

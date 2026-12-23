@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { H5FeatureIdSchema, H5BundleSchema } from "@xyzw/contracts";
+import {
+  H5FeatureIdSchema,
+  H5FeatureConflictsSchema,
+  H5FeatureClientBuildsSchema,
+  H5BundleSchema,
+  H5FeaturesSchema,
+} from "@xyzw/contracts";
 import { z } from "zod";
 import type { Env } from "./env.js";
 
@@ -11,15 +17,23 @@ function read(path: string, limit: number) {
     throw new Error("游戏配置文件大小无效");
   return readFileSync(path);
 }
+const featureMetadata = H5FeaturesSchema.shape.items.element;
 const manifest = z.record(
   H5FeatureIdSchema,
   z.union([
     z.string().regex(/^[0-9a-f]{64}$/),
     z.strictObject({
       sha256: z.string().regex(/^[0-9a-f]{64}$/),
-      name: z.string().trim().min(1).max(64),
-      category: z.string().trim().min(1).max(32),
-      version: z.string().trim().min(1).max(64).optional(),
+      conflictsWith: H5FeatureConflictsSchema.optional(),
+      requires: H5FeatureConflictsSchema.optional(),
+      clientBuilds: H5FeatureClientBuildsSchema.optional(),
+      name: z.string().trim().pipe(featureMetadata.shape.name),
+      category: z.string().trim().pipe(featureMetadata.shape.category),
+      version: z
+        .string()
+        .trim()
+        .pipe(featureMetadata.shape.version.unwrap())
+        .optional(),
     }),
   ]),
 );
@@ -33,20 +47,18 @@ export const questionKey = (name: string) =>
 export function gameData(
   env: Pick<Env, "H5_FEATURE_MANIFEST" | "STUDY_ANSWERS_PATH">,
 ) {
-  const features: {
-    id: string;
-    name: string;
-    category: string;
-    version?: string;
-    published: boolean;
-  }[] = [];
+  const features: z.infer<typeof H5FeaturesSchema>["items"] = [];
   const bundles = new Map<string, string>();
   const answers = new Map<string, number>();
   try {
     if (env.H5_FEATURE_MANIFEST) {
       const path = env.H5_FEATURE_MANIFEST;
       const approved = manifest.parse(
-        JSON.parse(read(path, 8192).toString("utf8")),
+        JSON.parse(
+          new TextDecoder("utf8", { fatal: true }).decode(
+            read(path, 64 * 1024),
+          ),
+        ),
       );
       for (const [id, entry] of Object.entries(approved)) {
         const digest = typeof entry === "string" ? entry : entry.sha256;
@@ -55,20 +67,40 @@ export function gameData(
           name: typeof entry === "string" ? id : entry.name,
           category: typeof entry === "string" ? id.charAt(0) : entry.category,
           version: typeof entry === "string" ? undefined : entry.version,
+          conflictsWith:
+            typeof entry === "string" ? undefined : entry.conflictsWith,
+          requires: typeof entry === "string" ? undefined : entry.requires,
+          clientBuilds: typeof entry === "string" ? undefined : entry.clientBuilds,
           published: true,
         });
         const name = id + ".js";
         const bytes = read(join(dirname(path), name), 512 * 1024);
         if (createHash("sha256").update(bytes).digest("hex") !== digest)
           throw new Error("Digest mismatch");
-        bundles.set(
-          name,
-          H5BundleSchema.parse(
-            new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(
-              bytes,
-            ),
-          ),
-        );
+        // An approved filename alone does not make an Electron bytecode
+        // cache or a native binary a browser script. Never execute at load time.
+        const script = new TextDecoder("utf8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(bytes);
+        if (
+          script.includes("\0") ||
+          script.startsWith("EVBC0001") ||
+          !script.trim()
+        )
+          throw new Error("Invalid H5 script");
+        bundles.set(name, H5BundleSchema.parse(script));
+      }
+      H5FeaturesSchema.parse({ items: features });
+      // Treat a one-sided publication rule as a symmetric conflict. Never
+      // silently choose a winner based on manifest or preset order.
+      for (const feature of features) {
+        for (const id of feature.conflictsWith ?? []) {
+          const other = features.find((f) => f.id === id)!;
+          other.conflictsWith ??= [];
+          if (!other.conflictsWith.includes(feature.id))
+            other.conflictsWith.push(feature.id);
+        }
       }
     }
     if (env.STUDY_ANSWERS_PATH) {

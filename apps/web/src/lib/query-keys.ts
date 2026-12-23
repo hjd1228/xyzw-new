@@ -10,6 +10,9 @@ export const queryKeys = {
   roleTrash: ["roles", "trash"] as const,
   roleDetail: (roleId: string) => ["roles", roleId] as const,
   roleSettings: (roleId: string) => ["roles", roleId, "settings"] as const,
+  roleAutomation: (roleId: string) =>
+    ["roles", roleId, "settings", "automation"] as const,
+  taskShares: ["tasks", "shares"] as const,
   bins: ["bins"] as const,
   taskConfigs: ["tasks", "configs"] as const,
   taskTemplates: ["tasks", "templates"] as const,
@@ -68,6 +71,19 @@ export const queryKeys = {
     ] as const,
   gameH5Features: ["game", "h5", "features"] as const,
   gameServers: (roleId: string) => ["game", roleId, "servers"] as const,
+  gameOperationsList: (roleId: string) =>
+    ["game", roleId, "operations"] as const,
+  gameOperationReceipt: (roleId: string, requestId: string) =>
+    ["game", roleId, "operations", requestId] as const,
+  gameOperationOptions: (roleId: string, section: string) =>
+    ["game", roleId, "operations", "options", section] as const,
+  gameCampRecords: (roleId: string, kind: string, page?: number) =>
+    ["game", roleId, "camp", "records", kind, page ?? 1] as const,
+  gameSaltGroups: (roleId: string, date: string) =>
+    ["game", roleId, "salt", "groups", date] as const,
+  gamePeachLive: (roleId: string) => ["game", roleId, "peach", "live"] as const,
+  gameContacts: (roleId: string, source: string, targetId?: number) =>
+    ["game", roleId, "contacts", source, targetId ?? "list"] as const,
   adminUsers: ["admin", "users"] as const,
   adminInvites: ["admin", "invites"] as const,
   adminActivationCodes: ["admin", "activation-codes"] as const,
@@ -77,4 +93,6 @@ export const queryKeys = {
   adminTaskLogs: (roleId?: string) =>
     ["admin", "task-logs", roleId ?? "all"] as const,
   adminSystemStatus: ["admin", "system-status"] as const,
+  adminReleases: ["admin", "changelog"] as const,
+  adminGameAssets: ["admin", "game-assets"] as const,
 };

@@ -14,7 +14,6 @@ import {
   formatRequestedResourceLabel,
   groupOperationEntriesByBatch,
   isPartialBatchView,
-  OPERATION_LOGS_DISCLAIMER,
   OPERATION_LOGS_UNCONFIRMED_TEXT,
   OPERATION_SOURCE_META,
   type OperationLogsController,
@@ -69,26 +68,22 @@ function ReceiptItemsList({
           回包明确为空（无{tone === "reward" ? "奖励" : "消耗"}明细）
         </span>
       ) : (
-        <ul className="space-y-0.5 font-mono tabular-nums">
+        <ul className="flex flex-wrap gap-1.5 font-mono tabular-nums">
           {items.map((item, idx) => (
             <li
               key={`${item.type}-${item.itemId}-${idx}`}
-              className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 break-all"
+              className={`inline-flex items-center gap-1 rounded-[7px] border px-2 py-0.5 text-[11px] ${
+                tone === "cost"
+                  ? "border-[var(--status-danger)]/30 bg-[var(--status-danger-soft)] text-[var(--status-danger)] dark:border-[var(--status-danger)]/35 dark:bg-[var(--status-danger-soft)]/30 dark:text-[var(--status-danger)]"
+                  : "border-[var(--border-strong)] bg-[var(--accent-primary-soft)] text-[var(--ink-primary)] dark:border-[var(--accent-primary)]/35 dark:bg-[var(--accent-primary-soft)]/30 dark:text-[var(--ink-primary)]"
+              }`}
             >
-              <span
-                className={
-                  item.key === null
-                    ? "text-[var(--ink-secondary)]"
-                    : "text-[var(--ink-primary)]"
-                }
-              >
-                {formatReceiptItemLabel(item)}
-              </span>
+              <span>{formatReceiptItemLabel(item)}</span>
               <span
                 className={`font-semibold ${
                   tone === "cost"
-                    ? "text-[var(--status-danger)]"
-                    : "text-[var(--status-ok)]"
+                    ? "text-[var(--status-danger)] dark:text-[var(--status-danger)]"
+                    : "text-[var(--accent-primary)] dark:text-[var(--accent-primary)]"
                 }`}
               >
                 {tone === "cost" ? "−" : "+"}
@@ -117,7 +112,9 @@ export function OperationLogsSection({
   todayShanghai,
 }: OperationLogsSectionProps) {
   const dateInputId = useId();
+  const batchInputId = useId();
   const effectiveToday = todayShanghai ?? getTodayShanghaiDate();
+  const [batchLookupInput, setBatchLookupInput] = useState(batchIdFilter);
   const [viewState, setViewState] = useState<OperationLogsViewState>(
     () =>
       initialState ??
@@ -170,6 +167,7 @@ export function OperationLogsSection({
     prevRefreshTokenRef.current = refreshToken;
 
     const nextBatch = batchIdFilter.trim();
+    setBatchLookupInput(nextBatch);
     const nextRun = runIdFilter.trim();
     const nextDate = clearDateRequested
       ? ""
@@ -259,6 +257,40 @@ export function OperationLogsSection({
             </Button>
           )}
 
+          <label htmlFor={batchInputId} className="sr-only">
+            按原请求号或批次号筛选
+          </label>
+          <input
+            id={batchInputId}
+            type="text"
+            aria-label="按原请求号或批次号筛选"
+            value={batchLookupInput}
+            onChange={(e) => setBatchLookupInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void controllerRef.current?.setFilters({
+                  batchId: batchLookupInput.trim(),
+                });
+              }
+            }}
+            placeholder="输入原请求号 UUID 筛选"
+            className="h-8 w-44 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--surface-fill)] px-2 font-mono text-[11px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={viewState.loading}
+            onClick={() =>
+              void controllerRef.current?.setFilters({
+                batchId: batchLookupInput.trim(),
+              })
+            }
+          >
+            按号查
+          </Button>
+
           {viewState.batchId && (
             <Badge tone="accent" className="font-mono text-[10px]">
               批次 {viewState.batchId.slice(0, 8)}
@@ -277,6 +309,7 @@ export function OperationLogsSection({
               variant="ghost"
               onClick={() => {
                 onClearExternalFilter?.();
+                setBatchLookupInput("");
                 void controllerRef.current?.resetFilters();
               }}
             >
@@ -286,9 +319,6 @@ export function OperationLogsSection({
           )}
         </div>
 
-        <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
-          {OPERATION_LOGS_DISCLAIMER}
-        </p>
       </div>
 
       {viewState.error && (
@@ -411,7 +441,7 @@ export function OperationLogsSection({
                               </Badge>
                             ) : (
                               <Badge tone="ok" className="text-[10px]">
-                                已收到回包
+                                已收到回包（非核对成功）
                               </Badge>
                             )}
                           </div>

@@ -5,6 +5,7 @@ import {
   type ResourceAction,
 } from "./gameplay.js";
 import { RoleParamsSchema } from "./workbench.js";
+import { onShanghaiDate } from "./resources.js";
 
 export const ResourceBatchStartSchema = z.strictObject({
   requestId: z.uuid(),
@@ -55,6 +56,8 @@ export function resourceBatchPlan(
       ];
     case "recruit":
       return [line("recruit-token", action.count)];
+    case "arena":
+      return [line("arena-ticket", action.count)];
     case "monthly.fill":
       return [
         ...(action.fish
@@ -81,6 +84,18 @@ export function resourceBatchPlan(
   }
 }
 const amount = z.int().nonnegative();
+const freeCount = amount.max(3);
+const fishingCheck = z.strictObject({
+  date: z.iso.date(),
+  freeRemaining: freeCount.nullable(),
+  progress: amount,
+});
+export const FishingEvidenceSchema = fishingCheck.extend({
+  freeBefore: freeCount.positive(),
+  freeCompleted: freeCount,
+  rodsUsed: amount,
+  progressBefore: amount,
+});
 const lineSchema = z.strictObject({
   key: keySchema,
   planned: amount.nullable(),
@@ -89,6 +104,7 @@ const lineSchema = z.strictObject({
   remaining: amount.nullable(),
   before: amount.nullable(),
   balance: amount.nullable(),
+  fishing: FishingEvidenceSchema.optional(),
 });
 const reason = z.enum([
   "user_stop",
@@ -97,6 +113,7 @@ const reason = z.enum([
   "progress_mismatch",
   "period_changed",
   "arena_closed",
+  "no_eligible_target",
   "upstream_error",
   "interrupted",
   "lineup_unconfirmed",
@@ -146,6 +163,27 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
       b.lines[i - 1]!.completed !== b.lines[i - 1]!.planned
     )
       return false;
+    const fish = l.fishing;
+    if (
+      fish &&
+      (l.key !== "normal-fishing-rod" ||
+        !l.planned ||
+        l.before === null ||
+        !onShanghaiDate(b.startedAt, fish.date) ||
+        fish.freeCompleted !== Math.min(fish.freeBefore, l.completed) ||
+        fish.rodsUsed !== l.completed - fish.freeCompleted ||
+        (fish.freeCompleted < fish.freeBefore && l.unconfirmed > 1) ||
+        (monthly &&
+          (fish.progressBefore !== b.initial?.fish ||
+            (fish.progress !== b.progress?.fish &&
+              !b.lines.some(
+                (v) => v.key === "arena-ticket" && v.unconfirmed,
+              )))) ||
+        (!l.unconfirmed &&
+          (fish.freeBefore - fish.freeCompleted !== fish.freeRemaining ||
+            fish.progressBefore + l.completed !== fish.progress)))
+    )
+      return false;
     if (l.planned === null)
       return (
         l.before === null &&
@@ -161,7 +199,8 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
       return false;
     if (
       (l.completed || l.unconfirmed) &&
-      (l.before === null || l.completed + l.unconfirmed > l.before)
+      (l.before === null ||
+        l.completed + l.unconfirmed - (fish?.freeBefore ?? 0) > l.before)
     )
       return false;
     if (b.status === "completed" && (l.remaining || l.unconfirmed))
@@ -170,7 +209,7 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
     if (
       !l.unconfirmed &&
       l.before !== null &&
-      l.before - l.completed !== l.balance
+      l.before - (fish?.rodsUsed ?? l.completed) !== l.balance
     )
       return false;
     const field = l.key === "arena-ticket" ? "arena" : "fish";
@@ -188,17 +227,28 @@ export const ResourceBatchLookupSchema = z
     batch: ResourceBatchSchema.nullable(),
   })
   .refine((v) => !v.batch || v.roleId === v.batch.roleId);
-export const ResourceBatchVerificationSchema = z.strictObject({
-  roleId: z.uuid(),
-  batchId: z.uuid(),
-  checkedAt: z.iso.datetime(),
-  balances: z
-    .array(z.strictObject({ key: keySchema, value: amount }))
-    .min(1)
-    .max(2)
-    .refine((rows) => new Set(rows.map((row) => row.key)).size === rows.length),
-  progress: MonthlySchema.strict().nullable(),
-});
+export const ResourceBatchVerificationSchema = z
+  .strictObject({
+    roleId: z.uuid(),
+    batchId: z.uuid(),
+    checkedAt: z.iso.datetime(),
+    balances: z
+      .array(z.strictObject({ key: keySchema, value: amount }))
+      .min(1)
+      .max(2)
+      .refine(
+        (rows) => new Set(rows.map((row) => row.key)).size === rows.length,
+      ),
+    progress: MonthlySchema.strict().nullable(),
+    fishing: fishingCheck.optional(),
+  })
+  .refine(
+    (value) =>
+      !value.fishing ||
+      (value.balances.some((row) => row.key === "normal-fishing-rod") &&
+        onShanghaiDate(value.checkedAt, value.fishing.date) &&
+        (!value.progress || value.progress.fish === value.fishing.progress)),
+  );
 export type ResourceBatchVerification = z.infer<
   typeof ResourceBatchVerificationSchema
 >;

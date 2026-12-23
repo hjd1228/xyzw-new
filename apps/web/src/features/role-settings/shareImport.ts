@@ -2,7 +2,12 @@ import {
   RoleSettingValuesSchema,
   type RoleSettingValues,
 } from "@xyzw/contracts";
+import type { SettingsPreviewResponse } from "@/features/role-settings/api";
 import { ROLE_TASK_SETTINGS_CATALOG } from "@/features/role-settings/catalog";
+import {
+  getSettingLabel,
+  type SettingDiffEntry,
+} from "@/features/role-settings/dependencies";
 
 const CATALOG_BY_KEY = new Map(
   ROLE_TASK_SETTINGS_CATALOG.map((item) => [item.key, item])
@@ -33,6 +38,50 @@ export interface ShareImportOutcomeAction {
  *   showing a misleading failure banner while keeping the draft text until overwrite succeeds.
  * - "error": keep dialog open with an actionable error message for retry.
  */
+export interface SingleRoleServerPreviewResult {
+  expectedUpdatedAt: string;
+  diffs: SettingDiffEntry[];
+}
+
+/**
+ * Extracts the authoritative single-role diff list and version lock from
+ * POST /api/v1/roles/settings/batch/preview for short-code single-role import.
+ */
+export function resolveSingleRoleServerPreview(
+  roleId: string,
+  patch: Partial<RoleSettingValues>,
+  preview: SettingsPreviewResponse
+): { ok: true; data: SingleRoleServerPreviewResult } | { ok: false; error: string } {
+  const expectedUpdatedAt = preview.versions[roleId];
+  if (!expectedUpdatedAt) {
+    return {
+      ok: false,
+      error: "服务端差异预览未返回当前角色的版本锁，已拦截本次导入，请刷新页面后重试。",
+    };
+  }
+
+  const diffs: SettingDiffEntry[] = [];
+  for (const [key, after] of Object.entries(patch)) {
+    if (after === undefined) continue;
+    const entry = preview.keyDiffs[key];
+    if (!entry || entry.changedCount === 0) continue;
+    diffs.push({
+      key,
+      label: getSettingLabel(key),
+      before: entry.currentValues[0],
+      after,
+    });
+  }
+
+  return {
+    ok: true,
+    data: {
+      expectedUpdatedAt,
+      diffs,
+    },
+  };
+}
+
 export function resolveShareImportOutcome(
   status: ShareImportSubmitStatus
 ): ShareImportOutcomeAction {

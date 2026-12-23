@@ -325,6 +325,10 @@ export function formatNullableCount(value: number | null | undefined): string {
   return String(value);
 }
 
+export function formatKillDeathRatio(value: number | null | undefined): string {
+  return value == null ? "未知" : value.toFixed(2);
+}
+
 /** Formats lossless decimal power string without converting to JS Number. */
 export function formatLosslessPower(value: string | null | undefined): string {
   if (value === null || value === undefined) return "未知";

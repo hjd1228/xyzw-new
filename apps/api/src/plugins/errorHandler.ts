@@ -52,6 +52,9 @@ export function installErrors(app: FastifyInstance) {
     throw missing();
   });
   app.setErrorHandler((err, req, reply) => {
+    // Unknown routes run outside the registered API plugin and therefore do
+    // not inherit its onRequest cache policy.
+    reply.header("Cache-Control", "no-store");
     const error = mapError(err);
     if (error.statusCode >= 500)
       req.log.error(

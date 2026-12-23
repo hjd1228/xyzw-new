@@ -78,36 +78,175 @@ export function formatBinConflictMessage(
   return `${detail}（目标角色：${targetRole.roleName} · ${targetRole.server} · ${formatBinSlotLabel(targetRole.slot)} · ID ${targetRole.gameRoleId}）`;
 }
 
+export interface ImportedRolesBinSummary {
+  /** Total target roles in this import operation (imported + skipped). */
+  totalTargets: number;
+  /** Newly imported roles that explicitly have a single linked BIN with identityStatus === "matched". */
+  linkedMatchedCount: number;
+  /** Newly imported roles that have linked BIN(s), but multiple files or non-matched identity status. */
+  linkedAttentionCount: number;
+  /** Newly imported roles confirmed to have zero linked BIN files in GET /api/v1/bins. */
+  missingCount: number;
+  /** Target roles without a verified workspace role ID in the import response (all skipped items). */
+  unresolvedCount: number;
+  /** Other (non-newly-imported) direct-scanned roles under this account still missing a BIN. */
+  otherScannedMissingCount: number;
+}
+
+/**
+ * Determine BIN association status strictly from verified workspace role IDs
+ * returned in `result.items` and freshly fetched `/api/v1/bins` records.
+ *
+ * Never infers BIN presence from `scannedRolesWithoutBin.length === 0`, and
+ * never guesses workspace role IDs for skipped items by matching selection IDs
+ * against `role.gameRoleId` (proxy selection IDs and game role IDs belong to
+ * different namespaces and can collide on the same server).
+ */
+export function resolveImportedRolesBinSummary(params: {
+  result: BatchImportRolesResponse;
+  bins: {
+    items: readonly BinFileSummary[];
+    scannedRolesWithoutBin: readonly ScannedRoleWithoutBin[];
+  };
+}): ImportedRolesBinSummary {
+  const { result, bins } = params;
+  const createdRoleIds = new Set(result.items.map((role) => role.id));
+  const unresolvedCount =
+    Math.max(0, result.skippedCount) +
+    Math.max(0, result.importedCount - createdRoleIds.size);
+
+  let linkedMatchedCount = 0;
+  let linkedAttentionCount = 0;
+  let missingCount = 0;
+
+  for (const roleId of createdRoleIds) {
+    const linked = bins.items.filter((bin) => bin.roleId === roleId);
+    if (linked.length === 0) {
+      missingCount += 1;
+    } else if (
+      linked.length === 1 &&
+      linked[0]?.identityStatus === "matched"
+    ) {
+      linkedMatchedCount += 1;
+    } else {
+      linkedAttentionCount += 1;
+    }
+  }
+
+  const otherScannedMissingCount = bins.scannedRolesWithoutBin.filter(
+    (item) => !createdRoleIds.has(item.roleId)
+  ).length;
+
+  return {
+    totalTargets: createdRoleIds.size + unresolvedCount,
+    linkedMatchedCount,
+    linkedAttentionCount,
+    missingCount,
+    unresolvedCount,
+    otherScannedMissingCount,
+  };
+}
+
 export interface WxImportFeedbackOptions {
-  /** Number of scanned roles currently missing a linked BIN after refreshing /api/v1/bins. */
-  missingBinCount?: number;
+  /** Import source; BIN import skips duplicates without renewing credentials. */
+  source?: "wx_scan" | "bin_import";
+  /** Per-imported-role BIN association summary derived strictly from verified role IDs and fresh /bins. */
+  binSummary?: ImportedRolesBinSummary;
   /** True when the import API succeeded, but refreshing roles/bins lists failed. */
   refreshFailed?: boolean;
   /** Optional refresh error detail. */
   refreshError?: string;
 }
 
+export function resolveWxImportFeedbackTone(
+  options?: WxImportFeedbackOptions
+): "ok" | "info" | "warn" {
+  if (options?.refreshFailed) return "warn";
+  if (options?.source === "bin_import") return "ok";
+  const summary = options?.binSummary;
+  if (
+    summary &&
+    summary.totalTargets > 0 &&
+    summary.linkedMatchedCount === summary.totalTargets &&
+    summary.otherScannedMissingCount === 0
+  ) {
+    return "ok";
+  }
+  return "info";
+}
+
 /**
- * Format post-WeChat-QR-scan import summary strictly reflecting real backend behavior:
- * direct WeChat scan auto-saves and links verified role BINs (and backfills missing BINs on rescan).
+ * Format post-WeChat-QR-scan / BIN import summary strictly reflecting only facts
+ * confirmed by `BatchImportRolesResponse` (`importedCount` and `skippedCount`)
+ * and explicitly linked BIN records for the imported roles.
+ * Never asserts credential renewal solely from `skippedCount`, and never infers
+ * BIN linkage or H5 launch readiness from global `scannedRolesWithoutBin === 0`.
  */
 export function formatWxImportFeedback(
   res: BatchImportRolesResponse,
   options?: WxImportFeedbackOptions
 ): string {
-  const base = `微信扫码导入完成：新增 ${res.importedCount} 个角色，跳过 ${res.skippedCount} 个已有角色`;
+  const isBinImport = options?.source === "bin_import";
+  const prefix = isBinImport ? "BIN 角色导入完成" : "微信扫码导入完成";
+  const counts = `新增 ${res.importedCount} 个角色，跳过 ${res.skippedCount} 个已有角色`;
+
+  let base: string;
+  if (res.skippedCount > 0) {
+    base = isBinImport
+      ? `${prefix}：${counts}（已跳过重复建角；已有角色保留原配置并在缺失时补存 BIN，不会更新游戏凭证）`
+      : `${prefix}：${counts}（已跳过重复建角；本次响应仅确认新增与跳过数量，仅微信直连重扫已核验且 H5 就绪的同一身份角色时才会同步更新游戏凭证并保留原名称、任务设置与资源基线，外部代理或未核验路径仅跳过重复建角）`;
+  } else {
+    base = `${prefix}：${counts}`;
+  }
 
   if (options?.refreshFailed) {
     const errPart = options.refreshError ? `（${options.refreshError}）` : "";
-    return `${base}。数据已保存至服务端，但角色或 BIN 列表刷新失败${errPart}，请点击手动刷新核实。`;
+    return `${base}。导入结果已保存至服务端，但列表刷新失败${errPart}，当前未核实 BIN 关联状态，请点击「立即刷新」重新拉取列表。`;
   }
 
-  if (typeof options?.missingBinCount === "number") {
-    if (options.missingBinCount === 0) {
-      return `${base}。对应角色的登录 BIN 已自动保存并关联（重扫已有角色亦已校验补存），可直接用于 H5 启动。`;
-    }
-    return `${base}。直连扫码角色已自动保存并关联 BIN；当前仍有 ${options.missingBinCount} 个扫码角色缺少文件，可在「BIN 仓库」补传或重新扫码补存。`;
+  if (isBinImport) {
+    return `${base}。可在「BIN 仓库」核对角色与启动文件的关联状态。`;
   }
 
-  return `${base}。直连扫码会自动保存并关联对应角色的登录 BIN（重扫已有角色可补存缺失文件），可在「BIN 仓库」查看关联状态。`;
+  const summary = options?.binSummary;
+  if (!summary || summary.totalTargets === 0) {
+    return `${base}。请前往「BIN 仓库」查看角色与启动文件的关联状态。`;
+  }
+
+  const otherNote =
+    summary.otherScannedMissingCount > 0
+      ? `；另外账户下还有 ${summary.otherScannedMissingCount} 个其他扫码角色缺少 BIN`
+      : "";
+
+  if (summary.linkedMatchedCount === summary.totalTargets) {
+    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedMatchedCount} 个角色的已关联登录 BIN（身份已核实）${otherNote}，可在「BIN 仓库」查看或在 H5 启动窗口核对后启动。`;
+  }
+
+  if (summary.missingCount === summary.totalTargets) {
+    return `${base}。未在「BIN 仓库」查到本次导入角色的关联启动文件（${summary.missingCount} 个角色暂无关联 BIN）${otherNote}，请前往「BIN 仓库」查看或补传 .bin 原件。`;
+  }
+
+  if (summary.unresolvedCount === summary.totalTargets) {
+    return `${base}。当前未能确认本次涉及角色的 BIN 关联状态${otherNote}，请前往「BIN 仓库」核对角色与启动文件的关联情况。`;
+  }
+
+  if (summary.linkedAttentionCount === summary.totalTargets) {
+    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedAttentionCount} 个角色的关联 BIN，但存在多个文件或身份待核实/不匹配${otherNote}，请前往「BIN 仓库」核对后再启动 H5。`;
+  }
+
+  const parts: string[] = [];
+  if (summary.linkedMatchedCount > 0) {
+    parts.push(`${summary.linkedMatchedCount} 个已关联登录 BIN（身份已核实）`);
+  }
+  if (summary.linkedAttentionCount > 0) {
+    parts.push(`${summary.linkedAttentionCount} 个已关联文件待核对`);
+  }
+  if (summary.missingCount > 0) {
+    parts.push(`${summary.missingCount} 个暂无关联 BIN`);
+  }
+  if (summary.unresolvedCount > 0) {
+    parts.push(`${summary.unresolvedCount} 个关联状态未能确认`);
+  }
+
+  return `${base}。本次涉及角色 BIN 核对结果：${parts.join("，")}${otherNote}，请前往「BIN 仓库」查看或补传。`;
 }

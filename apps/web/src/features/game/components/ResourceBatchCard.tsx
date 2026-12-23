@@ -24,8 +24,10 @@ import {
   BATCH_RESOURCE_LABELS,
   createInitialResourceBatchState,
   createResourceBatchController,
+  formatFishingLineSummary,
   formatResourceBatchActionLabel,
   formatShanghaiYearMonth,
+  formatVerificationFishingSummary,
   getResourceBatchReasonMeta,
   isActiveResourceBatchStatus,
   isMonthlyProgressUnknown,
@@ -148,6 +150,26 @@ export function useResourceBatchController(options: {
         }
         if (batch && info.previousBatchId && batch.batchId !== info.previousBatchId) {
           bindReceipts(batch.batchId);
+          return;
+        }
+        if (batch) {
+          setReceipts((prev) =>
+            prev.batchId && prev.batchId !== batch.batchId
+              ? {
+                  batchId: batch.batchId,
+                  clearDateToken: prev.clearDateToken + 1,
+                  refreshToken: prev.refreshToken + 1,
+                  suspended: false,
+                  bindSeq: prev.bindSeq + 1,
+                }
+              : prev
+          );
+        } else if (info.previousBatchId) {
+          setReceipts((prev) =>
+            prev.batchId === info.previousBatchId
+              ? { ...prev, batchId: "", refreshToken: prev.refreshToken + 1 }
+              : prev
+          );
         }
       },
       onDataCleared: () => {
@@ -530,9 +552,13 @@ export function ResourceBatchCard({
                 )}
                 {batch.reason === "period_changed" && (
                   <div className="font-semibold">
-                    跨月提示：原批次所属月份为{" "}
-                    <span className="font-mono">{batchMonth ?? "上月"}</span>
-                    ；点击「回读核对」将另列新月份当前进度，请分开核对。
+                    跨日/跨月提示：原批次开始于{" "}
+                    <span className="font-mono">
+                      {formatShanghaiDateTime(batch.startedAt)}
+                    </span>
+                    （所属月份{" "}
+                    <span className="font-mono">{batchMonth ?? "原月"}</span>
+                    ）；点击「回读核对」将独立展示当前周期状态，请勿跨日或跨月混算。
                   </div>
                 )}
               </div>
@@ -665,6 +691,27 @@ export function ResourceBatchCard({
                       </div>
                     </div>
                   </div>
+
+                  {/* Optional normal fishing free vs paid breakdown (never inferred on old records) */}
+                  {(() => {
+                    const fishingSummary = formatFishingLineSummary(line);
+                    if (!fishingSummary) return null;
+                    return (
+                      <div className="rounded-[8px] border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)]/25 px-2.5 py-2 text-[11px] space-y-1">
+                        <div className="font-semibold text-[var(--ink-primary)]">
+                          普通钓鱼免费与实扣统计：{fishingSummary.headline}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[10px] text-[var(--ink-secondary)] tabular-nums">
+                          <span>上海日期：{fishingSummary.date}</span>
+                          <span>起始免费：{fishingSummary.freeBefore} 次</span>
+                          <span>剩余免费：{fishingSummary.freeRemainingText}</span>
+                          <span>免费完成：{fishingSummary.freeCompleted} 次</span>
+                          <span>实扣鱼竿：{fishingSummary.rodsUsed} 根</span>
+                          <span>钓鱼进度：{fishingSummary.progressText}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Inventory balances strictly separated from unsent remaining */}
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-[var(--surface-fill)]/35 px-2.5 py-1.5 text-[11px]">
@@ -876,6 +923,24 @@ export function ResourceBatchCard({
                   )}
                 </div>
               )}
+
+              {(() => {
+                const verifyFishing = formatVerificationFishingSummary(
+                  verification.fishing
+                );
+                if (!verifyFishing) return null;
+                return (
+                  <div className="rounded-[8px] bg-[var(--surface-panel)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
+                    <span className="text-[var(--ink-secondary)]">
+                      普通钓鱼核对（上海日 {verifyFishing.date}）
+                    </span>
+                    <strong className="text-[var(--ink-primary)]">
+                      剩余免费 {verifyFishing.freeRemainingText} · 当月钓鱼进度{" "}
+                      {verifyFishing.progress}
+                    </strong>
+                  </div>
+                );
+              })()}
 
               <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
                 {verificationStale

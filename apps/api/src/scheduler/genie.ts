@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { teams } from "../modules/game/lineups.js";
+import { parsePushSlots } from "@xyzw/protocol";
+import { isDeepStrictEqual } from "node:util";
 import { gameDate, type Send } from "../modules/game/actions.js";
-import { balance, type Settings } from "./shops.js";
+import { balance, type Settings, type ReadOptions } from "./shops.js";
 
 const uint = z.int().nonnegative();
 const counts = z.record(z.string(), uint);
@@ -29,8 +30,9 @@ export async function runGenie(
   settings: Settings,
   stamp: number,
   reserve: (key: Key) => boolean,
+  options: ReadOptions = () => ({}),
 ) {
-  const initial = settings(),
+  const initial = { ...settings(), ...options() },
     day = gameDate();
   const faction = { wei: 1, shu: 2, wu: 3, qun: 4 }[
     initial["dungeon.lampFaction"]
@@ -42,13 +44,18 @@ export async function runGenie(
     return role;
   };
   const active = (key: Key, sea: boolean) => {
-    const s = settings();
-    if (!initial[key] || !s[key] || day !== gameDate()) return false;
+    const s = { ...settings(), ...options() };
+    if (
+      !initial[key] ||
+      !s[key] ||
+      !s["dungeon.lampEnable"] ||
+      !initial["dungeon.lampEnable"] ||
+      day !== gameDate()
+    )
+      return false;
     return sea
       ? s["dungeon.deepSeaSlot"] === initial["dungeon.deepSeaSlot"]
-      : s["dungeon.lampEnable"] &&
-          initial["dungeon.lampEnable"] &&
-          s["dungeon.lampFaction"] === initial["dungeon.lampFaction"] &&
+      : s["dungeon.lampFaction"] === initial["dungeon.lampFaction"] &&
           s["dungeon.lampSlot"] === initial["dungeon.lampSlot"];
   };
   for (const sea of [false, true]) {
@@ -60,10 +67,14 @@ export async function runGenie(
     let role = await read();
     if ((role[counter] ?? 10) >= 10 || role.lordWeaponId === undefined)
       continue;
-    const team = teams(await send("presetteam_getinfo")).items.find(
-      (t) => t.teamId === slot,
-    );
-    if (!team?.heroes.length || team.heroes.some((h) => h.position > 4))
+    const readTeam = async () =>
+      parsePushSlots(await send("presetteam_getinfo")).slots[slot - 1];
+    const team = await readTeam();
+    if (
+      team?.status !== "usable" ||
+      !team.heroes?.length ||
+      team.heroes.some((h) => h.position > 4)
+    )
       continue;
     const battleTeam = Object.fromEntries(
       team.heroes.map((h) => [h.position, h.heroId]),
@@ -75,8 +86,14 @@ export async function runGenie(
       if (
         used === undefined ||
         used >= 10 ||
+        level < 0 ||
         level >= (sea ? 9 : 16) ||
         role.lordWeaponId === undefined
+      )
+        break;
+      if (
+        started &&
+        (!isDeepStrictEqual(team, await readTeam()) || !active(key, sea))
       )
         break;
       if (!started && !reserve(key)) break;

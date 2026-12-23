@@ -19,12 +19,22 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@xyzw/contracts";
 import {
   parseClubRoster,
+  parseContacts,
+  activeHeroes,
+  parseOperationActor,
+  operationHero,
   parseOpponent,
+  parsePushStage,
   type CommandName,
 } from "@xyzw/protocol";
 import type { Db } from "../../db/client.js";
 import { iso } from "../../plugins/auth.js";
-import { monthlyStatus, fillMonthly, arena, filteredArena } from "./monthly.js";
+import { monthlyPeriod, monthlyStatus, readFishingProgress } from "./monthly.js";
+import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
+import { readBatchBalances } from "./resources.js";
+import { ApiError, conflict } from "../../plugins/errorHandler.js";
+import { readProfileRoleId } from "../wechat/direct.js";
+import { arenaSession, readBattleVersion } from "./battles.js";
 import { pushLineupSession, PushStopped } from "./pushLineups.js";
 import { recruitWeek } from "./recruitWeek.js";
 
@@ -60,27 +70,21 @@ const list = z.union([
   z.record(z.string(), object).transform((v) => Object.values(v)),
 ]);
 export const gameDate = () =>
-  iso(Date.now() + 28800000)
-    .slice(0, 10)
-    .replaceAll("-", "/");
+  iso(Date.now() + 28800000).slice(0, 10).replaceAll("-", "/");
 export async function push(
   send: Send,
   log: (message: string, category: c.PushLogCategory) => void,
   signal: AbortSignal,
   recordLevel: (level: number) => void,
   readLineups: () => c.PushLineupRecord,
+  torch?: (level: number, checkLineups: () => void) => Promise<boolean>,
 ) {
   const session = pushLineupSession(send, readLineups, (message) =>
     log(message, "lineup"),
   );
-  const start = async () => {
-    const data = object.parse(await send("fight_startlevel"));
-    return number
-      .positive()
-      .parse(
-        data.battleData ? object.parse(data.battleData).version : data.version,
-      );
-  };
+  const start = () => readBattleVersion(send);
+  const readLevel = async () =>
+    parsePushStage(await send("role_getroleinfo")).level;
   const calcTime = async () => {
     const data = object.parse(await send("fight_calcleveltime"));
     return {
@@ -94,12 +98,12 @@ export async function push(
     };
   };
   let battleVersion = await start();
-  let previous: number | undefined;
+  let expectedLevel: number | undefined;
   for (let i = 0; i < 100; i++) {
     session.checkVersion();
     let calc = await calcTime();
     const { level } = calc;
-    if (session.enabled && previous !== undefined && level <= previous)
+    if (expectedLevel !== undefined && level !== expectedLevel)
       throw new PushStopped("关卡进度未确认，已停止推图");
     recordLevel(level);
     const plan = session.enabled ? await session.prepare(calc.data) : undefined;
@@ -108,29 +112,55 @@ export async function push(
       calc = await calcTime();
       plan.verifyStage(calc.data);
     }
+    if (i === 0 && torch) {
+      const check = () => {
+        signal.throwIfAborted();
+        session.checkVersion();
+      };
+      check();
+      await plan?.verify();
+      if (await torch(level, check)) {
+        check();
+        battleVersion = await start();
+        calc = await calcTime();
+        if (calc.level !== level)
+          throw new PushStopped("使用火把后关卡已变化，已停止推图");
+        plan?.verifyStage(calc.data);
+      }
+    }
     log(`挑战第 ${level} 关，等待 ${calc.seconds} 秒`, "progress");
     await delay(calc.seconds * 1000, undefined, { signal });
     session.checkVersion();
-    await plan?.verify();
+    if (plan) await plan.verify();
+    else if ((await readLevel()) !== level)
+      throw new PushStopped("等待期间关卡变化，已停止推图");
     session.checkVersion();
     signal.throwIfAborted();
     const fight = object.parse(await send("fight_level", { battleVersion }));
     const won = z.boolean().parse(fight.success ?? fight.isWin);
-    if (won) log(`通过第 ${level} 关`, "result");
+    const next = await readLevel();
+    if (next !== (won ? level + 1 : level))
+      throw new PushStopped("挑战后关卡进度未确认，已停止推图");
+    if (won) {
+      log(`通过第 ${level} 关`, "result");
+      recordLevel(next);
+      expectedLevel = next;
+    }
     const restored = await plan?.restore();
     if (!won) return `第 ${level} 关挑战未通过`;
-    previous = level;
-    const next = fight.currLevel ?? fight.nextLevel ?? fight.levelId;
-    if (next !== undefined) recordLevel(number.parse(next));
     if (restored && i < 99) {
       session.checkVersion();
       battleVersion = await start();
     }
   }
 }
+export function resourceGroupSize(remaining: number, recruit: boolean) {
+  return recruit && remaining < 10 ? 1 : Math.min(remaining, 10);
+}
+
 export function consumeResourceGroup(
   send: Send,
-  input: Exclude<c.ResourceAction, { actionId: "monthly.fill" }>,
+  input: Extract<c.ResourceAction, { actionId: "chest" | "fish" | "recruit" }>,
   n: number,
 ) {
   if (input.actionId === "chest")
@@ -141,13 +171,77 @@ export function consumeResourceGroup(
       newFree: true,
       lotteryNumber: n,
     });
-  return send("hero_recruit", { recruitType: 1, recruitNumber: n });
+  return send("hero_recruit", {
+    recruitType: 1,
+    recruitNumber: n,
+    byClub: false,
+  });
+}
+
+export async function runScheduledResource(
+  send: Send,
+  input: Exclude<c.ResourceAction, { actionId: "monthly.fill" }>,
+) {
+  const date = gameDate();
+  const { key } = c.resourceBatchPlan(input, null)[0]!;
+  const normal = key === "normal-fishing-rod";
+  const arena = input.actionId === "arena";
+  const check = () => {
+    if (gameDate() !== date || (arena && !monthlyPeriod().arenaOpen))
+      throw conflict();
+  };
+  async function read() {
+    const data = await send("role_getroleinfo");
+    return {
+      balance: readBatchBalances(data, [key])[0]!.value,
+      free: normal ? freeFishingRemaining(data) : null,
+    };
+  }
+  check();
+  let before = await read();
+  let progress = before.free ? await readFishingProgress(send) : undefined;
+  const prepare = arenaSession(send, check);
+  for (let left = input.count; left > 0; ) {
+    const n = arena || before.free
+      ? 1
+      : resourceGroupSize(left, input.actionId === "recruit");
+    check();
+    if (!before.free && before.balance < n) throw conflict();
+    if (input.actionId === "arena") {
+      const fight = await prepare(input.avoid);
+      if (!fight) return { count: input.count - left, arenaStopped: "no_eligible_target" as const };
+      await fight();
+    } else {
+      const result = await consumeResourceGroup(send, input, n);
+      z.object({ success: z.literal(true).optional() }).parse(result);
+    }
+    if (gameDate() !== date) throw conflict();
+    const after = await read();
+    const invalid = normal
+      ? checkFishingBalance(
+          { rods: before.balance, free: before.free },
+          { rods: after.balance, free: after.free },
+          n,
+        )
+      : before.balance - after.balance !== n;
+    if (invalid) throw new Error("Resource change not confirmed");
+    if (progress !== undefined) {
+      const observed = await readFishingProgress(send);
+      if (observed !== progress + n || after.free === null)
+        throw new Error("Fishing progress changed");
+      progress = observed;
+    }
+    if (gameDate() !== date) throw conflict();
+    left -= n;
+    before = after;
+  }
+  return { count: input.count };
 }
 
 export async function action(
   db: Db,
   roleId: string,
-  input: c.RoleAction,
+  input: Exclude<c.RoleAction, c.ResourceAction>,
   send: Send,
 ) {
   const actionId = input.actionId;
@@ -179,27 +273,6 @@ export async function action(
       return dream(send, input.heroId);
     case "monthly":
       return monthlyStatus(send);
-    case "monthly.fill":
-      return fillMonthly(send, input);
-    case "chest":
-    case "fish":
-    case "recruit":
-    case "arena": {
-      for (let left = input.count; left > 0; ) {
-        const n = Math.min(left, input.actionId === "arena" ? 1 : 10);
-        if (input.actionId !== "arena")
-          await consumeResourceGroup(send, input, n);
-        else if (input.avoid) {
-          if (!(await filteredArena(send, input.avoid)))
-            return {
-              count: input.count - left,
-              arenaStopped: "no_eligible_target" as const,
-            };
-        } else await arena(send);
-        left -= n;
-      }
-      return { count: input.count };
-    }
     case "level":
     case "tower": {
       const body = object.parse(
@@ -207,7 +280,11 @@ export async function action(
           actionId === "level" ? "role_getroleinfo" : "evotower_getinfo",
         ),
       );
-      const v = object.parse(body.role ?? body.evoTower ?? body);
+      const v = object.parse(
+        actionId === "tower"
+          ? (body.evoTower ?? body.role ?? body)
+          : (body.role ?? body.evoTower ?? body),
+      );
       if (actionId === "tower" && v.towerId !== undefined) {
         const towerId = number.parse(v.towerId);
         return {
@@ -216,6 +293,7 @@ export async function action(
             towerId,
             chapter: Math.floor(towerId / 10) + 1,
             floor: (towerId % 10) + 1,
+            energy: number.safeParse(v.energy).data ?? null,
           },
         };
       }
@@ -223,13 +301,23 @@ export async function action(
         level: number.parse(v.currLevel ?? v.levelId ?? v.level ?? v.floor),
       };
     }
-    case "duel":
+    case "duel": {
+      const selfId = readProfileRoleId(await send("role_getroleinfo"));
+      if (!selfId)
+        throw new ApiError(502, "PROTOCOL_ERROR", "无法核实发起切磋的游戏角色");
+      if (selfId === String(input.targetId))
+        throw new ApiError(400, "VALIDATION_ERROR", "不能与当前游戏角色切磋");
       return storeDuel(
         db,
         roleId,
+        selfId,
         input.targetId,
-        await send("fight_startpvp", { targetId: input.targetId }),
+        await send("fight_startpvp", {
+          targetId: input.targetId,
+          battleVersion: await readBattleVersion(send),
+        }),
       );
+    }
     case "salt":
       return syncWar(
         db,
@@ -272,30 +360,42 @@ export async function action(
     }
     case "opponent": {
       const { targetId } = input;
+      const profile = await send("role_getroleinfo");
+      let selfHeroes: z.infer<typeof c.ActionResponseSchema>["selfHeroes"];
+      try {
+        const actor = parseOperationActor(profile);
+        selfHeroes = Object.entries(activeHeroes(actor)).flatMap(([slot, heroId]) =>
+          heroId ? [{ slot: Number(slot) + 1, heroId, level: operationHero(actor, heroId).level }] : []);
+      } catch {
+        // A partial profile cannot establish which heroes are currently deployed.
+      }
       const { heroes, verified } = parseOpponent(
         await send("role_gettargetteam", { targetId }),
         targetId,
       );
-      return { heroes, opponentTarget: { roleId, targetId, verified } };
+      return { heroes, selfHeroes, opponentTarget: { roleId, targetId, verified } };
     }
-    case "friends":
+    case "friends": {
+      const rows = parseContacts(await send("friend_list"), "friends");
+      return {
+        items: rows.map((r) => ({
+          id: z.int().positive().parse(Number(r.playerId)),
+          name: r.name ?? "ID " + r.playerId,
+          power: r.power ?? undefined,
+          server: r.displayServerId ?? r.serverId ?? undefined,
+        })),
+      };
+    }
     case "rank": {
-      const res = object.parse(
-        input.actionId === "friends"
-          ? await send("friend_batch", { listType: 0 })
-          : await send("rank_getserverrank"),
-      );
+      const res = object.parse(await send("rank_getserverrank"));
       const rows = list.parse(
-        res.friendList ??
-          res.rankList ??
-          res.list ?? [res.role ?? res.info ?? res],
+        res.rankList ?? res.list ?? [res.role ?? res.info ?? res],
       );
-      if (actionId === "rank")
-        rows.sort(
-          (a, b) =>
-            (number.optional().parse(a.rank) ?? Infinity) -
-            (number.optional().parse(b.rank) ?? Infinity),
-        );
+      rows.sort(
+        (a, b) =>
+          (number.optional().parse(a.rank) ?? Infinity) -
+          (number.optional().parse(b.rank) ?? Infinity),
+      );
       return {
         items: rows.slice(0, 500).map((row) => ({
           id: number.parse(row.roleId ?? row.id),

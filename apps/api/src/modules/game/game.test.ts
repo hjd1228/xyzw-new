@@ -17,6 +17,8 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
     team = 1,
     fish = 318,
     arena = 239,
+    boxes = 30,
+    tickets = 42,
     opens = 0;
   const commands: string[] = [];
   const adapter: GameProtocolAdapter = {
@@ -35,12 +37,20 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
       if (command === "club_getinfo")
         data = { club: { members: { 5: { roleId: 5, name: "One" } } } };
       if (command === "club_getdefenserecord") data = { records: [] };
+      if (command === "item_openbox") boxes -= Number(payload?.number);
+      if (command === "hero_recruit" && payload?.recruitType === 1)
+        tickets -= Number(payload.recruitNumber);
       if (command === "role_getroleinfo")
         data = {
           role: {
             diamond,
             gold: 21,
-            items: { 1001: { num: 42 } },
+            items: {
+              2005: boxes,
+              1001: { num: tickets },
+              1007: 240 - arena,
+              1011: 320 - fish,
+            },
             dailyTask: {
               dailyTime: Math.floor(Date.now() / 1000),
               complete: {},
@@ -64,7 +74,11 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
         };
       if (command === "arena_getareatarget")
         data = { targets: [{ roleId: 45 }] };
-      if (command === "fight_startareaarena") arena++;
+      if (command === "arena_startarea") data = { areaArena: { phase: 1 } };
+      if (command === "fight_startareaarena") {
+        assert.deepEqual(payload, { targetId: 45, battleVersion: 7 });
+        data = { battleData: { id: ++arena } };
+      }
       if (command === "artifact_lottery")
         fish += Number(payload?.lotteryNumber);
       if (command === "fight_startlevel") data = { version: 7 };
@@ -104,7 +118,7 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
     lineups = path + "/lineups";
   const read = async () =>
     c.ResourcesSchema.parse(
-      await a.call(path + "/resources", 200, undefined, "GET"),
+      await a.call(path + "/resources/refresh", 200, {}),
     );
   await b.call(path + "/resources", 404, undefined, "GET");
   await (await client()).call(lineups, 401, undefined, "GET");
@@ -132,12 +146,24 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
     await a.call(lineups, 200, { name: "test", scenario: "推图", teamId: 2 }),
   );
   const one = lineups + "/" + snapshot.id;
-  await b.call(one + "/apply", 404);
-  await a.call(one, 200, { name: "changed" }, "PATCH");
-  await a.call(one + "/apply");
+  const renamed = c.CloudLineupSchema.parse(
+    await a.call(one, 200, { name: "changed" }, "PATCH"),
+  );
+  const preview = c.LineupPreviewSchema.parse(
+    await a.call(one + "/preview", 200, { expectedUpdatedAt: renamed.updatedAt }),
+  );
+  const reviewed = {
+    expected: preview.current,
+    preview: {
+      expectedUpdatedAt: preview.updatedAt,
+      previewHash: preview.previewHash,
+    },
+  };
+  await b.call(one + "/apply", 404, reviewed);
+  await a.call(one + "/apply", 200, reviewed);
   assert.equal(team, 2);
   await a.call(one, 200, undefined, "DELETE");
-  await a.call(one + "/apply", 404);
+  await a.call(one + "/apply", 404, reviewed);
   await a.call(path + "/h5/preset", 400, { enabled: ["bad"] }, "PUT");
   await a.call(path + "/h5/preset", 200, { enabled: ["e9"] }, "PUT");
   assert.deepEqual(await a.call(path + "/h5/preset", 200, undefined, "GET"), {
@@ -195,7 +221,7 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
   );
   assert.equal(level.level, 8);
   assert.equal(opens, countBefore);
-  await a.call(path + "/resources", 409, undefined, "GET");
+  await a.call(path + "/resources/refresh", 409, {});
   await a.call(actions, 200, { actionId: "push.stop" });
   const stopped = await status();
   assert.equal(stopped.running, false);
@@ -203,9 +229,8 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
   assert.equal(stopped.level, 8);
   assert.ok(commands.includes("fight_calcleveltime"));
   assert.ok(!commands.includes("fight_level"));
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     {
       values: {
         "daily.openBoxes3": true,
@@ -216,7 +241,6 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
         "other.claimAchievements": true,
       },
     },
-    "PUT",
   );
   const runPath = "/tasks/" + id + "/run";
   const run = c.TaskRunSummarySchema.parse(
@@ -263,12 +287,13 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
     "hero_recruit",
     "book_claimpointreward",
   ])
-    assert.equal(commands.filter((s) => s === command).length, 1);
-  await a.call(
+    assert.equal(
+      commands.filter((s) => s === command).length,
+      command === "hero_recruit" ? 2 : 1,
+    );
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { pausedUntil: new Date(Date.now() + 60000).toISOString() },
-    "PUT",
   );
   await a.call(actions, 409, { actionId: "monthly" });
 });

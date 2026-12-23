@@ -109,7 +109,7 @@ test("role list and detail restore profiles and 23 resources locally after resta
       role: { diamond, gold: 0, items: {}, headImg: "http://bad.example.com" },
     };
     return ResourcesSchema.parse(
-      await first.call("/game" + path + "/resources", 200, undefined, "GET"),
+      await first.call("/game" + path + "/resources/refresh", 200, {}, "POST"),
     );
   };
   await sample(10);
@@ -136,7 +136,7 @@ test("role list and detail restore profiles and 23 resources locally after resta
   assert.deepEqual([connections, commands], [3, 3]);
   data = { role: { diamond: 12, gold: 0, items: {} } };
   const refreshed = ResourcesSchema.parse(
-    await second.call("/game" + path + "/resources", 200, undefined, "GET"),
+    await second.call("/game" + path + "/resources/refresh", 200, {}, "POST"),
   );
   assert.equal(refreshed.items.find((i) => i.key === "diamond")?.delta, 2);
   assert.deepEqual((await detail(second)).lastResources, refreshed);

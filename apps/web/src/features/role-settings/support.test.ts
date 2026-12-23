@@ -1,15 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RoleSettingValuesSchema } from "@xyzw/contracts";
+import {
+  AutomationApprovalKeySchema,
+  AutomationKeySchema,
+  RoleSettingValuesSchema,
+  automationModule,
+} from "@xyzw/contracts";
 import {
   createDefaultRoleSettingsValues,
   ROLE_TASK_SETTINGS_CATALOG,
 } from "@/features/role-settings/catalog";
 import {
   analyzeScheduleLinkage,
+  AUTOMATION_APPROVAL_COUNT,
+  AUTOMATION_TASK_COUNT,
   getRequiredModuleForSetting,
   getSettingExecutionCondition,
   getSettingSupportMeta,
+  isAutomationApprovalRequired,
   UNIMPLEMENTED_SETTING_COUNT,
   UNIMPLEMENTED_SETTINGS_MAP,
 } from "@/features/role-settings/support";
@@ -32,16 +40,44 @@ test("role settings catalog matches @xyzw/contracts 155 keys 1-to-1", () => {
   assert.equal(parsed.success, true);
 });
 
-test("support map tracks exact 31 unimplemented (27 pending + 4 policy-disabled) and 7 newly supported settings including other.claimAchievements", () => {
-  assert.equal(UNIMPLEMENTED_SETTING_COUNT, 31);
-  assert.equal(155 - UNIMPLEMENTED_SETTING_COUNT, 124);
+test("support map tracks 151/155 supported (27 automation tasks with 18 requiring approval) and exact 4 policy-disabled settings", () => {
+  assert.equal(UNIMPLEMENTED_SETTING_COUNT, 4);
+  assert.equal(155 - UNIMPLEMENTED_SETTING_COUNT, 151);
+  assert.equal(AUTOMATION_TASK_COUNT, 27);
+  assert.equal(AUTOMATION_APPROVAL_COUNT, 18);
 
-  const policyDisabled = Object.values(UNIMPLEMENTED_SETTINGS_MAP).filter(
-    (meta) => meta.status === "policy_disabled"
-  );
-  assert.equal(policyDisabled.length, 4);
+  const policyDisabledKeys = Object.keys(UNIMPLEMENTED_SETTINGS_MAP).sort();
+  assert.deepEqual(policyDisabledKeys, [
+    "other.deleteMail",
+    "treasure.buyPack1",
+    "treasure.buyPack18",
+    "treasure.buyPack6",
+  ]);
+  for (const key of policyDisabledKeys) {
+    assert.equal(getSettingSupportMeta(key).status, "policy_disabled");
+    assert.equal(getRequiredModuleForSetting(key), null);
+  }
 
-  const newlySupported = [
+  // All 27 automation tasks are supported, map to their contract module, and have explicit execution conditions
+  for (const key of AutomationKeySchema.options) {
+    const meta = getSettingSupportMeta(key);
+    assert.equal(meta.status, "supported", `${key} should be supported`);
+    assert.equal(getRequiredModuleForSetting(key), automationModule(key));
+    assert.ok(
+      getSettingExecutionCondition(key),
+      `expected execution condition for ${key}`
+    );
+    assert.equal(
+      Boolean(meta.requiresApproval),
+      isAutomationApprovalRequired(key)
+    );
+  }
+
+  for (const key of AutomationApprovalKeySchema.options) {
+    assert.equal(getSettingSupportMeta(key).requiresApproval, true);
+  }
+
+  const existingConditionKeys = [
     "club.saltWarSignup",
     "club.peachSignup",
     "living.refillJarClock",
@@ -50,7 +86,7 @@ test("support map tracks exact 31 unimplemented (27 pending + 4 policy-disabled)
     "dungeon.dreamAutoClear",
     "other.claimAchievements",
   ];
-  for (const key of newlySupported) {
+  for (const key of existingConditionKeys) {
     assert.equal(getSettingSupportMeta(key).status, "supported");
     assert.equal(getRequiredModuleForSetting(key), "daily-tasks");
     assert.ok(

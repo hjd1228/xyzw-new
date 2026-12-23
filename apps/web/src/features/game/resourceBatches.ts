@@ -116,15 +116,20 @@ export const RESOURCE_BATCH_REASON_META: Readonly<
     tone: "danger",
   },
   period_changed: {
-    title: "检测到上海跨月结算",
+    title: "检测到上海跨日/跨月结算",
     detail:
-      "执行期间已跨入新月份，系统已立即停止后续消耗。请将原批次所属月份与新月份的进度分开核对，切勿跨月混算。",
+      "执行期间已跨越上海日或自然月边界（可能触发每日免费钓鱼次数重置或月度进度清零），系统已立即停止后续消耗。请将原周期与新周期的进度分开核对，切勿跨日或跨月混算。",
     tone: "warn",
   },
   arena_closed: {
     title: "竞技场当前休赛",
     detail:
       "竞技场未在开放时段内（上海时间 06:00–22:00 开放），已安全停止后续竞技场消耗。",
+    tone: "warn",
+  },
+  no_eligible_target: {
+    title: "没有符合条件的竞技场对手",
+    detail: "当前候选均不满足避战条件，余下场次没有发出。",
     tone: "warn",
   },
   upstream_error: {
@@ -220,6 +225,14 @@ export function isSameResourceAction(
       return b.actionId === "recruit" && a.count === b.count;
     case "fish":
       return b.actionId === "fish" && a.type === b.type && a.count === b.count;
+    case "arena":
+      return (
+        b.actionId === "arena" &&
+        a.count === b.count &&
+        JSON.stringify(a.avoid?.roleIds) === JSON.stringify(b.avoid?.roleIds) &&
+        JSON.stringify(a.avoid?.heroIds) === JSON.stringify(b.avoid?.heroIds) &&
+        JSON.stringify(a.avoid?.lineupTypes) === JSON.stringify(b.avoid?.lineupTypes)
+      );
     case "monthly.fill":
       return (
         b.actionId === "monthly.fill" &&
@@ -248,6 +261,8 @@ export function formatResourceBatchActionLabel(action: ResourceAction): string {
       return `批量招募 · 招募令 × ${action.count}`;
     case "fish":
       return `批量钓鱼 · ${action.type === 1 ? "普通鱼竿" : "黄金鱼竿"} × ${action.count}`;
+    case "arena":
+      return `竞技场 · ${action.count} 场${action.avoid ? " · 已设置避战条件" : ""}`;
     case "monthly.fill": {
       const parts: string[] = [];
       if (action.fish > 0) parts.push(`钓鱼至多 ${action.fish}（普通鱼竿）`);
@@ -275,6 +290,90 @@ export function formatShanghaiYearMonth(iso: string | null | undefined): string 
   const year = parts.find((p) => p.type === "year")?.value;
   const month = parts.find((p) => p.type === "month")?.value;
   return year && month ? `${year}-${month}` : null;
+}
+
+export type ResourceBatchLine = ResourceBatch["lines"][number];
+export type ResourceBatchFishingEvidence = NonNullable<
+  ResourceBatchLine["fishing"]
+>;
+export type ResourceBatchVerificationFishing = NonNullable<
+  ResourceBatchVerification["fishing"]
+>;
+
+/**
+ * Formats optional normal-fishing free/paid breakdown strictly from `line.fishing`.
+ * Returns null for old records without `line.fishing` so free casts are never inferred.
+ */
+export function formatFishingLineSummary(line: ResourceBatchLine): {
+  headline: string;
+  date: string;
+  freeBefore: number;
+  freeRemainingText: string;
+  freeCompleted: number;
+  rodsUsed: number;
+  progressText: string;
+} | null {
+  if (line.key !== "normal-fishing-rod" || !line.fishing) {
+    return null;
+  }
+  const f = line.fishing;
+  return {
+    headline: `完成 ${line.completed} 次，其中免费 ${f.freeCompleted} 次，实扣 ${f.rodsUsed} 根`,
+    date: f.date,
+    freeBefore: f.freeBefore,
+    freeRemainingText:
+      f.freeRemaining === null ? "未知" : `${f.freeRemaining} 次`,
+    freeCompleted: f.freeCompleted,
+    rodsUsed: f.rodsUsed,
+    progressText: `${f.progressBefore} → ${f.progress}`,
+  };
+}
+
+/**
+ * Formats optional top-level `verification.fishing` check from manual verify response.
+ */
+export function formatVerificationFishingSummary(
+  fishing: ResourceBatchVerification["fishing"]
+): {
+  date: string;
+  freeRemainingText: string;
+  progress: number;
+} | null {
+  if (!fishing) return null;
+  return {
+    date: fishing.date,
+    freeRemainingText:
+      fishing.freeRemaining === null ? "未知" : `${fishing.freeRemaining} 次`,
+    progress: fishing.progress,
+  };
+}
+
+export const MONTHLY_STOPPED_REASON_LABELS: Readonly<
+  Record<
+    | "arena_closed"
+    | "period_changed"
+    | "progress_mismatch"
+    | "insufficient_balance"
+    | "balance_mismatch",
+    string
+  >
+> = {
+  arena_closed: "竞技场当前休赛（06:00–22:00 开放），未继续执行",
+  period_changed: "检测到上海跨日或跨月结算，已中止后续执行",
+  progress_mismatch: "月度进度回读与预期不符，已中止后续执行",
+  insufficient_balance: "物品库存不足，已中止后续执行",
+  balance_mismatch: "库存回读余额与消耗不符，已中止后续执行",
+};
+
+export function formatMonthlyStoppedReason(
+  reason: string | undefined
+): string | null {
+  if (!reason) return null;
+  return (
+    MONTHLY_STOPPED_REASON_LABELS[
+      reason as keyof typeof MONTHLY_STOPPED_REASON_LABELS
+    ] ?? `执行提前中止（${reason}），请核对库存与进度`
+  );
 }
 
 export function validateResourceBatchResponse(
@@ -863,7 +962,7 @@ export function createResourceBatchController(
           loading: false,
           pollStale: false,
           pollDelayMs: basePollIntervalMs,
-          notice: state.batch ? null : state.notice,
+          notice: pending ? state.notice : null,
           error: null,
           errorStatus: null,
         });

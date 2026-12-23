@@ -62,7 +62,15 @@ export const IntegrationStatusSchema = z.strictObject({
   importConfigured: z.boolean(),
 });
 export type IntegrationStatus = z.infer<typeof IntegrationStatusSchema>;
+export const GameCapabilitiesSchema = z.strictObject({
+  localQuizQuestions: metric,
+  publishedH5Scripts: metric.max(27),
+  saltMapConfigured: z.boolean(),
+  assetRootConfigured: z.boolean(),
+});
+export type GameCapabilities = z.infer<typeof GameCapabilitiesSchema>;
 export const AdminSystemStatusSchema = z.object({
+  gameCapabilities: GameCapabilitiesSchema.optional(),
   database: z.object({ driver: z.literal("sqlite"), connections: metric }),
   integrations: IntegrationStatusSchema,
   gameConnections: z

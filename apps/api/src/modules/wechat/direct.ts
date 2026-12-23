@@ -113,11 +113,11 @@ const slot = z.union([
 const gameRole = z.object({
   roleId: gameRoleId.optional(),
   id: gameRoleId.optional(),
-  name: z
-    .union([AuthorizedRoleSchema.shape.name, z.string().trim().length(0)])
-    .nullish(),
+  name: z.unknown().optional(),
+  roleName: z.unknown().optional(),
   serverId: z.unknown().optional(),
-  power: rolePower,
+  power: z.unknown().optional(),
+  combat: z.unknown().optional(),
   roleIndex: z.unknown().optional(),
   index: z.unknown().optional(),
   role: z.object({ index: z.unknown().optional() }).nullish().catch(undefined),
@@ -132,9 +132,16 @@ const loginServer = z
   ])
   .pipe(z.int().positive().max(1e9));
 
+const serverFields = gameRole.pick({
+  serverId: true,
+  roleIndex: true,
+  index: true,
+  role: true,
+});
+
 function rosterServer(
   key: string | undefined,
-  entry: z.infer<typeof gameRole>,
+  entry: z.infer<typeof serverFields>,
 ) {
   // A numeric map key is the complete login server. Array positions carry no
   // identity, and an array entry may split the base server and role slot.
@@ -152,6 +159,25 @@ function rosterServer(
   const selected = base + position.data * 1_000_000;
   if (full !== base && full !== selected) return;
   return selected;
+}
+
+// An absent server is different from an explicitly conflicting server/slot.
+// Use exactly the same slot arithmetic as the direct-login roster.
+export function readLoginServer(data: unknown) {
+  const fields = serverFields.safeParse(data);
+  if (!fields.success || fields.data.serverId == null) return;
+  return rosterServer(undefined, fields.data) ?? null;
+}
+
+// A displayed server number cannot disambiguate different slots of an account.
+export function checkLoginServer(data: unknown, expected: number) {
+  const body = fields.parse(data);
+  for (const source of [body, body.role, body.roleInfo, body.role_info]) {
+    if (source == null) continue;
+    const actual = readLoginServer(source);
+    if (actual !== undefined && actual !== expected)
+      throw new GameResponseError("fields");
+  }
 }
 
 const identityFields = z.object({
@@ -194,11 +220,24 @@ export function readLoginRoleId(data: unknown) {
   return identifiers.values().next().value;
 }
 
+export function readProfileRoleId(data: unknown) {
+  const primary = readLoginRoleId(data);
+  const nested = z
+    .object({
+      role: z.object({ id: gameRoleId.nullish() }).nullish(),
+    })
+    .parse(data).role?.id;
+  if (primary && nested && primary !== nested)
+    throw new GameResponseError("fields");
+  return primary ?? nested ?? undefined;
+}
+
 // Query only the current identity granted by this scan. The selected ID is
 // never sent as a parameter to the identity query or substituted in the login.
 export async function currentGameProfile(
   adapter: GameProtocolAdapter,
   login: string,
+  serverId: number,
 ) {
   const connection = randomUUID();
   if (adapter.getStatus(connection) === "unconfigured") return;
@@ -208,11 +247,13 @@ export async function currentGameProfile(
       command: "role_getroleinfo",
       timeoutMs: 5000,
     });
-    if (result.ok && result.command === "role_getroleinfo")
+    if (result.ok && result.command === "role_getroleinfo") {
+      checkLoginServer(result.data, serverId);
       return {
-        gameRoleId: readLoginRoleId(result.data),
+        gameRoleId: readProfileRoleId(result.data),
         avatarUrl: readAvatarUrl(result.data),
       };
+    }
   } catch {
     // Keep the upstream error and any returned profile out of the API response.
     return;
@@ -285,22 +326,30 @@ export async function pollQrCode(
   url.searchParams.set("uuid", uuid);
   url.searchParams.set("f", "url");
   url.searchParams.set("_", String(Date.now()));
-  const response = await transport({
-    url,
-    allowHosts: WX_HOSTS,
-    headers: {
-      "user-agent": WX_UA,
-      accept: "*/*",
-      referer: WX_ORIGIN + "/",
-    },
-    maxBytes: MAX_STATUS,
-    timeoutMs: 6000,
-    redirects: 0,
-  });
-  if (response.status !== 200) return { status: "pending" };
+  let response: Awaited<ReturnType<WechatTransport>>;
+  try {
+    response = await transport({
+      url,
+      allowHosts: WX_HOSTS,
+      headers: {
+        "user-agent": WX_UA,
+        accept: "*/*",
+        referer: WX_ORIGIN + "/",
+      },
+      maxBytes: MAX_STATUS,
+      timeoutMs: 6000,
+      redirects: 0,
+    });
+  } catch (error) {
+    if (error instanceof WechatTimeoutError) return { status: "pending" };
+    throw upstreamError();
+  }
+  if (response.status !== 200) throw upstreamError();
   const body = text(response.body);
-  if (/wx_errcode\s*=\s*408/.test(body)) return { status: "expired" };
-  if (!/wx_errcode\s*=\s*405/.test(body)) return { status: "pending" };
+  const status = /\bwx_errcode\s*=\s*(\d+)\b/.exec(body)?.[1];
+  if (status === "408") return { status: "expired" };
+  if (status === "404") return { status: "pending" };
+  if (status !== "405") throw upstreamError();
   const redirect = /wx_redirecturl\s*=\s*['"]([^'"]+)['"]/i.exec(body)?.[1];
   const code = redirect && /[?&]code=([A-Za-z0-9]+)/.exec(redirect)?.[1];
   if (!code || !/^[A-Za-z0-9]{8,128}$/.test(code)) throw upstreamError();
@@ -488,7 +537,20 @@ export async function listGameRoles(
     if (!parsed.success) continue;
     const id = parsed.data.roleId ?? parsed.data.id;
     if (!id) continue;
-    const name = parsed.data.name || `角色_${id.slice(0, 32)}`;
+    if (
+      parsed.data.roleId &&
+      parsed.data.id &&
+      parsed.data.roleId !== parsed.data.id
+    )
+      throw new GameResponseError("fields");
+    const primary = parsed.data.name;
+    const label =
+      primary == null || (typeof primary === "string" && !primary.trim())
+        ? parsed.data.roleName
+        : primary;
+    const name =
+      AuthorizedRoleSchema.shape.name.safeParse(label).data ??
+      `角色_${id.slice(0, 32)}`;
     const serverId = rosterServer(
       Array.isArray(entries) ? undefined : key,
       parsed.data,
@@ -500,10 +562,12 @@ export async function listGameRoles(
       throw new GameResponseError("fields");
     if (!previous) {
       const role: DirectRole = { id, name, server, serverId };
-      if (parsed.data.power !== undefined) role.power = parsed.data.power;
+      const power = rolePower.parse(parsed.data.power ?? parsed.data.combat);
+      if (power !== undefined) role.power = power;
       roles.set(id, role);
     }
-    if (roles.size >= 100) break;
+    // Truncation can hide the second candidate of an otherwise unique slot.
+    if (roles.size > 100) throw new GameResponseError("fields");
   }
   return [...roles.values()];
 }
@@ -537,6 +601,7 @@ export async function roleLoginToken(
   });
   if (response.status !== 200) throw upstreamError();
   const decoded = decodeGameBin(response.body, fields, "login");
+  checkLoginServer(decoded, serverId);
   if (
     ![
       decoded.roleToken,

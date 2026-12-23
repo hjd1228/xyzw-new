@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
-import type {
-  CreateFeedbackRequest,
-  FeedbackTicket,
-  NotificationSchema,
-  ProfileSchema,
-  ReferralSummarySchema,
-  SecurityEventsSchema,
-  UpdateProfileSchema,
+import {
+  ReleaseVersionSchema,
+  type CreateFeedbackRequest,
+  type FeedbackTicket,
+  type NotificationSchema,
+  type ProfileSchema,
+  type ReferralSummarySchema,
+  type SecurityEventsSchema,
+  type UpdateProfileSchema,
 } from "@xyzw/contracts";
 import { apiFetch } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
@@ -20,11 +21,12 @@ export type SecurityEventItem = z.infer<
 export type AccountNotification = z.infer<typeof NotificationSchema>;
 export type ReferralSummary = z.infer<typeof ReferralSummarySchema>;
 
-export function useAccountProfileQuery() {
+export function useAccountProfileQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.accountProfile,
     queryFn: () => apiFetch<AccountProfile>("/api/v1/account/profile"),
     retry: false,
+    enabled,
   });
 }
 
@@ -53,13 +55,14 @@ export function useSecurityEventsQuery() {
   });
 }
 
-export function useNotificationsQuery() {
+export function useNotificationsQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.notifications,
     queryFn: () =>
       apiFetch<{ items: AccountNotification[] }>(
         "/api/v1/account/notifications"
       ),
+    enabled,
     retry: false,
   });
 }
@@ -74,6 +77,33 @@ export function useMarkNotificationReadMutation() {
       ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+    },
+  });
+}
+
+export function useConfirmNotificationMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      expectedUpdatedAt,
+    }: {
+      id: string;
+      expectedUpdatedAt: string;
+    }) => {
+      const body = ReleaseVersionSchema.parse({ expectedUpdatedAt });
+      return apiFetch<AccountNotification>(
+        `/api/v1/account/notifications/${encodeURIComponent(id)}/confirm`,
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+          cache: "no-store",
+        }
+      );
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.announcements });
     },
   });
 }

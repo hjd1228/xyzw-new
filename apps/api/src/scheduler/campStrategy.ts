@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { dayNumber, weekStart } from "./automation/inspect.js";
+import { numericId } from "./automation/definitions.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   CAMP_DAILY_LIMIT,
@@ -5,7 +8,11 @@ import {
   type CampStrategy,
   type CampStrategyPreview,
 } from "@xyzw/contracts";
-import { parseCampRoster, parseCampTeam } from "@xyzw/protocol";
+import {
+  parseCampRoster,
+  parseCampTeam,
+  parseCampParticipant,
+} from "@xyzw/protocol";
 import { shanghaiDay } from "../modules/game/reports.js";
 import { iso } from "../plugins/auth.js";
 import type { Send } from "../modules/game/actions.js";
@@ -130,6 +137,9 @@ function empty(
 function current(date: string) {
   return shanghaiDay() === date && campWindow() !== null;
 }
+function campPhase(date: string) {
+  return dayNumber(weekStart(Date.parse(date + "T00:00:00+08:00")));
+}
 function needsTeam(s: CampStrategy) {
   return s.targetLineups.length > 0 || s.order === "lowest_power";
 }
@@ -153,6 +163,7 @@ async function plan(
     info,
     date.slice(2).replaceAll("-", ""),
     new Date(date).getUTCDay(),
+    campPhase(date),
   );
   const teams = new Map<number, Team>();
   const stale = () => {
@@ -214,7 +225,23 @@ async function plan(
   if (!budget || unknown) return;
   result.plannedCount = seen.size;
   result.status = seen.size ? "ready" : "no_target";
+  if (s.petFallback) {
+    const actor = petParticipant(info, date);
+    result.petFallbackEligible =
+      !!actor &&
+      result.status === "no_target" &&
+      actor.aSuccessCnt < 3 &&
+      actor.buyCnt === 0 &&
+      actor.attackCnt + s.reserveCount < CAMP_DAILY_LIMIT;
+  }
   return { roster, teams };
+}
+function petParticipant(info: unknown, date: string) {
+  return parseCampParticipant(
+    info,
+    date.slice(2).replaceAll("-", ""),
+    campPhase(date),
+  );
 }
 export async function previewStrategy(
   roleId: string,
@@ -241,6 +268,7 @@ export async function runStrategy(options: {
   send: Send;
   active: () => boolean;
   formation: () => Promise<Formation>;
+  reservePet?: (gameRoleId: string, day: string) => boolean;
   log: (message: string) => void;
 }) {
   const { roleId, strategy, start, send, active, formation, log } = options;
@@ -255,6 +283,61 @@ export async function runStrategy(options: {
   const readTeam = (targetId: number) =>
     send("club_gettargetteam", { targetId });
   const planned = await plan(result, info, readTeam);
+  if (
+    planned &&
+    result.petFallbackEligible &&
+    options.reservePet &&
+    active() &&
+    current(date)
+  ) {
+    const original = petParticipant(info, date);
+    if (!original) return info;
+    const team = await formation();
+    const { role } = z
+      .object({ role: z.object({ roleId: numericId, legionId: numericId }) })
+      .parse(await send("role_getroleinfo"));
+    if (
+      role.roleId !== original.roleId ||
+      role.legionId !== original.legionId ||
+      !active() ||
+      !current(date)
+    )
+      return info;
+    const fresh = await send("club_getinfo");
+    const second = empty(roleId, strategy, Date.now());
+    const selection = await plan(second, fresh, readTeam);
+    if (
+      !isDeepStrictEqual(team, await formation()) ||
+      !selection ||
+      !second.petFallbackEligible ||
+      !isDeepStrictEqual(selection.roster, planned.roster) ||
+      !isDeepStrictEqual(petParticipant(fresh, date), original) ||
+      !active() ||
+      !current(date) ||
+      !options.reservePet(original.roleId, date.replaceAll("-", "/"))
+    ) {
+      log("营地目标、余量或配置变化，或今日已尝试，跳过宠物空投");
+      return fresh;
+    }
+    await send("club_attackmonster", { useItem: false, teamSetParams: team });
+    const refreshed = await send("club_getinfo");
+    const after = petParticipant(refreshed, date);
+    if (
+      !current(date) ||
+      !after ||
+      after.roleId !== original.roleId ||
+      after.legionId !== original.legionId ||
+      after.attackCnt !== original.attackCnt + 1 ||
+      after.buyCnt !== original.buyCnt ||
+      after.aSuccessCnt < original.aSuccessCnt ||
+      after.aSuccessCnt > original.aSuccessCnt + 1
+    ) {
+      log("宠物空投挑战后未确认当日次数，已停止且不会自动重发");
+      throw Error("Unconfirmed camp fallback");
+    }
+    log("营地无符合条件的对手，已确认一次宠物空投挑战");
+    return refreshed;
+  }
   if (!planned || result.status !== "ready") {
     const reason = {
       incomplete: "资料不完整",
@@ -268,7 +351,8 @@ export async function runStrategy(options: {
     log("营地策略跳过：" + reason[result.status]);
     return info;
   }
-  const day = date.slice(2).replaceAll("-", "");
+  const day = date.slice(2).replaceAll("-", ""),
+    phase = campPhase(date);
   const stop = () => {
     log("营地策略停止：候选、余量、时间或配置已变化");
     return info;
@@ -296,11 +380,12 @@ export async function runStrategy(options: {
     )
       return stop();
     info = await send("club_getinfo");
-    const fresh = parseCampRoster(info, day, weekday);
+    const fresh = parseCampRoster(info, day, weekday, phase);
     const row = fresh.targets?.find((r) => r.nodeId === target.nodeId);
     if (
       !row ||
       !isDeepStrictEqual(row, original) ||
+      !isDeepStrictEqual(team, await formation()) ||
       fresh.stale ||
       fresh.used !== expected ||
       fresh.used + strategy.reserveCount >= CAMP_DAILY_LIMIT ||
@@ -315,17 +400,31 @@ export async function runStrategy(options: {
     await send("club_attack", {
       nodeId: row.nodeId,
       targetId: row.roleId,
+      targetIsMirror: row.mirror ?? false,
+      useDiamond: 0,
       challengeCnt: row.challengeCnt,
       failCnt: row.failCnt,
       useItem: false,
       teamSetParams: team,
     });
     info = await send("club_getinfo");
-    const after = parseCampRoster(info, day, weekday);
-    if (after.stale || !current(date) || after.used !== expected + 1) {
-      log("营地挑战后无法确认当日次数恰好增加 1，已停止且不会重试");
+    const after = parseCampRoster(info, day, weekday, phase);
+    const updated = after.targets?.find((entry) => entry.nodeId === row.nodeId);
+    if (
+      after.stale ||
+      !current(date) ||
+      after.used !== expected + 1 ||
+      !updated ||
+      updated.roleId !== row.roleId ||
+      updated.mirror !== row.mirror ||
+      updated.challengeCnt !== row.challengeCnt + 1 ||
+      (updated.failCnt !== row.failCnt && updated.failCnt !== row.failCnt + 1)
+    ) {
+      log("营地挑战后无法核对本方次数或所选节点结果，已停止且不会重试");
       throw new Error("Unconfirmed camp progress");
     }
+    const result = updated.failCnt === row.failCnt ? "胜利" : "失败";
+    log(`营地节点 ${row.nodeId} 目标 ${row.roleId} 已确认${result}`);
     expected = after.used;
   }
   return info;

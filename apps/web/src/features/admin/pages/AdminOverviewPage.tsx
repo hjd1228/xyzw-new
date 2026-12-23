@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import {
   Activity,
   Ban,
@@ -55,8 +55,24 @@ import {
   useUpdateMaintenanceMutation,
   type WechatContact,
 } from "@/features/admin/api";
+import { ManagedReleasesPanel } from "@/features/admin/components/ManagedReleasesPanel";
+import { GameAssetsAdminSection } from "@/features/admin/components/GameAssetsAdminSection";
 
-type AdminTab = "users" | "codes" | "tickets" | "logs" | "ops" | "system";
+type AdminTab = "users" | "codes" | "tickets" | "logs" | "ops" | "assets" | "system";
+const VALID_ADMIN_TABS: readonly AdminTab[] = [
+  "users",
+  "codes",
+  "tickets",
+  "logs",
+  "ops",
+  "assets",
+  "system",
+];
+function parseAdminTab(raw: string | null): AdminTab {
+  return VALID_ADMIN_TABS.includes(raw as AdminTab)
+    ? (raw as AdminTab)
+    : "users";
+}
 type CodeFilter = "all" | CodeBatchType;
 
 const TICKET_STATUS_META: Record<
@@ -96,7 +112,14 @@ export function AdminOverviewPage() {
   const isAdmin = currentUser?.role === "admin";
   const canAccessAdmin = Boolean(isAdmin && currentUser?.mfaEnabled);
 
-  const [tab, setTab] = useState<AdminTab>("users");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab: AdminTab = parseAdminTab(searchParams.get("tab"));
+  const setTab = (next: AdminTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "users") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
   const [userSearch, setUserSearch] = useState("");
   const [codeFilter, setCodeFilter] = useState<CodeFilter>("all");
   const [logRoleFilter, setLogRoleFilter] = useState("");
@@ -149,6 +172,8 @@ export function AdminOverviewPage() {
   const [bcSummary, setBcSummary] = useState("");
   const [bcHighlightsText, setBcHighlightsText] = useState("");
   const [bcAnnounce, setBcAnnounce] = useState(true);
+  const [bcPinned, setBcPinned] = useState(false);
+  const [bcConfirmRequired, setBcConfirmRequired] = useState(false);
 
   // WeChat contacts editor state
   const [contactsDraft, setContactsDraft] = useState<WechatContact[]>([]);
@@ -367,6 +392,8 @@ export function AdminOverviewPage() {
       summary: bcSummary,
       highlights,
       announce: bcAnnounce,
+      pinned: bcPinned,
+      confirmationRequired: bcConfirmRequired,
     });
     if (!parsed.success) {
       setNotice({
@@ -381,6 +408,8 @@ export function AdminOverviewPage() {
       setBcTitle("");
       setBcSummary("");
       setBcHighlightsText("");
+      setBcPinned(false);
+      setBcConfirmRequired(false);
       setNotice({
         tone: "ok",
         message: `已发布 ${created.version}「${created.title}」并向全部活跃用户推送实时通知。`,
@@ -505,6 +534,7 @@ export function AdminOverviewPage() {
             },
             { value: "logs", label: "任务日志" },
             { value: "ops", label: "广播与联系" },
+            { value: "assets", label: "共享资源" },
             { value: "system", label: "维护与状态" },
           ]}
         />
@@ -1014,6 +1044,7 @@ export function AdminOverviewPage() {
       )}
 
       {tab === "ops" && (
+        <div className="space-y-5">
         <div className="grid gap-5 lg:grid-cols-2">
           {/* Announcement & Changelog Broadcast */}
           <Panel className="p-5 space-y-4">
@@ -1072,15 +1103,37 @@ export function AdminOverviewPage() {
                   className="w-full rounded-[10px] border border-transparent bg-[var(--surface-fill)] p-3 text-xs text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--surface-panel)] focus:outline-none"
                 />
               </div>
-              <div className="flex items-center justify-between rounded-[10px] bg-[var(--surface-fill)]/60 px-3 py-2 text-xs">
-                <span className="text-[var(--ink-primary)]">
-                  同时展示在工作台「公告通知」弹窗
-                </span>
-                <Switch
-                  checked={bcAnnounce}
-                  onCheckedChange={setBcAnnounce}
-                  label="同步为公告"
-                />
+              <div className="space-y-2 rounded-[10px] bg-[var(--surface-fill)]/60 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ink-primary)]">
+                    同时展示在工作台「公告通知」弹窗
+                  </span>
+                  <Switch
+                    checked={bcAnnounce}
+                    onCheckedChange={setBcAnnounce}
+                    label="同步为公告"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ink-primary)]">
+                    置顶展示（优先排在公告与日志顶部）
+                  </span>
+                  <Switch
+                    checked={bcPinned}
+                    onCheckedChange={setBcPinned}
+                    label="置顶展示"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--ink-primary)]">
+                    需要用户明确点击「我已阅读并确认」（独立于已读回执）
+                  </span>
+                  <Switch
+                    checked={bcConfirmRequired}
+                    onCheckedChange={setBcConfirmRequired}
+                    label="需要用户确认"
+                  />
+                </div>
               </div>
               <Button
                 type="submit"
@@ -1211,7 +1264,12 @@ export function AdminOverviewPage() {
             </Button>
           </Panel>
         </div>
+
+        <ManagedReleasesPanel enabled={canAccessAdmin} onNotice={setNotice} />
+        </div>
       )}
+
+      {tab === "assets" && <GameAssetsAdminSection enabled={canAccessAdmin} />}
 
       {tab === "system" && (
         <div className="grid gap-5 lg:grid-cols-2">
@@ -1383,6 +1441,68 @@ export function AdminOverviewPage() {
                     </Badge>
                   </dd>
                 </div>
+                {sysStatus.gameCapabilities && (
+                  <div className="space-y-2 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[var(--ink-secondary)]">
+                        后台游戏配置状态
+                      </dt>
+                      <span className="text-[11px] text-[var(--ink-muted)]">
+                        仅反映配置就绪条件，不代表游戏服连通或验收通过
+                      </span>
+                    </div>
+                    <dd className="grid grid-cols-2 gap-2">
+                      <div className="rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          本地有效题库
+                        </div>
+                        <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ink-primary)]">
+                          {sysStatus.gameCapabilities.localQuizQuestions} 题
+                        </div>
+                      </div>
+                      <div className="rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          已发布 H5 脚本
+                        </div>
+                        <div className="font-mono text-xs font-semibold tabular-nums text-[var(--ink-primary)]">
+                          {sysStatus.gameCapabilities.publishedH5Scripts} / 27
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
+                        <span className="text-[11px] text-[var(--ink-muted)]">
+                          盐场地图主机
+                        </span>
+                        <Badge
+                          tone={
+                            sysStatus.gameCapabilities.saltMapConfigured
+                              ? "ok"
+                              : "neutral"
+                          }
+                        >
+                          {sysStatus.gameCapabilities.saltMapConfigured
+                            ? "已配置"
+                            : "未配置"}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center justify-between rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
+                        <span className="text-[11px] text-[var(--ink-muted)]">
+                          共享资源根目录
+                        </span>
+                        <Badge
+                          tone={
+                            sysStatus.gameCapabilities.assetRootConfigured
+                              ? "ok"
+                              : "neutral"
+                          }
+                        >
+                          {sysStatus.gameCapabilities.assetRootConfigured
+                            ? "已配置"
+                            : "未配置"}
+                        </Badge>
+                      </div>
+                    </dd>
+                  </div>
+                )}
               </dl>
             )}
           </Panel>

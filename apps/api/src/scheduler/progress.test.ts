@@ -208,7 +208,7 @@ test("genie honors slots and counters, stops on defeat and confirms weekly sweep
           useTeamId: 1,
           presetTeamInfo: {
             1: { teamInfo: { 0: 107 } },
-            2: { teamInfo: { 0: 205 } },
+            2: { unlocked: true, teamInfo: { 0: 205 } },
           },
         },
       };
@@ -391,4 +391,62 @@ test("skin reserves include the new maximum and respect both daily and event cap
     "towers_start",
     "towers_fight",
   ]);
+});
+
+test("genie and deep sea use confirmed fifth and sixth presets, never unverified or locked copies", async () => {
+  const settings = RoleSettingValuesSchema.parse({
+    "dungeon.lampEnable": true,
+    "dungeon.lampAuto": true,
+    "dungeon.deepSeaAuto": true,
+  });
+  const dailyTime = stamp();
+  const used: number[] = [];
+  const role = {
+    dailyTask: { dailyTime },
+    genie: { 1: 1, 5: 0 },
+    genieBattleNum: 0,
+    pearlGenieBattleNum: 0,
+    lordWeaponId: 9,
+  };
+  let state: "missing" | "locked" | "open" = "missing";
+  const send = checked(async (cmd, p) => {
+    if (cmd === "role_getroleinfo") return { role };
+    if (cmd === "presetteam_getinfo") {
+      const entry = (id: number) => ({
+        teamInfo: { 0: id },
+        ...(state === "missing" ? {} : { unlocked: state === "open" }),
+      });
+      return {
+        presetTeamInfo: {
+          useTeamId: 1,
+          presetTeamInfo: { 1: entry(101), 5: entry(105), 6: entry(106) },
+        },
+      };
+    }
+    assert.equal(cmd, "fight_startgenie");
+    const sea = p?.genieId === 5;
+    assert.deepEqual(p?.battleTeam, { 0: sea ? 106 : 105 });
+    used.push(Number(p?.genieId));
+    if (sea) role.pearlGenieBattleNum++;
+    else role.genieBattleNum++;
+    return {};
+  });
+  const run = () =>
+    runGenie(
+      send,
+      () => settings,
+      dailyTime,
+      () => true,
+      () => ({ "dungeon.lampSlot": "5", "dungeon.deepSeaSlot": "6" }),
+    );
+  await run();
+  state = "locked";
+  await run();
+  assert.equal(used.length, 0);
+  state = "open";
+  await run();
+  assert.deepEqual(used, [1, 5]);
+  settings["dungeon.lampEnable"] = false;
+  await run();
+  assert.deepEqual(used, [1, 5]);
 });

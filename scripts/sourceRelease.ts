@@ -31,7 +31,7 @@ const approved = [
   /^apps\/api\/\.env\.example$/,
   /^(?:apps\/(?:api|web)|packages\/(?:shared|contracts|protocol))\/(?:package\.json|tsconfig\.json|(?:vite|drizzle)\.config\.ts|src\/.+\.tsx?)$/,
   /^apps\/api\/src\/db\/migrations\/(?:\d{4}_\w+\.sql|meta\/(?:\d{4}_snapshot|_journal)\.json)$/,
-  /^apps\/web\/(?:index\.html|src\/styles\/.+\.css|public\/(?:site\.webmanifest|[^/]+\.(?:png|jpg)|icons\/.+\.(?:svg|png)))$/,
+  /^apps\/web\/(?:index\.html|src\/styles\/.+\.css|public\/(?:site\.webmanifest|[^/]+\.(?:png|jpg)|icons\/.+\.(?:svg|png)|team\/[a-z0-9_-]+\.png))$/,
   /^deploy\/(?:README\.md|h5Dev(?:\.test)?\.ts|h5Dev\.html|h5Assets\.json|nginx\/xyzw\.conf)$/,
   /^scripts\/(?:tsconfig\.json|[^/]+\.ts)$/,
 ];
@@ -64,14 +64,16 @@ function checkH5Files(paths: string[]) {
     if (!present.has(file)) throw new Error("client");
 }
 
-function checkContent(bytes: Buffer, path: string) {
-  const expected = h5Files.get(path);
+function checkContent(bytes: Buffer, path: string, hashes = h5Hashes) {
+  const expected = h5Files.has(path)
+    ? hashes[path.slice("deploy/h5-client/".length) as keyof typeof h5Hashes]
+    : undefined;
   if (expected && createHash("sha256").update(bytes).digest("hex") !== expected)
     throw new Error("client");
   if (
     path === "deploy/h5Assets.json" &&
     JSON.stringify(JSON.parse(bytes.toString("utf8"))) !==
-      JSON.stringify(h5Hashes)
+      JSON.stringify(hashes)
   )
     throw new Error("client");
   const text = bytes.toString("utf8");
@@ -95,9 +97,37 @@ function checkContent(bytes: Buffer, path: string) {
   }
 }
 
+// During an unstaged upgrade the index can still contain the previous
+// release. Only trust that baseline if its manifest is the exact HEAD blob,
+// with the same vetted file set. A partially staged upgrade must still fail.
+function indexedHashes(manifestId?: string) {
+  if (!manifestId) return h5Hashes;
+  const bytes = git(["cat-file", "blob", manifestId]);
+  if (bytes.length > 64 * 1024) throw new Error("client");
+  const hashes: unknown = JSON.parse(bytes.toString("utf8"));
+  if (JSON.stringify(hashes) === JSON.stringify(h5Hashes)) return h5Hashes;
+  const headId = git(["rev-parse", "--verify", "HEAD:deploy/h5Assets.json"])
+    .toString()
+    .trim();
+  if (
+    manifestId !== headId ||
+    !hashes ||
+    typeof hashes !== "object" ||
+    Object.keys(hashes).length !== h5Files.size ||
+    !Object.entries(hashes).every(
+      ([name, value]) =>
+        Object.hasOwn(h5Hashes, name) &&
+        typeof value === "string" &&
+        /^[a-f0-9]{64}$/.test(value),
+    )
+  )
+    throw new Error("client");
+  return hashes as typeof h5Hashes;
+}
+
 // Read exactly the blobs named by the index or the pinned commit. Never
 // substitute working-tree files for staged or committed contents.
-function checkObjects(entries: string[]) {
+function checkObjects(entries: string[], staged = false) {
   const objects = entries.map((entry) => {
     const tab = entry.indexOf("\t");
     const meta = entry.slice(0, tab);
@@ -111,6 +141,11 @@ function checkObjects(entries: string[]) {
   });
   if (!objects.length) return;
   checkH5Files(objects.map(({ path }) => path));
+  const hashes = staged
+    ? indexedHashes(
+        objects.find(({ path }) => path === "deploy/h5Assets.json")?.id,
+      )
+    : h5Hashes;
   const batch = git(
     ["cat-file", "--batch"],
     objects.map(({ id }) => id).join("\n") + "\n",
@@ -122,14 +157,14 @@ function checkObjects(entries: string[]) {
     const next = end + 1 + Number(size);
     if (end < 0 || oid !== id || type !== "blob" || batch[next] !== 10)
       throw new Error("git");
-    checkContent(batch.subarray(end + 1, next), path);
+    checkContent(batch.subarray(end + 1, next), path, hashes);
     pos = next + 1;
   }
 }
 
 function check() {
   const staged = records(["ls-files", "--stage", "-z"]);
-  checkObjects(staged);
+  checkObjects(staged, true);
   const files = records([
     "ls-files",
     "--cached",

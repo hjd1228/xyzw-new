@@ -106,7 +106,14 @@ test("raw game reports, refresh, filtering and owner-isolated details", async (t
             list: [{ created: 1736013600, isWin: true, oppositeName: "Arena" }],
           };
           break;
+        case "fight_startlevel":
+          data = { battleVersion: 44 };
+          break;
+        case "role_getroleinfo":
+          data = { role: { roleId: 1 } };
+          break;
         case "fight_startpvp":
+          assert.equal(payload?.battleVersion, 44);
           data = {
             battleData: {
               result: { round: 3, isWin: true, accept: { name: "Two" } },
@@ -207,6 +214,7 @@ test("raw game reports, refresh, filtering and owner-isolated details", async (t
     towerId: 42,
     chapter: 5,
     floor: 3,
+    energy: null,
   });
   assert.deepEqual(
     (await invoke({ actionId: "opponent", targetId: 13 })).heroes,

@@ -29,6 +29,7 @@ import { useThemeStore, type ThemePreference } from "@/stores/theme.store";
 import { useLogoutAllMutation } from "@/features/auth/api";
 import {
   useAccountProfileQuery,
+  useConfirmNotificationMutation,
   useCreateFeedbackMutation,
   useMarkNotificationReadMutation,
   useMyFeedbackQuery,
@@ -67,6 +68,8 @@ export function AccountPage() {
   const securityEventsQuery = useSecurityEventsQuery();
   const notificationsQuery = useNotificationsQuery();
   const markReadMutation = useMarkNotificationReadMutation();
+  const confirmNotificationMutation = useConfirmNotificationMutation();
+  const [notifError, setNotifError] = useState<string | null>(null);
   const referralQuery = useReferralSummaryQuery();
   const myFeedbackQuery = useMyFeedbackQuery();
   const createFeedbackMutation = useCreateFeedbackMutation();
@@ -520,6 +523,12 @@ export function AccountPage() {
             </Button>
           </div>
 
+          {notifError && (
+            <div className="px-4 pt-3">
+              <Alert tone="danger">{notifError}</Alert>
+            </div>
+          )}
+
           {notificationsQuery.isPending ? (
             <div className="p-6 text-center text-[13px] text-[var(--ink-muted)]">
               正在加载通知...
@@ -530,46 +539,96 @@ export function AccountPage() {
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)]">
-              {notifications.map((item) => (
-                <div key={item.id} className="px-4 py-3.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="accent" className="font-mono">
-                        {item.version}
-                      </Badge>
-                      <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                        {item.title}
-                      </span>
-                      {!item.readAt && <Badge tone="warn">未读</Badge>}
+              {notifications.map((item) => {
+                const expectedUpdatedAt = item.updatedAt ?? item.publishedAt;
+                return (
+                  <div key={item.id} className="px-4 py-3.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="accent" className="font-mono">
+                          {item.version}
+                        </Badge>
+                        {item.pinned && <Badge tone="accent">置顶</Badge>}
+                        <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                          {item.title}
+                        </span>
+                        {!item.readAt && <Badge tone="warn">未读</Badge>}
+                        {item.confirmationRequired && (
+                          <Badge tone={item.confirmedAt ? "ok" : "warn"}>
+                            {item.confirmedAt ? "已确认" : "待确认"}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          {new Date(expectedUpdatedAt).toLocaleString()}
+                        </span>
+                        {!item.readAt && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={markReadMutation.isPending}
+                            onClick={() => {
+                              setNotifError(null);
+                              void markReadMutation
+                                .mutateAsync(item.id)
+                                .catch((err: unknown) =>
+                                  setNotifError(
+                                    err instanceof ApiClientError
+                                      ? err.message
+                                      : "标记已读失败"
+                                  )
+                                );
+                            }}
+                          >
+                            标为已读
+                          </Button>
+                        )}
+                        {item.confirmationRequired && !item.confirmedAt && (
+                          <Button
+                            size="sm"
+                            disabled={confirmNotificationMutation.isPending}
+                            onClick={() => {
+                              setNotifError(null);
+                              void confirmNotificationMutation
+                                .mutateAsync({
+                                  id: item.id,
+                                  expectedUpdatedAt,
+                                })
+                                .catch((err: unknown) =>
+                                  setNotifError(
+                                    err instanceof ApiClientError
+                                      ? err.status === 409
+                                        ? "公告内容已更新（409），请刷新通知列表后重新确认。"
+                                        : err.message
+                                      : "确认公告失败"
+                                  )
+                                );
+                            }}
+                          >
+                            我已阅读并确认
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        {new Date(item.publishedAt).toLocaleString()}
-                      </span>
-                      {!item.readAt && (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={markReadMutation.isPending}
-                          onClick={() => void markReadMutation.mutateAsync(item.id)}
-                        >
-                          标为已读
-                        </Button>
-                      )}
-                    </div>
+                    <p className="text-[13px] text-[var(--ink-secondary)]">
+                      {item.summary}
+                    </p>
+                    {item.highlights.length > 0 && (
+                      <ul className="list-disc pl-5 text-[12px] text-[var(--ink-primary)] space-y-0.5">
+                        {item.highlights.map((h) => (
+                          <li key={h}>{h}</li>
+                        ))}
+                      </ul>
+                    )}
+                    {item.confirmedAt && (
+                      <p className="text-[11px] text-[var(--status-ok)]">
+                        已确认当前版本（{new Date(item.confirmedAt).toLocaleString()}）；单独标记已读不会产生确认记录。
+                      </p>
+                    )}
                   </div>
-                  <p className="text-[13px] text-[var(--ink-secondary)]">
-                    {item.summary}
-                  </p>
-                  {item.highlights.length > 0 && (
-                    <ul className="list-disc pl-5 text-[12px] text-[var(--ink-primary)] space-y-0.5">
-                      {item.highlights.map((h) => (
-                        <li key={h}>{h}</li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Panel>

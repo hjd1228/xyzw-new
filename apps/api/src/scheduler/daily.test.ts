@@ -15,7 +15,7 @@ import {
 } from "../modules/roles/settings.js";
 import type { Send } from "../modules/game/actions.js";
 import { daily } from "./daily.js";
-import { goods, shopKeys } from "./shops.js";
+import { fallbackGoods, goods, shopKeys } from "./shops.js";
 import { knockout, runApex } from "./apex.js";
 
 test("knockout gates guesses at fight time and votes at lock time", () => {
@@ -151,20 +151,49 @@ test("only verified black market goods are eligible for one fallback purchase", 
     ["wood", null],
     ["iron", 5],
     ["stone", 4],
+    ["gold", 2],
+    ["platinum", 3],
+    ["recruit", 6],
+    ["redShard", 7],
+    ["orangeShard", 8],
+    ["purpleShard", 9],
+    ["nightmare", 10],
+    ["rod", 11],
+    ["goldRod", 12],
+    ["arenaTicket", 13],
+    ["whiteJade", 14],
+    ["colorJade", 15],
+    ["wrench", 16],
   ] as const) {
     const { db, id } = setup();
     t.after(() => db.$client.close());
+    const extra =
+      item !== "bronze" &&
+      item !== "wood" &&
+      item !== "stone" &&
+      item !== "iron"
+        ? item
+        : null;
     const v = RoleSettingValuesSchema.parse({
       "daily.blackMarket": true,
       "daily.blackMarketFallbackBuy": true,
-      "daily.blackMarketFallbackItem": item,
+      "daily.blackMarketFallbackItem": extra ? "wood" : item,
     });
     let count = 0;
     const dailyTime = Math.floor(Date.now() / 1000);
     const send: Send = async (cmd, payload) => {
       commands[cmd].payload.parse(payload ?? {});
+      if (cmd === "system_getdatabundlever")
+        return { dataBundleVer: "da6870e190" };
       if (cmd === "role_getroleinfo")
-        return { role: { dailyTask: { dailyTime, complete: { 12: count } } } };
+        return {
+          role: {
+            diamond:
+              10000 - count * Math.round((fallbackGoods[item]?.[1] ?? 0) * 0.5),
+            levelId: 100,
+            dailyTask: { dailyTime, complete: { 12: count } },
+          },
+        };
       if (cmd === "store_getpurchase")
         return { purchaseCnt: 0, purchaseItemList: [] };
       if (cmd === "store_goodslist")
@@ -185,6 +214,14 @@ test("only verified black market goods are eligible for one fallback purchase", 
         () => v,
         send,
         () => {},
+        undefined,
+        undefined,
+        () =>
+          extra
+            ? {
+                "daily.blackMarketFallbackItem": { item: extra, maxCost: 2500 },
+              }
+            : {},
       );
     assert.equal(count, expected === null ? 0 : 1);
   }
@@ -398,6 +435,8 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
     "event.gachaWorkshop": true,
   });
   const calls: string[] = [];
+  let balance = 10,
+    boxes = 10;
   const dailyTime = Math.floor(Date.now() / 1000);
   const send: Send = async (command, payload) => {
     commands[command].payload.parse(payload ?? {});
@@ -405,6 +444,9 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
     if (command === "role_getroleinfo")
       return {
         role: {
+          diamond: 0,
+          gold: 0,
+          items: { 2005: boxes, 1001: balance },
           dailyTask: {
             dailyTime,
             complete: { 2: -1, 3: 3, 4: 2, 7: 2, 13: 1 },
@@ -413,9 +455,12 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
           statisticsTime: { "genie:daily:free:1": dailyTime },
         },
       };
-    if (command === "item_openbox") assert.equal(payload?.number, 1);
-    if (command === "hero_recruit")
-      assert.equal(payload?.recruitNumber, payload?.recruitType === 3 ? 1 : 2);
+    if (command === "item_openbox") {
+      boxes--;
+      assert.equal(payload?.number, 1);
+    }
+    if (command === "hero_recruit" && payload?.recruitType === 1) balance--;
+    if (command === "hero_recruit") assert.equal(payload?.recruitNumber, 1);
     if (command === "genie_sweep") assert.notEqual(payload?.genieId, 1);
     return {};
   };
@@ -429,9 +474,15 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
     );
   assert.deepEqual(calls, [
     "role_getroleinfo",
+    "role_getroleinfo",
     "item_openbox",
+    "role_getroleinfo",
     "hero_recruit",
+    "role_getroleinfo",
     "hero_recruit",
+    "role_getroleinfo",
+    "hero_recruit",
+    "role_getroleinfo",
     "discount_claimreward",
     "collection_goodslist",
     "collection_claimfreereward",
@@ -598,6 +649,9 @@ test("monthly fishing supersedes normal fishing, follows the daily target and st
       case "role_getroleinfo":
         return {
           role: {
+            diamond: 0,
+            gold: 0,
+            items: { 1011: 320 - fish },
             dailyTask: {
               dailyTime: Math.floor(Date.now() / 1000),
               complete: {},
@@ -728,6 +782,7 @@ test("tower validates progress, collects each chapter once and restores the team
     fights = 0,
     claims = 0,
     stale = false;
+  const receipts: string[] = [];
   const evoTower = { towerId: 9, energy: 2, rewardTowerId: 0 };
   const send: Send = async (command, payload) => {
     commands[command].payload.parse(payload ?? {});
@@ -743,8 +798,9 @@ test("tower validates progress, collects each chapter once and restores the team
         return { evoTower };
       case "evotower_readyfight":
         assert.equal(active, 4);
-        break;
+        return { battleData: { id: fights + 1 } };
       case "evotower_fight":
+        assert.equal(payload?.isSkip, false);
         assert.equal(active, 4);
         fights++;
         if (!stale) {
@@ -767,15 +823,24 @@ test("tower validates progress, collects each chapter once and restores the team
       id,
       () => v,
       send,
-      () => {},
+      (message) => receipts.push(message),
     );
   await execute();
+  assert.ok(receipts.some((row) => /章节宝箱：已回读确认 1 次/.test(row)));
+  assert.ok(receipts.some((row) => /爬塔：已回读确认 2 次/.test(row)));
   await execute();
   assert.deepEqual([active, fights, claims], [1, 2, 1]);
   stale = true;
   evoTower.energy = 5;
+  receipts.length = 0;
+  v["dungeon.weirdTowerKey"] = true;
   await assert.rejects(execute(), /energy not confirmed/);
   assert.deepEqual([active, fights, claims], [1, 3, 1]);
+  assert.ok(receipts.some((row) => /爬塔：本次操作结果未确认/.test(row)));
+  assert.ok(
+    receipts.some((row) => /免费钥匙：前序操作中止，本项未执行/.test(row)),
+  );
+  v["dungeon.weirdTowerKey"] = false;
   v["dungeon.weirdTowerClimb"] = false;
   await execute();
   assert.equal(fights, 3);
@@ -854,4 +919,38 @@ test("20 and 60 minute conflict cooldowns expire independently of manual and are
       assert.equal(paused(state, until + 15 * 60000), false);
     }
   }
+});
+
+test("the three cash purchases and automatic mail deletion are inert even if imported as enabled", async (t) => {
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const disabled = [
+    "treasure.buyPack1",
+    "treasure.buyPack6",
+    "treasure.buyPack18",
+    "other.deleteMail",
+  ];
+  const settings = RoleSettingValuesSchema.parse(
+    Object.fromEntries(disabled.map((k) => [k, true])),
+  );
+  const sent: string[] = [],
+    warnings: string[] = [];
+  await daily(
+    db,
+    id,
+    () => settings,
+    async (cmd) => {
+      sent.push(cmd);
+      return {
+        role: {
+          dailyTask: { dailyTime: Math.floor(Date.now() / 1000), complete: {} },
+        },
+      };
+    },
+    (s, level) => {
+      if (level === "warn") warnings.push(s);
+    },
+  );
+  assert.deepEqual(sent, ["role_getroleinfo"]);
+  assert.ok(disabled.every((k) => warnings.some((s) => s.includes(k))));
 });

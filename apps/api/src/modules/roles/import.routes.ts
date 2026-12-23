@@ -25,6 +25,7 @@ import multipart from "@fastify/multipart";
 import { seal, unseal, sealBytes, unsealBytes } from "../auth/crypto.js";
 import { h5Identity } from "../game/h5Bin.js";
 import { paused, readSettings } from "./settings.js";
+import { invalidateAutomation } from "./automationApproval.js";
 import {
   AccountExchangeError,
   accountBin,
@@ -43,9 +44,16 @@ import {
   linkRoleFile,
   matchingRoleFiles,
   recordScanIdentity,
+  refreshScannedBin,
   sameImportedRole,
   saveScannedBin,
 } from "../wechat/roleFiles.js";
+import {
+  previewBins,
+  previewItem,
+  previewContext,
+  type BinPreview,
+} from "../wechat/binPreview.js";
 import { secureTransport, type WechatTransport } from "../wechat/transport.js";
 import {
   checkHost,
@@ -72,13 +80,9 @@ type Scan = {
   uuid?: string;
   busy: boolean;
   approved: boolean;
+  releaseScan?: () => void;
   failure?: string;
-  preview?: {
-    uploadToken: string;
-    roleId: string;
-    filename: string;
-    encrypted: Buffer;
-  };
+  preview?: BinPreview;
   direct?: {
     combUser: Record<string, unknown>;
     roles: Map<string, DirectRole>;
@@ -142,12 +146,21 @@ export function importRoutes(
   // A configured authorization service stays authoritative. Otherwise the
   // built-in WeChat/Hortor scan chain handles the flow directly.
   const directScan = !origin && env.WECHAT_DIRECT_SCAN;
+  const authorizedService = !!origin && !!env.AUTHORIZED_GAME_KEY;
+  const scanMode = directScan
+    ? "direct"
+    : authorizedService
+      ? "authorized_service"
+      : "unavailable";
   app.get(
     base + "/availability",
     { schema: { response: response(c.WechatAvailabilitySchema) } },
     async (req) =>
       success(req, {
-        configured: (!!origin && !!env.AUTHORIZED_GAME_KEY) || directScan,
+        configured: authorizedService || directScan,
+        mode: scanMode,
+        supportsBinImport: directScan,
+        supportsRescanRenewal: directScan,
       }),
   );
   function provider<S extends z.ZodType>(
@@ -248,14 +261,7 @@ export function importRoutes(
       try {
         if (row.mode === "direct") {
           if (!row.uuid) throw upstreamError();
-          // The WeChat endpoint long-polls. A timeout means "still waiting",
-          // not an upstream failure, so the client can poll again.
-          let poll: Awaited<ReturnType<typeof pollQrCode>>;
-          try {
-            poll = await pollQrCode(wechatTransport, row.uuid);
-          } catch {
-            return success(req, { status: "pending" as const });
-          }
+          const poll = await pollQrCode(wechatTransport, row.uuid);
           if (poll.status === "expired") {
             scans.delete(id);
             return success(req, { status: "expired" as const });
@@ -330,6 +336,7 @@ export function importRoutes(
           id,
           name,
           server,
+          serverId,
           ...(power !== undefined ? { power } : {}),
           ...(serverId >= 1_000_000 ||
           roster.some((r) => r.server === server && r.id !== id)
@@ -393,10 +400,11 @@ export function importRoutes(
     upload?: { filename: string; bytes: Buffer };
     bind?: { grant: string; origin: string };
     bin?: Buffer;
+    renew?: Pick<Role, "id" | "encrypted">;
   };
   function checkRoleAvailable(owner: string, gameRoleId: string) {
     const existing = db
-      .select({ role: roleTable })
+      .select({ role: roleTable, serverId: scannedRoles.serverId })
       .from(roleTable)
       .innerJoin(scannedRoles, eq(scannedRoles.roleId, roleTable.id))
       .where(
@@ -409,6 +417,7 @@ export function importRoutes(
       .all();
     if (existing.some(({ role }) => tasks.h5State(role) !== "ready"))
       throw conflict();
+    return existing;
   }
 
   function hasMatchingLinkedBin(key: string, role: Role) {
@@ -456,7 +465,7 @@ export function importRoutes(
     return matches;
   }
   function save(owner: string, entries: Entry[], direct?: Scan["direct"]) {
-    const rows = db.transaction(
+    const saved = db.transaction(
       () => {
         const key = env.TOKEN_ENCRYPTION_KEY;
         const files = direct
@@ -484,8 +493,8 @@ export function importRoutes(
         );
         const issued = entries[0]?.bind;
         const linked = issued ? providerRoles(owner, issued.grant) : undefined;
-        return entries.flatMap(
-          ({ id, input, bind, avatarUrl, bin, power, upload }) => {
+        return entries.map(
+          ({ id, input, bind, avatarUrl, bin, power, upload, renew }) => {
             const selected = direct?.roles.get(id);
             const providerRole = linked?.get(id);
             const previous = selected
@@ -493,6 +502,17 @@ export function importRoutes(
               : providerRole
                 ? tasks.role(owner, providerRole)
                 : undefined;
+            // Only an explicit rescan of a previously verified identity can
+            // rotate its credential. Recheck after the asynchronous login.
+            if (
+              renew &&
+              (!selected ||
+                previous?.id !== renew.id ||
+                previous.encrypted !== renew.encrypted ||
+                (previous.gameRoleId && previous.gameRoleId !== selected.id) ||
+                tasks.h5State(previous) !== "ready")
+            )
+              throw conflict();
             if (
               selected &&
               !previous &&
@@ -521,6 +541,13 @@ export function importRoutes(
             if (selected || Number.isSafeInteger(power))
               db.update(roleTable)
                 .set({
+                  encrypted: renew
+                    ? seal(
+                        key,
+                        "role:" + owner + ":" + target.id,
+                        input.rawToken,
+                      )
+                    : undefined,
                   gameRoleId: selected?.id,
                   power:
                     Number.isSafeInteger(power) && power != null && power >= 0
@@ -566,9 +593,12 @@ export function importRoutes(
                 } else if (!linkRoleFile(db, target, files?.get(id)))
                   saveScannedBin(db, key, target, selected.id, bin);
               }
+              if (renew) {
+                refreshScannedBin(db, key, target, bin);
+                invalidateAutomation(db, target);
+              }
             }
-            if (!role) return [];
-            if (bind) {
+            if (role && bind) {
               const encrypted = seal(
                 env.TOKEN_ENCRYPTION_KEY,
                 "binding:" + owner + ":" + role.id,
@@ -576,14 +606,28 @@ export function importRoutes(
               );
               db.insert(bindings).values({ roleId: role.id, encrypted }).run();
             }
-            return [role];
+            const status: c.RoleImportOutcome["status"] = role
+              ? "imported"
+              : renew
+                ? "renewed"
+                : "skipped";
+            return {
+              created: role,
+              outcome: { candidateId: id, roleId: target.id, status },
+            };
           },
         );
       },
       { behavior: "immediate" },
     );
-    rows.forEach(tasks.roleChanged);
-    return rows.map(summary);
+    const created = saved.flatMap(({ created }) => (created ? [created] : []));
+    created.forEach(tasks.roleChanged);
+    return {
+      items: created.map(summary),
+      importedCount: created.length,
+      skippedCount: saved.length - created.length,
+      outcomes: saved.map(({ outcome }) => outcome),
+    };
   }
   async function directEntries(
     req: FastifyRequest,
@@ -591,17 +635,31 @@ export function importRoutes(
     ids: string[],
     template: string,
     buffers: Buffer[],
+    renewScanned = false,
   ) {
-    const account = scan(req, id).direct;
+    const row = scan(req, id);
+    const account = row.direct;
     if (!account) throw conflict();
     const selected = ids.map((roleId) => {
       const role = account.roles.get(roleId);
       if (!role) throw conflict();
       return role;
     });
+    row.releaseScan = tasks.reserveDirectScan(
+      identity(req).user.id,
+      selected.map(({ id: gameRoleId, serverId }) => ({
+        gameRoleId,
+        serverId,
+      })),
+    );
     const entries: Entry[] = [];
     for (const role of selected) {
       scan(req, id);
+      const saved = renewScanned
+        ? checkRoleAvailable(identity(req).user.id, role.id).find(
+            (row) => row.serverId === role.serverId,
+          )?.role
+        : undefined;
       let avatarUrl: string | null = null;
       const bin = accountBin(account.combUser, role.serverId);
       buffers.push(bin);
@@ -614,7 +672,11 @@ export function importRoutes(
           if (returnedId && account.roles.has(returnedId)) return returnedId;
           scan(req, id);
           checkRoleAvailable(identity(req).user.id, role.id);
-          const profile = await currentGameProfile(adapter, login);
+          const profile = await currentGameProfile(
+            adapter,
+            login,
+            role.serverId,
+          );
           avatarUrl = profile?.avatarUrl ?? null;
           return profile?.gameRoleId;
         },
@@ -631,6 +693,7 @@ export function importRoutes(
       const suffix = sameName ? " · " + role.id : "";
       entries.push({
         id: role.id,
+        renew: saved && { id: saved.id, encrypted: saved.encrypted },
         avatarUrl,
         power: role.power,
         bin,
@@ -654,6 +717,25 @@ export function importRoutes(
         row.expiresAt > iso(),
     );
   }
+  function requireDirectBin() {
+    if (!directScan)
+      throw new ApiError(
+        503,
+        "PROTOCOL_UNCONFIGURED",
+        "当前扫码方式不支持 BIN 解析导入",
+      );
+  }
+  function storePreview(row: Scan, preview?: BinPreview) {
+    let total = 0;
+    for (const existing of scans.values()) {
+      const data = existing === row ? preview : existing.preview;
+      if (data)
+        for (const file of data.files.values()) total += file.encrypted.length;
+    }
+    if (total > 32 * 1024 * 1024)
+      throw new ApiError(429, "RATE_LIMITED", "预览繁忙，请稍后重试");
+    row.preview = preview;
+  }
   const importBin = "/api/v1/roles/import-bin";
   app.register(async (child) => {
     await child.register(multipart, multipartOptions);
@@ -668,6 +750,7 @@ export function importRoutes(
         },
       },
       async (req) => {
+        requireDirectBin();
         const { bytes, filename, roleId } = await upload(req);
         try {
           const key = env.TOKEN_ENCRYPTION_KEY,
@@ -698,41 +781,68 @@ export function importRoutes(
           );
           const role = matches[0];
           if (!role || matches.length !== 1) throw conflict();
-          const total = [...scans.values()].reduce(
-            (n, r) => n + (r.preview?.encrypted.length ?? 0),
-            0,
-          );
-          if (total + bytes.length > 32 * 1024 * 1024)
-            throw new ApiError(429, "RATE_LIMITED", "预览繁忙，请稍后重试");
           const uploadToken = randomUUID();
-          row.preview = {
+          storePreview(row, {
             uploadToken,
-            roleId: role.id,
-            filename,
-            encrypted: sealBytes(
-              key,
-              "preview:" + owner + ":" + uploadToken,
-              bytes,
-            ),
-          };
+            files: new Map([
+              [
+                role.id,
+                {
+                  filename,
+                  encrypted: sealBytes(
+                    key,
+                    previewContext(owner, uploadToken, role.id),
+                    bytes,
+                  ),
+                },
+              ],
+            ]),
+          });
           return success(req, {
             uploadToken,
             expiresAt: row.expiresAt,
-            items: [
-              {
-                id: role.id,
-                name: role.name,
-                server: role.server,
-                power: role.power,
-                slot: Math.floor(role.serverId / 1_000_000),
-              },
-            ],
+            items: [previewItem(role)],
           });
         } finally {
           bytes.fill(0);
         }
       },
     );
+    child
+      .withTypeProvider<ZodTypeProvider>()
+      .post(
+        importBin + "/batch/preview",
+        {
+          config,
+          schema: {
+            headers,
+            consumes: ["multipart/form-data"],
+            response: response(c.BinBatchPreviewSchema),
+          },
+        },
+        async (req) => {
+          requireDirectBin();
+          const pair = freshDirect(req);
+          if (!pair) throw conflict();
+          const [id, row] = pair;
+          if (row.busy || !row.direct) throw conflict();
+          row.busy = true;
+          try {
+            const { preview, result } = await previewBins(
+              req,
+              env.TOKEN_ENCRYPTION_KEY,
+              auth.current(req).user.id,
+              row.direct,
+              row.expiresAt,
+            );
+            scan(req, id);
+            storePreview(row, preview);
+            return success(req, result);
+          } finally {
+            row.busy = false;
+          }
+        },
+      );
   });
   app.post(
     importBin,
@@ -745,6 +855,7 @@ export function importRoutes(
       },
     },
     async (req) => {
+      requireDirectBin();
       const pair = freshDirect(req);
       if (!pair) throw conflict();
       const [id, row] = pair,
@@ -753,8 +864,7 @@ export function importRoutes(
         row.busy ||
         !preview ||
         preview.uploadToken !== req.body.uploadToken ||
-        req.body.ids.length !== 1 ||
-        req.body.ids[0] !== preview.roleId
+        !req.body.ids.every((roleId) => preview.files.has(roleId))
       )
         throw conflict();
       const owner = identity(req).user.id,
@@ -768,22 +878,24 @@ export function importRoutes(
           req.body.template,
           buffers,
         );
-        const bytes = unsealBytes(
-          env.TOKEN_ENCRYPTION_KEY,
-          "preview:" + owner + ":" + preview.uploadToken,
-          preview.encrypted,
-        );
-        buffers.push(bytes);
-        entries[0]!.upload = { bytes, filename: preview.filename };
-        const items = save(owner, entries, row.direct);
+        for (const entry of entries) {
+          const file = preview.files.get(entry.id);
+          if (!file) throw conflict();
+          const bytes = unsealBytes(
+            env.TOKEN_ENCRYPTION_KEY,
+            previewContext(owner, preview.uploadToken, entry.id),
+            file.encrypted,
+          );
+          buffers.push(bytes);
+          entry.upload = { bytes, filename: file.filename };
+        }
+        const result = save(owner, entries, row.direct);
         scans.delete(id);
-        return success(req, {
-          items,
-          importedCount: items.length,
-          skippedCount: entries.length - items.length,
-        });
+        return success(req, result);
       } finally {
         buffers.forEach((b) => b.fill(0));
+        row.releaseScan?.();
+        row.releaseScan = undefined;
         row.busy = false;
       }
     },
@@ -815,22 +927,21 @@ export function importRoutes(
             req.body.ids,
             req.body.template,
             buffers,
+            true,
           );
         } else {
           const data = await approved(req, id);
           entries = await authorize(data, req.body.ids, req.body.template);
           scan(req, id);
         }
-        const items = save(identity(req).user.id, entries, row.direct);
+        const result = save(identity(req).user.id, entries, row.direct);
         if (row.direct) row.direct = undefined;
         scans.delete(id);
-        return success(req, {
-          items,
-          importedCount: items.length,
-          skippedCount: entries.length - items.length,
-        });
+        return success(req, result);
       } finally {
         for (const bin of buffers) bin.fill(0);
+        row.releaseScan?.();
+        row.releaseScan = undefined;
         row.busy = false;
       }
     },
@@ -906,6 +1017,7 @@ export function importRoutes(
       ? [...approved[1].direct!.roles.values()].map((r) => ({
           id: r.id,
           server: r.server,
+          serverId: r.serverId,
           name: r.name,
           power: r.power,
           slot: Math.floor(r.serverId / 1_000_000),
@@ -913,6 +1025,7 @@ export function importRoutes(
       : rows.map(({ role, id, serverId }) => ({
           id,
           server: role.server,
+          serverId,
           name: role.name,
           power: role.power,
           slot: Math.floor(serverId / 1_000_000),
@@ -952,11 +1065,18 @@ export function importRoutes(
       },
     },
     async (req) => {
+      const { id, serverId } = req.body;
+      const matchesTarget = (candidate: { id: string; serverId?: number }) =>
+        candidate.id === id &&
+        (serverId === undefined || candidate.serverId === serverId);
       const direct = directServers(req, req.params.roleId);
       if (direct) {
-        if (!direct.items.some((r) => r.id === req.body.id))
+        const target = direct.items.find(matchesTarget);
+        if (!target)
           throw new ApiError(409, "CONFLICT", "目标不可用，请重新扫码");
-        const match = direct.rows.find((r) => r.id === req.body.id);
+        const match = direct.rows.find(
+          (r) => r.id === target.id && r.serverId === target.serverId,
+        );
         if (match) {
           if (paused(readSettings(db, match.role))) throw conflict();
           return success(req, summary(match.role));
@@ -970,37 +1090,43 @@ export function importRoutes(
           const entries = await directEntries(
             req,
             scanId,
-            [req.body.id],
+            [target.id],
             "{server}-{name}",
             buffers,
           );
           if (directServers(req, req.params.roleId)?.approved?.[0] !== scanId)
             throw conflict();
-          const [created] = save(direct.owner, entries, row.direct);
+          const {
+            items: [created],
+          } = save(direct.owner, entries, row.direct);
           if (!created) throw conflict();
           scans.delete(scanId);
           return success(req, created);
         } finally {
           buffers.forEach((b) => b.fill(0));
+          row.releaseScan?.();
+          row.releaseScan = undefined;
           row.busy = false;
         }
       }
       const { account, owner } = bound(req, req.params.roleId);
       const roles = await servers(account);
       bound(req, req.params.roleId);
-      if (!roles.items.some((r) => r.id === req.body.id)) throw conflict();
-      const existing = providerRoles(owner, account.grant).get(req.body.id);
+      if (!roles.items.some(matchesTarget)) throw conflict();
+      const existing = providerRoles(owner, account.grant).get(id);
       if (existing) {
         bound(req, existing);
         return success(req, summary(tasks.role(owner, existing)));
       }
       const entries = await authorize(
         { ...roles, grant: account.grant },
-        [req.body.id],
+        [id],
         "{server}-{name}",
       );
       bound(req, req.params.roleId);
-      const [row] = save(owner, entries);
+      const {
+        items: [row],
+      } = save(owner, entries);
       if (!row) throw conflict();
       return success(req, row);
     },

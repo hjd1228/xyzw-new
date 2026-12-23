@@ -103,6 +103,41 @@ export function aggregateMonthlyWarReports(
   });
 }
 
+export function exportDuelSeriesPng(series: import("@xyzw/contracts").DuelSeries) {
+  const { selection, rounds } = series;
+  const columns = Math.max(1, Math.ceil(rounds.length / 100));
+  const count = Math.ceil(rounds.length / columns);
+  const canvas = document.createElement("canvas");
+  canvas.width = 460 * columns;
+  canvas.height = 134 + count * 31;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.fillStyle = "#f5f9f7"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#174d38"; ctx.font = "bold 20px sans-serif";
+  ctx.fillText(selection.source === "player" ? "切磋战果 · 对手 " + selection.targetId : "蟠桃园切磋 · " + selection.date, 20, 33);
+  ctx.font = "16px sans-serif";
+  const wins = rounds.filter(r => r.outcome === "win").length;
+  const losses = rounds.filter(r => r.outcome === "loss").length;
+  ctx.fillText(`已完成 ${rounds.length} 场    ${wins} 胜    ${losses} 负    ${rounds.length - wins - losses} 场待核对`, 20, 62);
+  for (let col = 0; col < columns; col++) {
+    const start = 460 * col;
+    ctx.fillStyle = "#176046"; ctx.fillRect(start + 10, 78, 440, 32);
+    ctx.fillStyle = "#fff"; ctx.font = "14px sans-serif";
+    for (const [i, label] of ["场次", "对手 ID", "掉将（我 / 敌）", "结果"].entries())
+      ctx.fillText(label, start + [20,82,242,372][i]!, 100);
+    rounds.slice(col * count, (col + 1) * count).forEach((r, index) => {
+      const y = 132 + index * 31;
+      ctx.fillStyle = "#23352d";
+      ctx.fillText(String(col * count + index + 1), start + 20, y);
+      ctx.fillText(String(r.targetId), start + 82, y);
+      ctx.fillText(`${r.selfDefeated ?? "—"} / ${r.opponentDefeated ?? "—"}`, start + 260, y);
+      ctx.fillStyle = r.outcome === "win" ? "#176046" : "#90302b";
+      ctx.fillText(r.outcome === "win" ? "胜利" : r.outcome === "loss" ? "失败" : "待核对", start + 372, y);
+    });
+  }
+  triggerCanvasDownload(canvas, "切磋战果-" + series.createdAt.slice(0, 10) + ".png");
+}
+
 function triggerCanvasDownload(canvas: HTMLCanvasElement, filename: string) {
   const url = canvas.toDataURL("image/png");
   const link = document.createElement("a");

@@ -14,7 +14,8 @@ import {
 import type { z } from "zod";
 import {
   BIN_MAX_BYTES,
-  BinListSchema,
+  BIN_PREVIEW_FILE_BYTES,
+  BIN_PREVIEW_FILES,
   BinUploadSchema,
   CreateRoleRequestSchema,
   ImportUrlSchema,
@@ -22,6 +23,7 @@ import {
   AuthorizedRolesSchema,
   WechatAvailabilitySchema,
   type BatchImportRolesResponse,
+  type BinBatchPreview,
   type CreateRoleRequest,
   type RoleSummary,
   ScanStartSchema,
@@ -36,7 +38,9 @@ import { Switch } from "@/components/ui/Switch";
 import { Tabs } from "@/components/ui/Tabs";
 import { apiFetch, ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth.store";
 import {
+  useBinBatchPreviewMutation,
   useBinFilesQuery,
   useBinImportPreviewMutation,
   useConfirmBinImportMutation,
@@ -44,16 +48,39 @@ import {
   type BinImportPreviewResponse,
 } from "@/features/tokens/api";
 import {
+  buildBinBatchImportPayload,
+  createBinPreviewSessionGuard,
+  describeBinPreviewFileStatus,
+  isBinPreviewExpired,
+  validateBinBatchPreviewFiles,
+  type BinPreviewSessionGuard,
+  type BinPreviewVariant,
+} from "@/features/tokens/binBatchPreview";
+import {
   formatBinConflictMessage,
   formatRoleOptionLabel,
+  formatWxImportFeedback,
   type WxImportFeedbackOptions,
 } from "@/features/tokens/binDisplay";
+import {
+  buildImportFeedbackOptions,
+  refreshRolesAndBins,
+  runWxScanImportAndRefresh,
+} from "@/features/tokens/importRefresh";
 import {
   formatWxRolePower,
   hasDuplicateWxRoleNames,
   hasWxRolePower,
   toggleWxRoleSelection,
 } from "@/features/tokens/wxRoleDisplay";
+import {
+  formatBytes,
+  guessRoleIdFromFilename,
+  inspectBase64Token,
+  parseBatchLines,
+  parseUrlTokenSource,
+  type PendingBinUpload,
+} from "@/features/tokens/tokenImportHelpers";
 
 export type ImportMode = "manual" | "url" | "bin" | "wxqrcode" | "batch";
 
@@ -75,162 +102,6 @@ interface TokenImportCenterDialogProps {
   ) => void;
 }
 
-interface DecodedTokenPreview {
-  validBase64: boolean;
-  roleId?: string;
-  server?: string;
-  rawLength: number;
-}
-
-function inspectBase64Token(raw: string): DecodedTokenPreview {
-  const trimmed = raw.trim();
-  if (!trimmed) return { validBase64: false, rawLength: 0 };
-  try {
-    const decoded = atob(trimmed.replace(/-/g, "+").replace(/_/g, "/"));
-    const json: unknown = JSON.parse(decoded);
-    if (json && typeof json === "object") {
-      const rec = json as Record<string, unknown>;
-      return {
-        validBase64: true,
-        roleId: typeof rec.roleId === "string" ? rec.roleId : undefined,
-        server:
-          typeof rec.server === "string"
-            ? rec.server
-            : typeof rec.serverId === "number"
-              ? `S${rec.serverId}`
-              : undefined,
-        rawLength: trimmed.length,
-      };
-    }
-  } catch {
-    // Non-JSON base64 or opaque game token string is also allowed
-  }
-  return { validBase64: false, rawLength: trimmed.length };
-}
-
-function parseUrlTokenSource(rawUrl: string): {
-  valid: boolean;
-  host?: string;
-  token?: string;
-  server?: string;
-  name?: string;
-  isInsecureHttp?: boolean;
-  canUseProxy?: boolean;
-  error?: string;
-} {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return { valid: false };
-  try {
-    const parsed = new URL(trimmed);
-    const token =
-      parsed.searchParams.get("token") ??
-      parsed.searchParams.get("roleToken") ??
-      parsed.searchParams.get("base64Token") ??
-      undefined;
-    const server =
-      parsed.searchParams.get("server") ??
-      parsed.searchParams.get("area") ??
-      undefined;
-    const name = parsed.searchParams.get("name") ?? undefined;
-    const proxyCheck = ImportUrlSchema.safeParse({ url: trimmed });
-    return {
-      valid: true,
-      host: parsed.host,
-      token,
-      server,
-      name,
-      isInsecureHttp: parsed.protocol === "http:",
-      canUseProxy: proxyCheck.success,
-    };
-  } catch {
-    return { valid: false, error: "请输入完整有效的 https:// 链接" };
-  }
-}
-
-function parseBatchLines(raw: string): {
-  valid: CreateRoleRequest[];
-  errors: string[];
-} {
-  const trimmed = raw.trim();
-  if (!trimmed) return { valid: [], errors: [] };
-
-  if (trimmed.startsWith("[")) {
-    try {
-      const arr: unknown = JSON.parse(trimmed);
-      if (!Array.isArray(arr)) {
-        return { valid: [], errors: ["JSON 根节点必须为数组"] };
-      }
-      const valid: CreateRoleRequest[] = [];
-      const errors: string[] = [];
-      arr.forEach((item, idx) => {
-        const res = CreateRoleRequestSchema.safeParse(item);
-        if (res.success) valid.push(res.data);
-        else
-          errors.push(
-            `第 ${idx + 1} 项：${res.error.issues[0]?.message ?? "格式无效"}`
-          );
-      });
-      return { valid, errors };
-    } catch {
-      return { valid: [], errors: ["JSON 解析失败，请检查语法"] };
-    }
-  }
-
-  const valid: CreateRoleRequest[] = [];
-  const errors: string[] = [];
-  trimmed.split(/\r?\n/).forEach((line, idx) => {
-    const clean = line.trim();
-    if (!clean || clean.startsWith("#")) return;
-    const parts = clean.split("|").map((p) => p.trim());
-    if (parts.length < 3) {
-      errors.push(`第 ${idx + 1} 行：请使用「角色名|区服|Token」格式`);
-      return;
-    }
-    const res = CreateRoleRequestSchema.safeParse({
-      name: parts[0],
-      server: parts[1],
-      rawToken: parts.slice(2).join("|"),
-      autoTaskEnabled: true,
-    });
-    if (res.success) valid.push(res.data);
-    else
-      errors.push(
-        `第 ${idx + 1} 行：${res.error.issues[0]?.message ?? "字段无效"}`
-      );
-  });
-  return { valid, errors };
-}
-
-interface PendingBinUpload {
-  id: string;
-  file: File;
-  roleId: string;
-  status: "pending" | "uploading" | "done" | "error" | "cancelled";
-  message?: string;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function guessRoleIdFromFilename(
-  filename: string,
-  roles: RoleSummary[]
-): string {
-  if (roles.length === 0) return "";
-  const stem = filename.replace(/\.bin$/i, "").toLowerCase();
-  const matched = roles.filter(
-    (role) =>
-      stem.includes(role.name.toLowerCase()) ||
-      (role.server.length >= 2 &&
-        stem.includes(role.server.toLowerCase()) &&
-        stem.includes(role.name.toLowerCase()))
-  );
-  return matched.length === 1 ? matched[0]!.id : "";
-}
-
 export function TokenImportCenterDialog({
   open,
   onOpenChange,
@@ -243,9 +114,11 @@ export function TokenImportCenterDialog({
   onWxImported,
 }: TokenImportCenterDialogProps) {
   const queryClient = useQueryClient();
+  const currentUserId = useAuthStore((s) => s.user?.id ?? "");
   const binsQuery = useBinFilesQuery();
   const uploadBinMutation = useUploadBinMutation();
   const binPreviewMutation = useBinImportPreviewMutation();
+  const binBatchPreviewMutation = useBinBatchPreviewMutation();
   const binConfirmMutation = useConfirmBinImportMutation();
   const binDefaultRoleSelectId = useId();
   const scannedRolesWithoutBin = binsQuery.data?.scannedRolesWithoutBin ?? [];
@@ -256,12 +129,21 @@ export function TokenImportCenterDialog({
   const [mode, setMode] = useState<ImportMode>(initialMode);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [okMessage, setOkMessage] = useState<string | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState<{
+    result: BatchImportRolesResponse;
+    options: WxImportFeedbackOptions;
+    retrying: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (open) {
+      if (initialMode !== "bin") {
+        invalidateBinPreview();
+      }
       setMode(initialMode);
       setErrorMessage(null);
       setOkMessage(null);
+      setRefreshWarning(null);
     }
   }, [open, initialMode]);
 
@@ -292,6 +174,107 @@ export function TokenImportCenterDialog({
   const [binPreviewFilename, setBinPreviewFilename] = useState("");
   const [binImportSelectedId, setBinImportSelectedId] = useState("");
   const [binImportTemplate, setBinImportTemplate] = useState("{server}-{name}");
+  const [binImportVariant, setBinImportVariant] = useState<"batch" | "single">("batch");
+  const [binBatchPreview, setBinBatchPreview] =
+    useState<BinBatchPreview | null>(null);
+  const [binBatchFilenames, setBinBatchFilenames] = useState<string[]>([]);
+  const [binBatchSelectedIds, setBinBatchSelectedIds] = useState<string[]>([]);
+  const [binPreviewExpiredFlag, setBinPreviewExpiredFlag] = useState(false);
+  const [binPreviewLoading, setBinPreviewLoading] =
+    useState<BinPreviewVariant | null>(null);
+  const binPreviewGuardRef = useRef<BinPreviewSessionGuard | null>(null);
+  if (!binPreviewGuardRef.current) {
+    binPreviewGuardRef.current = createBinPreviewSessionGuard({
+      open,
+      accountId: currentUserId,
+    });
+  }
+  // Synchronously reflect prop/account invalidations before any in-flight microtask resolves
+  binPreviewGuardRef.current.setAccountId(currentUserId);
+  binPreviewGuardRef.current.setOpen(open);
+
+  const clearBinPreviewState = () => {
+    setBinPreviewLoading(null);
+    setBinImportPreview(null);
+    setBinImportSelectedId("");
+    setBinPreviewFilename("");
+    setBinBatchPreview(null);
+    setBinBatchFilenames([]);
+    setBinBatchSelectedIds([]);
+    setBinPreviewExpiredFlag(false);
+  };
+
+  const invalidateBinPreview = () => {
+    binPreviewGuardRef.current?.invalidate();
+    clearBinPreviewState();
+  };
+
+  const handleModeChange = (next: ImportMode) => {
+    if (next !== "bin") {
+      invalidateBinPreview();
+    }
+    setMode(next);
+    setErrorMessage(null);
+    setOkMessage(null);
+    setRefreshWarning(null);
+  };
+
+  // Clear temporary BIN preview tokens whenever user account changes or dialog closes (including parent-controlled close)
+  useEffect(() => {
+    const guard = binPreviewGuardRef.current;
+    if (!guard) return;
+    if (open) {
+      guard.setOpen(true);
+    } else {
+      guard.setOpen(false);
+      clearBinPreviewState();
+      setErrorMessage(null);
+      setOkMessage(null);
+      setRefreshWarning(null);
+    }
+    return () => {
+      guard.setOpen(false);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    binPreviewGuardRef.current?.setAccountId(currentUserId);
+    clearBinPreviewState();
+  }, [currentUserId]);
+
+  const activeBinPreviewExpiresAt =
+    binBatchPreview?.expiresAt ?? binImportPreview?.expiresAt ?? null;
+
+  useEffect(() => {
+    if (!activeBinPreviewExpiresAt) {
+      setBinPreviewExpiredFlag(false);
+      return;
+    }
+    const remaining = Date.parse(activeBinPreviewExpiresAt) - Date.now();
+    if (remaining <= 0) {
+      setBinPreviewExpiredFlag(true);
+      setBinBatchPreview(null);
+      setBinBatchFilenames([]);
+      setBinBatchSelectedIds([]);
+      setBinImportPreview(null);
+      setBinImportSelectedId("");
+      setBinPreviewFilename("");
+      setErrorMessage("当前 BIN 预检凭证已过期，已清空旧确认，请重新选择文件预检。");
+      return;
+    }
+    setBinPreviewExpiredFlag(false);
+    const timer = window.setTimeout(() => {
+      setBinPreviewExpiredFlag(true);
+      setBinBatchPreview(null);
+      setBinBatchFilenames([]);
+      setBinBatchSelectedIds([]);
+      setBinImportPreview(null);
+      setBinImportSelectedId("");
+      setBinPreviewFilename("");
+      setErrorMessage("当前 BIN 预检凭证已过期，已清空旧确认，请重新选择文件预检。");
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [activeBinPreviewExpiresAt]);
 
   // Batch text/JSON state
   const [batchText, setBatchText] = useState("");
@@ -423,6 +406,7 @@ export function TokenImportCenterDialog({
       || selectedWxIds.length === 0 || wxImporting) return;
     setErrorMessage(null);
     setOkMessage(null);
+    setRefreshWarning(null);
     const parsed = ScanImportSchema.safeParse({
       ids: selectedWxIds,
       template: wxNameTemplate,
@@ -436,56 +420,31 @@ export function TokenImportCenterDialog({
 
     setWxImporting(true);
     try {
-      const res = await apiFetch<BatchImportRolesResponse>(
-        `/api/v1/wechat-proxy/${encodeURIComponent(scanSession.scanId)}/import`,
-        {
-          method: "POST",
-          body: JSON.stringify(parsed.data),
-        }
-      );
-
-      let refreshFailed = false;
-      let refreshError: string | undefined;
-      try {
-        await Promise.all([
-          queryClient.refetchQueries({ queryKey: queryKeys.roles }),
-          queryClient.refetchQueries({ queryKey: queryKeys.bins }),
-        ]);
-        void queryClient.invalidateQueries({ queryKey: ["game"] });
-      } catch (refreshErr) {
-        refreshFailed = true;
-        refreshError =
-          refreshErr instanceof ApiClientError
-            ? refreshErr.message
-            : refreshErr instanceof Error
-              ? refreshErr.message
-              : "列表同步异常";
-      }
+      const { response: res, feedbackOptions } =
+        await runWxScanImportAndRefresh({
+          queryClient,
+          scanId: scanSession.scanId,
+          payload: parsed.data,
+        });
 
       if (signal.aborted) return;
-
-      const freshBins = queryClient.getQueryData<z.infer<typeof BinListSchema>>(
-        queryKeys.bins
-      );
-      const missingBinCount =
-        !refreshFailed && freshBins
-          ? freshBins.scannedRolesWithoutBin.length
-          : undefined;
 
       setScanSession(null);
       setScanStatus("idle");
       setWxRoles([]);
       setSelectedWxIds([]);
-      setOkMessage(
-        refreshFailed
-          ? `微信授权导入已保存（新增 ${res.importedCount} 个，跳过 ${res.skippedCount} 个），但角色或 BIN 列表刷新失败，请手动刷新。`
-          : `微信授权导入完成：新增 ${res.importedCount} 个角色，跳过 ${res.skippedCount} 个重复项。`
-      );
-      onWxImported?.(res, {
-        missingBinCount,
-        refreshFailed,
-        refreshError,
-      });
+      if (feedbackOptions.refreshFailed) {
+        setOkMessage(null);
+        setRefreshWarning({
+          result: res,
+          options: feedbackOptions,
+          retrying: false,
+        });
+      } else {
+        setRefreshWarning(null);
+        setOkMessage(formatWxImportFeedback(res, feedbackOptions));
+      }
+      onWxImported?.(res, feedbackOptions);
       onOpenChange(false);
     } catch (err) {
       if (signal.aborted) return;
@@ -772,8 +731,8 @@ export function TokenImportCenterDialog({
     if (!file) return;
     setErrorMessage(null);
     setOkMessage(null);
-    setBinImportPreview(null);
-    setBinImportSelectedId("");
+    setRefreshWarning(null);
+    invalidateBinPreview();
     if (file.size === 0) {
       setErrorMessage("不允许选择空 .bin 文件。");
       return;
@@ -787,16 +746,124 @@ export function TokenImportCenterDialog({
       setErrorMessage("文件名必须以 .bin 结尾且不含非法路径字符。");
       return;
     }
+    const ticket = binPreviewGuardRef.current?.begin("single");
+    if (!ticket) return;
+    setBinPreviewLoading("single");
     try {
-      const preview = await binPreviewMutation.mutateAsync(file);
+      const preview = await binPreviewMutation.mutateAsync({
+        file,
+        signal: ticket.signal,
+      });
+      if (!binPreviewGuardRef.current?.isCurrent(ticket)) return;
+      setBinPreviewLoading(null);
       setBinImportPreview(preview);
       setBinPreviewFilename(file.name);
       setBinImportSelectedId(preview.items.length === 1 ? preview.items[0]!.id : "");
     } catch (error) {
+      if (!binPreviewGuardRef.current?.isCurrent(ticket)) return;
+      setBinPreviewLoading(null);
       setErrorMessage(
         error instanceof ApiClientError
           ? error.message
           : "解析 .bin 候选角色失败，请确认已在当前会话完成同账号微信扫码授权。"
+      );
+    }
+  };
+
+  const handleBinBatchFilesChange = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (files.length === 0) return;
+    setErrorMessage(null);
+    setOkMessage(null);
+    setRefreshWarning(null);
+    invalidateBinPreview();
+
+    const validated = validateBinBatchPreviewFiles(files);
+    if (!validated.ok) {
+      setErrorMessage(validated.error);
+      return;
+    }
+
+    const ticket = binPreviewGuardRef.current?.begin("batch");
+    if (!ticket) return;
+    setBinPreviewLoading("batch");
+    try {
+      const preview = await binBatchPreviewMutation.mutateAsync({
+        files: validated.files,
+        signal: ticket.signal,
+      });
+      if (!binPreviewGuardRef.current?.isCurrent(ticket)) return;
+      setBinPreviewLoading(null);
+      setBinBatchPreview(preview);
+      setBinBatchFilenames(validated.files.map((f) => f.name));
+      setBinBatchSelectedIds(preview.items.map((item) => item.id));
+    } catch (error) {
+      if (!binPreviewGuardRef.current?.isCurrent(ticket)) return;
+      setBinPreviewLoading(null);
+      setErrorMessage(
+        error instanceof ApiClientError
+          ? error.message
+          : "批量预检 .bin 候选角色失败，请确认已完成同账号直连微信扫码授权。"
+      );
+    }
+  };
+
+  const handleToggleBinBatchRoleId = (roleId: string) => {
+    setBinBatchSelectedIds((prev) =>
+      prev.includes(roleId)
+        ? prev.filter((id) => id !== roleId)
+        : [...prev, roleId]
+    );
+  };
+
+  const handleConfirmBinBatchImport = async () => {
+    if (!binBatchPreview || binConfirmMutation.isPending) return;
+    setErrorMessage(null);
+    setOkMessage(null);
+    setRefreshWarning(null);
+    const built = buildBinBatchImportPayload({
+      preview: binBatchPreview,
+      selectedIds: binBatchSelectedIds,
+      template: binImportTemplate,
+    });
+    if (!built.ok) {
+      if (isBinPreviewExpired(binBatchPreview.expiresAt)) {
+        setBinBatchPreview(null);
+        setBinBatchSelectedIds([]);
+        setBinPreviewExpiredFlag(true);
+      }
+      setErrorMessage(built.error);
+      return;
+    }
+    try {
+      const res = await binConfirmMutation.mutateAsync(built.payload);
+      invalidateBinPreview();
+      const refresh = await refreshRolesAndBins(queryClient);
+      const binFeedbackOptions = buildImportFeedbackOptions({
+        source: "bin_import",
+        result: res,
+        refresh,
+      });
+      if (binFeedbackOptions.refreshFailed) {
+        setOkMessage(null);
+        setRefreshWarning({
+          result: res,
+          options: binFeedbackOptions,
+          retrying: false,
+        });
+      } else {
+        setRefreshWarning(null);
+        setOkMessage(formatWxImportFeedback(res, binFeedbackOptions));
+      }
+      onWxImported?.(res, binFeedbackOptions);
+    } catch (error) {
+      setErrorMessage(
+        error instanceof ApiClientError
+          ? error.message
+          : "确认批量导入 BIN 角色失败，请重新预检后再试。"
       );
     }
   };
@@ -807,6 +874,7 @@ export function TokenImportCenterDialog({
     }
     setErrorMessage(null);
     setOkMessage(null);
+    setRefreshWarning(null);
     const parsed = ScanImportSchema.safeParse({
       ids: [binImportSelectedId],
       template: binImportTemplate,
@@ -823,13 +891,25 @@ export function TokenImportCenterDialog({
         ids: parsed.data.ids,
         template: parsed.data.template,
       });
-      setBinImportPreview(null);
-      setBinImportSelectedId("");
-      setBinPreviewFilename("");
-      setOkMessage(
-        `BIN 角色导入完成：新增 ${res.importedCount} 个角色，跳过 ${res.skippedCount} 个已有角色（重复角色已自动补存缺失 BIN）。`
-      );
-      onWxImported?.(res);
+      invalidateBinPreview();
+      const refresh = await refreshRolesAndBins(queryClient);
+      const binFeedbackOptions = buildImportFeedbackOptions({
+        source: "bin_import",
+        result: res,
+        refresh,
+      });
+      if (binFeedbackOptions.refreshFailed) {
+        setOkMessage(null);
+        setRefreshWarning({
+          result: res,
+          options: binFeedbackOptions,
+          retrying: false,
+        });
+      } else {
+        setRefreshWarning(null);
+        setOkMessage(formatWxImportFeedback(res, binFeedbackOptions));
+      }
+      onWxImported?.(res, binFeedbackOptions);
     } catch (error) {
       setErrorMessage(
         error instanceof ApiClientError
@@ -839,13 +919,39 @@ export function TokenImportCenterDialog({
     }
   };
 
+  const handleRetryDialogRefresh = async () => {
+    if (!refreshWarning || refreshWarning.retrying) return;
+    const current = refreshWarning;
+    setRefreshWarning({ ...current, retrying: true });
+    const refresh = await refreshRolesAndBins(queryClient);
+    const nextOptions = buildImportFeedbackOptions({
+      source: current.options.source ?? "wx_scan",
+      result: current.result,
+      refresh,
+    });
+    if (nextOptions.refreshFailed) {
+      setRefreshWarning({
+        result: current.result,
+        options: nextOptions,
+        retrying: false,
+      });
+    } else {
+      setRefreshWarning(null);
+      setOkMessage(formatWxImportFeedback(current.result, nextOptions));
+    }
+    onWxImported?.(current.result, nextOptions);
+  };
+
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
         if (!next) {
+          binPreviewGuardRef.current?.setOpen(false);
+          clearBinPreviewState();
           setErrorMessage(null);
           setOkMessage(null);
+          setRefreshWarning(null);
         }
         onOpenChange(next);
       }}
@@ -856,11 +962,7 @@ export function TokenImportCenterDialog({
       <div className="space-y-5">
         <Tabs<ImportMode>
           value={mode}
-          onValueChange={(next) => {
-            setMode(next);
-            setErrorMessage(null);
-            setOkMessage(null);
-          }}
+          onValueChange={handleModeChange}
           className="w-full"
           items={[
             { value: "manual", label: "手动输入" },
@@ -872,6 +974,27 @@ export function TokenImportCenterDialog({
         />
 
         {errorMessage && <Alert tone="danger">{errorMessage}</Alert>}
+        {refreshWarning && (
+          <Alert tone="warn">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {formatWxImportFeedback(
+                  refreshWarning.result,
+                  refreshWarning.options
+                )}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={refreshWarning.retrying}
+                onClick={() => void handleRetryDialogRefresh()}
+              >
+                {refreshWarning.retrying ? "刷新中..." : "立即刷新"}
+              </Button>
+            </div>
+          </Alert>
+        )}
         {okMessage && <Alert tone="ok">{okMessage}</Alert>}
 
         {mode === "manual" && (
@@ -1054,6 +1177,9 @@ export function TokenImportCenterDialog({
               <Tabs<"warehouse" | "import">
                 value={binSubMode}
                 onValueChange={(next) => {
+                  if (next !== "import") {
+                    invalidateBinPreview();
+                  }
                   setBinSubMode(next);
                   setErrorMessage(null);
                   setOkMessage(null);
@@ -1067,19 +1193,19 @@ export function TokenImportCenterDialog({
 
             {binSubMode === "import" ? (
               <div className="space-y-4">
-                <Alert tone="info" title="本地 .bin 候选角色预览与导入（需同账号扫码授权）">
+                <Alert tone="info" title="本地 .bin 候选角色预览与导入（需同账号直连扫码授权）">
                   <div className="space-y-1.5">
                     <p>
-                      请先在「微信扫码」页完成同一账号的扫码确认（暂不点导入），再回到此处上传{" "}
+                      请先在「微信扫码」页完成同一账号的直连扫码确认（暂不点导入），再回到此处上传{" "}
                       <code className="font-mono">.bin</code>{" "}
-                      文件解析候选角色并确认导入与关联。当前不支持无扫码独立登录导入。
+                      文件预检候选角色并多选确认导入。当前不支持无扫码独立登录导入。
                     </p>
                     <div>
                       <Button
                         type="button"
                         size="sm"
                         variant="secondary"
-                        onClick={() => setMode("wxqrcode")}
+                        onClick={() => handleModeChange("wxqrcode")}
                       >
                         <QrCode className="h-3.5 w-3.5" />
                         去微信扫码授权
@@ -1088,117 +1214,332 @@ export function TokenImportCenterDialog({
                   </div>
                 </Alert>
 
-                <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-[var(--border-strong)] bg-[var(--surface-fill)]/50 px-4 py-6 text-center transition-colors hover:bg-[var(--surface-fill)]">
-                  <FileArchive className="h-6 w-6 text-[var(--accent-primary)]" />
-                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                    {binPreviewMutation.isPending
-                      ? "正在核验并解析 .bin 候选角色..."
-                      : binPreviewFilename
-                        ? `重新选择 .bin（当前：${binPreviewFilename}）`
-                        : "选择单个 .bin 文件预览候选角色"}
-                  </div>
-                  <div className="text-[12px] text-[var(--ink-secondary)]">
-                    单文件上限 16 MiB；预览阶段不持久化文件，确认后自动创建或补存缺失 BIN
-                  </div>
-                  <input
-                    type="file"
-                    accept=".bin"
-                    disabled={binPreviewMutation.isPending || binConfirmMutation.isPending}
-                    onChange={(e) => void handleBinImportFileChange(e)}
-                    className="sr-only"
-                  />
-                </label>
+                <Tabs<"batch" | "single">
+                  value={binImportVariant}
+                  onValueChange={(next) => {
+                    invalidateBinPreview();
+                    setBinImportVariant(next);
+                    setErrorMessage(null);
+                    setOkMessage(null);
+                  }}
+                  items={[
+                    { value: "batch", label: `批量预检（1–${BIN_PREVIEW_FILES} 件）` },
+                    { value: "single", label: "单文件预检（16 MiB）" },
+                  ]}
+                />
 
-                {binImportPreview && (
-                  <div className="space-y-3 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                      <span className="font-semibold text-[var(--ink-primary)]">
-                        已核验候选角色（请选择 1 项导入）
-                      </span>
-                      <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        凭证有效至 {new Date(binImportPreview.expiresAt).toLocaleTimeString()}
-                      </span>
-                    </div>
-
-                    {binImportPreview.items.length === 0 ? (
-                      <div className="py-3 text-center text-[12px] text-[var(--ink-muted)]">
-                        该 .bin 未匹配到当前已授权账号下的候选角色。
+                {binImportVariant === "batch" ? (
+                  <>
+                    <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-[var(--border-strong)] bg-[var(--surface-fill)]/50 px-4 py-6 text-center transition-colors hover:bg-[var(--surface-fill)]">
+                      <FileArchive className="h-6 w-6 text-[var(--accent-primary)]" />
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                        {binPreviewLoading === "batch"
+                          ? "正在批量预检 .bin 文件与角色身份..."
+                          : "选择 1–50 个 .bin 文件批量预检"}
                       </div>
-                    ) : (
-                      <div className="divide-y divide-[var(--border-subtle)] rounded-[10px] border border-[var(--border-subtle)]">
-                        {binImportPreview.items.map((item) => (
-                          <label
-                            key={item.id}
-                            className={`flex items-center justify-between gap-2 px-3 py-2.5 text-[13px] cursor-pointer ${
-                              binImportSelectedId === item.id
-                                ? "bg-[var(--accent-primary-soft)]/40"
-                                : "hover:bg-[var(--surface-fill)]/50"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <input
-                                type="radio"
-                                name="bin-import-candidate"
-                                checked={binImportSelectedId === item.id}
-                                onChange={() => setBinImportSelectedId(item.id)}
-                                className="accent-[var(--accent-primary)]"
-                              />
-                              <Badge tone="accent" className="font-mono text-[11px]">
-                                {item.server}
-                                {item.slot !== undefined
-                                  ? item.slot === 0
-                                    ? " · 基础位"
-                                    : ` · 分号 ${item.slot}`
-                                  : ""}
-                              </Badge>
-                              <span className="truncate font-medium text-[var(--ink-primary)]">
-                                {item.name}
-                              </span>
-                              <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                                ID {item.id}
-                              </span>
-                            </div>
-                            <span className="shrink-0 font-mono text-[12px] text-[var(--ink-secondary)] tabular-nums">
-                              战力 {formatWxRolePower(item.power)}
+                      <div className="text-[12px] text-[var(--ink-secondary)]">
+                        单文件上限 {Math.round(BIN_PREVIEW_FILE_BYTES / (1024 * 1024))} MiB，合计上限{" "}
+                        {Math.round(BIN_MAX_BYTES / (1024 * 1024))} MiB；新预检会自动替换旧预检
+                      </div>
+                      <input
+                        type="file"
+                        accept=".bin"
+                        multiple
+                        disabled={
+                          binPreviewLoading === "batch" ||
+                          binConfirmMutation.isPending
+                        }
+                        onChange={(e) => void handleBinBatchFilesChange(e)}
+                        className="sr-only"
+                      />
+                    </label>
+
+                    {binBatchPreview && (
+                      <div className="space-y-3 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-[var(--ink-primary)]">
+                              批量预检结果（共 {binBatchPreview.files.length} 件，可导入{" "}
+                              {binBatchPreview.items.length} 个角色）
                             </span>
+                            {binBatchPreview.uploadToken === null && (
+                              <Badge tone="warn">无可导入候选</Badge>
+                            )}
+                          </div>
+                          <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                            凭证有效至 {new Date(binBatchPreview.expiresAt).toLocaleTimeString()}
+                          </span>
+                        </div>
+
+                        {binBatchPreview.items.length > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-secondary)]">
+                            <span>
+                              已选 {binBatchSelectedIds.length} / {binBatchPreview.items.length} 个可导入角色
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[var(--accent-primary)] hover:underline"
+                                onClick={() =>
+                                  setBinBatchSelectedIds(
+                                    binBatchPreview.items.map((item) => item.id)
+                                  )
+                                }
+                              >
+                                全选可导入
+                              </button>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                                onClick={() => setBinBatchSelectedIds([])}
+                              >
+                                清空选择
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="max-h-64 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[10px] border border-[var(--border-subtle)]">
+                          {binBatchPreview.files.map((entry) => {
+                            const filename =
+                              binBatchFilenames[entry.index] ??
+                              `文件 #${entry.index + 1}`;
+                            const statusMeta = describeBinPreviewFileStatus(
+                              entry,
+                              binBatchFilenames
+                            );
+                            const matchedRole =
+                              entry.status === "ready"
+                                ? binBatchPreview.items.find(
+                                    (item) => item.id === entry.roleId
+                                  )
+                                : undefined;
+                            const isChecked =
+                              entry.status === "ready" &&
+                              binBatchSelectedIds.includes(entry.roleId);
+                            return (
+                              <div
+                                key={`${entry.index}-${filename}`}
+                                className={`flex flex-wrap items-start justify-between gap-2 px-3 py-2.5 text-[12px] ${
+                                  isChecked
+                                    ? "bg-[var(--accent-primary-soft)]/35"
+                                    : ""
+                                }`}
+                              >
+                                <div className="flex min-w-0 flex-1 items-start gap-2">
+                                  {entry.status === "ready" ? (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`选择导入 ${filename}`}
+                                      checked={isChecked}
+                                      onChange={() =>
+                                        handleToggleBinBatchRoleId(entry.roleId)
+                                      }
+                                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent-primary)]"
+                                    />
+                                  ) : (
+                                    <span
+                                      className="mt-0.5 inline-block h-4 w-4 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <div className="min-w-0 space-y-0.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="truncate font-mono text-[12px] font-medium text-[var(--ink-primary)]">
+                                        {filename}
+                                      </span>
+                                      <Badge tone={statusMeta.tone} className="text-[10px]">
+                                        {statusMeta.label}
+                                      </Badge>
+                                      {matchedRole && (
+                                        <Badge tone="accent" className="font-mono text-[10px]">
+                                          {matchedRole.server}
+                                          {matchedRole.slot !== undefined
+                                            ? matchedRole.slot === 0
+                                              ? " · 基础位"
+                                              : ` · 分号 ${matchedRole.slot}`
+                                            : ""}
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    {matchedRole ? (
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
+                                        <span className="font-medium text-[var(--ink-primary)]">
+                                          {matchedRole.name}
+                                        </span>
+                                        <span className="font-mono text-[var(--ink-muted)]">
+                                          ID {matchedRole.id}
+                                        </span>
+                                        <span className="font-mono">
+                                          战力 {formatWxRolePower(matchedRole.power)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <p className="text-[11px] text-[var(--ink-secondary)]">
+                                        {statusMeta.description}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-[12px] font-medium text-[var(--ink-primary)]">
+                            角色命名模板
                           </label>
-                        ))}
+                          <Input
+                            value={binImportTemplate}
+                            onChange={(e) => setBinImportTemplate(e.target.value)}
+                            placeholder="{server}-{name}"
+                            className="h-9 font-mono text-[12px]"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={binConfirmMutation.isPending}
+                            onClick={() => invalidateBinPreview()}
+                          >
+                            清空预检
+                          </Button>
+                          <Button
+                            type="button"
+                            disabled={
+                              binBatchPreview.uploadToken === null ||
+                              binBatchSelectedIds.length === 0 ||
+                              binPreviewExpiredFlag ||
+                              binConfirmMutation.isPending
+                            }
+                            onClick={() => void handleConfirmBinBatchImport()}
+                          >
+                            {binConfirmMutation.isPending
+                              ? "导入关联中..."
+                              : `确认导入已选（${binBatchSelectedIds.length}）`}
+                          </Button>
+                        </div>
                       </div>
                     )}
-
-                    <div className="space-y-1.5">
-                      <label className="text-[12px] font-medium text-[var(--ink-primary)]">
-                        角色命名模板
-                      </label>
-                      <Input
-                        value={binImportTemplate}
-                        onChange={(e) => setBinImportTemplate(e.target.value)}
-                        placeholder="{server}-{name}"
-                        className="h-9 font-mono text-[12px]"
+                  </>
+                ) : (
+                  <>
+                    <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-[14px] border border-dashed border-[var(--border-strong)] bg-[var(--surface-fill)]/50 px-4 py-6 text-center transition-colors hover:bg-[var(--surface-fill)]">
+                      <FileArchive className="h-6 w-6 text-[var(--accent-primary)]" />
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                        {binPreviewLoading === "single"
+                          ? "正在核验并解析 .bin 候选角色..."
+                          : binPreviewFilename
+                            ? `重新选择 .bin（当前：${binPreviewFilename}）`
+                            : "选择单个 .bin 文件预览候选角色"}
+                      </div>
+                      <div className="text-[12px] text-[var(--ink-secondary)]">
+                        单文件上限 16 MiB；预览阶段不持久化文件，确认后自动创建或补存缺失 BIN
+                      </div>
+                      <input
+                        type="file"
+                        accept=".bin"
+                        disabled={
+                          binPreviewLoading === "single" ||
+                          binConfirmMutation.isPending
+                        }
+                        onChange={(e) => void handleBinImportFileChange(e)}
+                        className="sr-only"
                       />
-                    </div>
+                    </label>
 
-                    <div className="flex justify-end gap-2">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={binConfirmMutation.isPending}
-                        onClick={() => {
-                          setBinImportPreview(null);
-                          setBinImportSelectedId("");
-                        }}
-                      >
-                        取消预览
-                      </Button>
-                      <Button
-                        type="button"
-                        disabled={!binImportSelectedId || binConfirmMutation.isPending}
-                        onClick={() => void handleConfirmBinImport()}
-                      >
-                        {binConfirmMutation.isPending ? "导入关联中..." : "确认导入并关联 BIN"}
-                      </Button>
-                    </div>
-                  </div>
+                    {binImportPreview && (
+                      <div className="space-y-3 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          <span className="font-semibold text-[var(--ink-primary)]">
+                            已核验候选角色（请选择 1 项导入）
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                            凭证有效至 {new Date(binImportPreview.expiresAt).toLocaleTimeString()}
+                          </span>
+                        </div>
+
+                        {binImportPreview.items.length === 0 ? (
+                          <div className="py-3 text-center text-[12px] text-[var(--ink-muted)]">
+                            该 .bin 未匹配到当前已授权账号下的候选角色。
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-[var(--border-subtle)] rounded-[10px] border border-[var(--border-subtle)]">
+                            {binImportPreview.items.map((item) => (
+                              <label
+                                key={item.id}
+                                className={`flex items-center justify-between gap-2 px-3 py-2.5 text-[13px] cursor-pointer ${
+                                  binImportSelectedId === item.id
+                                    ? "bg-[var(--accent-primary-soft)]/40"
+                                    : "hover:bg-[var(--surface-fill)]/50"
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="radio"
+                                    name="bin-import-candidate"
+                                    checked={binImportSelectedId === item.id}
+                                    onChange={() => setBinImportSelectedId(item.id)}
+                                    className="accent-[var(--accent-primary)]"
+                                  />
+                                  <Badge tone="accent" className="font-mono text-[11px]">
+                                    {item.server}
+                                    {item.slot !== undefined
+                                      ? item.slot === 0
+                                        ? " · 基础位"
+                                        : ` · 分号 ${item.slot}`
+                                      : ""}
+                                  </Badge>
+                                  <span className="truncate font-medium text-[var(--ink-primary)]">
+                                    {item.name}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                                    ID {item.id}
+                                  </span>
+                                </div>
+                                <span className="shrink-0 font-mono text-[12px] text-[var(--ink-secondary)] tabular-nums">
+                                  战力 {formatWxRolePower(item.power)}
+                                </span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <label className="text-[12px] font-medium text-[var(--ink-primary)]">
+                            角色命名模板
+                          </label>
+                          <Input
+                            value={binImportTemplate}
+                            onChange={(e) => setBinImportTemplate(e.target.value)}
+                            placeholder="{server}-{name}"
+                            className="h-9 font-mono text-[12px]"
+                          />
+                        </div>
+
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={binConfirmMutation.isPending}
+                            onClick={() => invalidateBinPreview()}
+                          >
+                            取消预览
+                          </Button>
+                          <Button
+                            type="button"
+                            disabled={!binImportSelectedId || binConfirmMutation.isPending}
+                            onClick={() => void handleConfirmBinImport()}
+                          >
+                            {binConfirmMutation.isPending ? "导入关联中..." : "确认导入并关联 BIN"}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             ) : (
@@ -1427,7 +1768,7 @@ export function TokenImportCenterDialog({
         {mode === "wxqrcode" && (
           <div className="space-y-4">
             <Alert tone="info">
-              微信直连扫码会自动保存并关联对应角色的登录 BIN，支持同区最多 3 个分号独立展示与导入；重复扫码会自动识别已改名角色并补存缺失文件。如个别外部代理或历史角色仍缺少启动文件，导入后可在「BIN 仓库」补传或重新扫码补存。
+              微信直连扫码会自动保存并关联对应角色的登录 BIN，支持同区最多 3 个分号独立展示与导入。仅当服务端启用微信直连且重新扫码提交已核验身份、H5 就绪的同一角色时，才会跳过重复建角并同步更新其加密游戏凭证（保留原角色编号、自定义名称、任务设置与资源基线，同时补存缺失 BIN）；外部代理或未核验路径仅跳过重复建角而不会更新凭证。仅打开二维码、查状态、导 BIN 或切服不会触发凭证更新。
             </Alert>
             <div className="flex flex-col items-center gap-3 rounded-[14px] bg-[var(--surface-fill)]/60 p-6 text-center">
               {scanSession && scanStatus === "pending" ? (

@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Users } from "lucide-react";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Panel";
 import { fetchRanking } from "@/features/game/api";
 import {
   buildRankingScopeKey,
   createEmptyRankingQueryState,
   createRankingQueryController,
+  formatPowerCompact,
   formatPowerDisplay,
   formatTowerProgress,
   type RankingQueryController,
@@ -68,32 +68,74 @@ export function ClubTowerProgressSection({
       ? state.data
       : null;
 
+  const matchedCount = data
+    ? data.items.filter((row) => row.progress !== null).length
+    : 0;
+  const topProgressLabel =
+    data?.items[0]?.progress ? formatTowerProgress(data.items[0].progress) : "—";
+
   const content = (
-    <div className="min-w-0 max-w-full space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2 text-[14px] font-semibold text-[var(--ink-primary)]">
-            <Users className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
-            <span>本俱乐部怪异塔推进榜</span>
+    <div className="min-w-0 max-w-full space-y-[14px]">
+      {/* 1:1 Monster weird-tower-club-hero */}
+      <div className="relative overflow-hidden rounded-[16px] border border-white/20 bg-gradient-to-r from-[var(--accent-hero-from)] via-[var(--accent-hero-via)] to-[var(--accent-hero-to)] p-[18px] text-white shadow-[0_12px_28px_rgba(20,87,64,0.16)]">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold tracking-[0.16em] text-white/70 uppercase">
+              CLUB TOWER REPORT
+            </div>
+            <h3 className="m-0 mt-1 text-[20px] font-bold tracking-[-0.02em] text-white">
+              {data ? (data.clubName ?? "未命名俱乐部") : "本俱乐部怪异塔推进榜"}
+            </h3>
+            <p className="m-0 mt-1 text-[11px] text-white/75">
+              {data
+                ? `俱乐部 ID ${data.clubId} · 核对时间：${formatShanghaiDateTime(data.checkedAt)}`
+                : "查询将连接游戏服并可能顶号；仅主动点击时读取本俱乐部名册与推进成绩。"}
+            </p>
           </div>
-          <p className="text-[11px] leading-4 text-[var(--ink-muted)]">
-            查询将连接游戏服并可能顶号；仅主动点击时读取本俱乐部名册与推进成绩，不触发挑战、合成、领奖或任务设置变更。
-          </p>
+
+          <button
+            type="button"
+            disabled={state.status === "loading"}
+            onClick={handleQuery}
+            className="inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-[9px] border border-white/55 bg-white/10 px-3 text-[12px] font-semibold text-white backdrop-blur-xs transition-colors hover:border-white hover:bg-white/20 disabled:opacity-45 cursor-pointer"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${state.status === "loading" ? "animate-spin" : ""}`}
+            />
+            <span>
+              {state.status === "loading" ? "查询中..." : "查询俱乐部推进"}
+            </span>
+          </button>
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          variant="secondary"
-          disabled={state.status === "loading"}
-          onClick={handleQuery}
-          className="shrink-0"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${state.status === "loading" ? "animate-spin" : ""}`}
-          />
-          {state.status === "loading" ? "查询中..." : "查询俱乐部推进"}
-        </Button>
+        {data && (
+          <div className="mt-[16px] grid grid-cols-2 gap-[10px] sm:grid-cols-4">
+            <div className="rounded-[12px] border border-white/25 bg-white/12 px-3 py-2.5 backdrop-blur-xs">
+              <div className="text-[10px] text-white/70">名册成员</div>
+              <div className="mt-0.5 font-mono text-[16px] font-bold text-white tabular-nums">
+                {data.items.length} 人
+              </div>
+            </div>
+            <div className="rounded-[12px] border border-white/25 bg-white/12 px-3 py-2.5 backdrop-blur-xs">
+              <div className="text-[10px] text-white/70">已匹配成绩</div>
+              <div className="mt-0.5 font-mono text-[16px] font-bold text-white tabular-nums">
+                {matchedCount} 人
+              </div>
+            </div>
+            <div className="rounded-[12px] border border-white/25 bg-white/12 px-3 py-2.5 backdrop-blur-xs">
+              <div className="text-[10px] text-white/70">最高推进</div>
+              <div className="mt-0.5 truncate font-mono text-[13px] font-bold text-white tabular-nums">
+                {topProgressLabel}
+              </div>
+            </div>
+            <div className="rounded-[12px] border border-white/25 bg-white/12 px-3 py-2.5 backdrop-blur-xs">
+              <div className="text-[10px] text-white/70">未匹配记录</div>
+              <div className="mt-0.5 font-mono text-[16px] font-bold text-white tabular-nums">
+                {data.unmatchedCount} 条
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {state.status === "error" && state.error && (
@@ -101,37 +143,19 @@ export function ClubTowerProgressSection({
       )}
 
       {state.status === "loading" && (
-        <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-5 text-center text-[12px] text-[var(--ink-muted)]">
+        <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-[12px] text-[var(--ink-muted)]">
           正在连接游戏服核对本俱乐部名册与怪异塔推进...
         </div>
       )}
 
       {state.status === "idle" && (
-        <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-5 text-center text-[12px] text-[var(--ink-secondary)]">
+        <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-[12px] text-[var(--ink-muted)]">
           尚未查询。点击「查询俱乐部推进」按服务端顺序查看当前名册成员进度（0 表示第 1 章第 1 层，42 表示第 5 章第 3 层；无匹配成绩不推断未参与）。
         </div>
       )}
 
       {data && (
-        <div className="space-y-2.5">
-          {/* Club Metadata Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-3 py-2 text-[12px]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-semibold text-[var(--ink-primary)]">
-                {data.clubName ?? "未命名俱乐部"}
-              </span>
-              <Badge tone="neutral" className="font-mono tabular-nums">
-                俱乐部 ID {data.clubId}
-              </Badge>
-              <Badge tone="accent" className="font-mono tabular-nums">
-                名册 {data.items.length} 人
-              </Badge>
-            </div>
-            <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-              核对时间：{formatShanghaiDateTime(data.checkedAt)}
-            </span>
-          </div>
-
+        <div className="space-y-3">
           {data.unmatchedCount > 0 && (
             <Alert tone="info">
               另有 {data.unmatchedCount} 条怪异塔成绩未匹配当前俱乐部名册，已仅作数量提示，未把未知人员补入当前团名单。
@@ -139,80 +163,103 @@ export function ClubTowerProgressSection({
           )}
 
           {data.items.length === 0 ? (
-            <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-5 text-center text-[12px] text-[var(--ink-muted)]">
+            <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-[12px] text-[var(--ink-muted)]">
               当前俱乐部名册为空（0 人）。
             </div>
           ) : (
-            <div
-              tabIndex={0}
-              role="region"
-              aria-label="本俱乐部怪异塔推进列表"
-              className="max-h-80 overflow-auto rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-panel)]"
-            >
-              <table className="w-full min-w-[540px] border-collapse text-left text-[12px]">
-                <thead className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[11px] text-[var(--ink-muted)]">
-                  <tr>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      序号
-                    </th>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      成员（ID）
-                    </th>
-                    <th scope="col" className="px-3 py-2 font-medium">
-                      区服
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">
-                      战力
-                    </th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">
-                      怪异塔进度
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {data.items.map((row, index) => (
-                    <tr
-                      key={row.playerId}
-                      className="transition-colors hover:bg-[var(--surface-fill)]/35"
-                    >
-                      <td className="px-3 py-2 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                        {index + 1}
-                      </td>
-                      <th scope="row" className="px-3 py-2 font-normal">
-                        <div className="font-medium text-[var(--ink-primary)]">
-                          {row.name ?? "未知成员"}
-                        </div>
-                        <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-                          ID {row.playerId}
-                        </div>
+            <div className="overflow-hidden rounded-[14px] border border-[var(--border-subtle)] bg-white shadow-[0_6px_18px_rgba(31,76,58,0.05)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+              <div className="border-b border-[var(--border-subtle)] px-4 py-3">
+                <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                  <Users className="h-4 w-4 text-[var(--accent-primary)]" />
+                  <span>成员推进明细</span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                  按服务端返回顺序展示（进度降序、同进度按战力与 ID 排序；「无匹配成绩」不推断未参与）
+                </div>
+              </div>
+              <div
+                tabIndex={0}
+                role="region"
+                aria-label="本俱乐部怪异塔推进列表"
+                className="max-h-[390px] overflow-auto"
+              >
+                <table className="w-full min-w-[540px] border-collapse text-left text-[12px] text-[var(--ink-secondary)] dark:text-[var(--ink-primary)]">
+                  <thead className="sticky top-0 z-10 bg-[var(--surface-canvas)] text-[11px] font-semibold text-[var(--ink-muted)] dark:bg-[var(--surface-canvas)]">
+                    <tr>
+                      <th scope="col" className="px-3.5 py-2.5">
+                        序号
                       </th>
-                      <td className="px-3 py-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
-                        {row.serverId ? `区服 ${row.serverId}` : "未知"}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono text-[11px] font-medium text-[var(--ink-primary)] tabular-nums">
-                        {formatPowerDisplay(row.power)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono text-[11px] tabular-nums">
-                        {row.progress ? (
-                          <Badge tone="accent" className="font-mono tabular-nums">
-                            {formatTowerProgress(row.progress)}
-                          </Badge>
-                        ) : (
-                          <span className="text-[var(--ink-muted)]">
-                            无匹配成绩
-                          </span>
-                        )}
-                      </td>
+                      <th scope="col" className="px-3.5 py-2.5">
+                        成员（ID）
+                      </th>
+                      <th scope="col" className="px-3.5 py-2.5">
+                        区服
+                      </th>
+                      <th scope="col" className="px-3.5 py-2.5 text-right">
+                        战力
+                      </th>
+                      <th scope="col" className="px-3.5 py-2.5 text-right">
+                        怪异塔进度
+                      </th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)] dark:divide-[var(--border-subtle)]">
+                    {data.items.map((row, index) => {
+                      const isPodium = index < 3;
+                      return (
+                        <tr
+                          key={row.playerId}
+                          className={
+                            isPodium
+                              ? "bg-gradient-to-r from-[var(--status-warn-soft)] to-[var(--surface-tinted)] dark:from-amber-500/10 dark:to-transparent"
+                              : "hover:bg-[var(--surface-canvas)]/60"
+                          }
+                        >
+                          <td className="px-3.5 py-2.5">
+                            <span
+                              className={`inline-grid h-[28px] w-[28px] place-items-center rounded-[9px] font-mono text-[11px] font-bold tabular-nums ${
+                                isPodium
+                                  ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                                  : "bg-[var(--surface-tinted)] text-[var(--ink-muted)]"
+                              }`}
+                            >
+                              {index + 1}
+                            </span>
+                          </td>
+                          <th scope="row" className="px-3.5 py-2.5 font-normal">
+                            <div className="font-semibold text-[var(--ink-secondary)] dark:text-[var(--ink-primary)]">
+                              {row.name ?? "未知成员"}
+                            </div>
+                            <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                              ID {row.playerId}
+                            </div>
+                          </th>
+                          <td className="px-3.5 py-2.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                            {row.serverId ? `区服 ${row.serverId}` : "未知"}
+                          </td>
+                          <td
+                            title={formatPowerDisplay(row.power)}
+                            className="px-3.5 py-2.5 text-right font-mono text-[11px] font-semibold text-[var(--accent-primary)] tabular-nums"
+                          >
+                            {formatPowerCompact(row.power)}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right font-mono text-[11px] tabular-nums">
+                            {row.progress ? (
+                              <Badge tone="accent" className="font-mono tabular-nums">
+                                {formatTowerProgress(row.progress)}
+                              </Badge>
+                            ) : (
+                              <span className="text-[var(--ink-muted)]">无匹配成绩</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
-
-          <p className="text-[11px] leading-4 text-[var(--ink-muted)]">
-            按服务端返回顺序展示（进度降序、同进度按战力与 ID 排序，行号仅作序号；同名成员按玩家 ID 独立区分；「无匹配成绩」不推断未参与）。
-          </p>
         </div>
       )}
     </div>

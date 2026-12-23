@@ -50,15 +50,43 @@ export const HeroEquipmentSchema = z.record(
     quenchHpExt: z.int().optional(),
   }),
 );
+export const HeroCrystalSnapshotSchema = z
+  .strictObject({
+    activeId: z.int().positive(),
+    reserveId: z.int().positive(),
+    face: z.literal([1, 2]),
+  })
+  .refine(({ activeId, reserveId }) => activeId !== reserveId);
+const lineupRoleIdentity = z.strictObject({
+  gameRoleId: z.string().regex(/^[1-9]\d{0,31}$/),
+  serverId: z.int().min(27).max(2_999_999),
+});
+const lineupEquipmentPart = z.literal([1, 2, 3, 4]);
+export const HeroQuenchFaceSchema = z.strictObject({
+  face: z.literal([0, 1]),
+  pairFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const heroQuench = z
+  .record(z.string().regex(/^[1-4]$/), HeroQuenchFaceSchema)
+  .refine((v) => Object.keys(v).length > 0);
 export const TeamSnapshotSchema = z.strictObject({
   teamId: TeamIdSchema,
+  restorationIdentity: lineupRoleIdentity.optional(),
   toyId: z.int().positive().optional(),
   clubTech: numericMap.optional(),
+  crystalIdentity: lineupRoleIdentity.optional(),
+  quenchIdentity: lineupRoleIdentity.optional(),
   heroes: z
     .array(
       z.strictObject({
         position: z.int().min(0).max(5),
         heroId: z.int().positive(),
+        growth: z.strictObject({ level: z.int().min(1).max(6000), order: z.int().min(0).max(19) }).optional(),
+        gearFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+        loadout: z.strictObject({ fish: z.int().positive().nullable(), pearlId: z.int().positive().nullable() }).optional(),
+        blessings: z.array(z.strictObject({
+          part: lineupEquipmentPart, sourceHeroId: z.int().positive(), face: z.literal([0, 1]),
+        })).max(4).optional(),
         equip: HeroEquipmentSchema.optional(),
         fish: z.int().positive().optional(),
         pearls: z
@@ -69,6 +97,8 @@ export const TeamSnapshotSchema = z.strictObject({
           })
           .optional(),
         enchant: numericMap.optional(),
+        crystal: HeroCrystalSnapshotSchema.optional(),
+        quench: heroQuench.optional(),
       }),
     )
     .max(5)
@@ -91,14 +121,11 @@ const previewHash = z.string().regex(/^[0-9a-f]{64}$/);
 export const LineupPreviewRefSchema = LineupPreviewRequestSchema.extend({
   previewHash,
 });
-export const ApplyLineupRequestSchema = z
-  .strictObject({
-    expected: TeamSnapshotSchema.optional(),
-    restoreAssets: z.boolean().optional(),
-    preview: LineupPreviewRefSchema.optional(),
-  })
-  .refine((v) => !v.preview || !!v.expected)
-  .nullish();
+export const ApplyLineupRequestSchema = z.strictObject({
+  expected: TeamSnapshotSchema,
+  restoreAssets: z.boolean().optional(),
+  preview: LineupPreviewRefSchema,
+});
 export type ApplyLineupRequest = z.infer<typeof ApplyLineupRequestSchema>;
 
 const assetStatus = z.enum(["matched", "different", "unavailable"]);
@@ -109,6 +136,8 @@ const assetField = z.enum([
   "fish",
   "pearls",
   "enchant",
+  "crystal",
+  "quench",
 ]);
 export const LineupAssetReasonSchema = z.enum([
   "matched",
@@ -130,7 +159,14 @@ export const LineupAssetReasonSchema = z.enum([
 const assetBase = {
   status: assetStatus,
   reason: LineupAssetReasonSchema,
-  operation: z.enum(["none", "switch_toy", "load_fish", "load_pair"]),
+  operation: z.enum([
+    "none",
+    "switch_toy",
+    "load_fish",
+    "load_pair",
+    "switch_crystal",
+    "switch_quench",
+  ]),
   attempted: z.boolean(),
   holderHeroId: z.int().positive().optional(),
 };
@@ -171,6 +207,17 @@ export const LineupAssetDiffSchema = z.discriminatedUnion("field", [
     field: z.literal("enchant"),
     ...assetValues(numericMap),
   }),
+  z.strictObject({
+    ...heroAsset,
+    field: z.literal("crystal"),
+    ...assetValues(HeroCrystalSnapshotSchema),
+  }),
+  z.strictObject({
+    ...heroAsset,
+    field: z.literal("quench"),
+    part: lineupEquipmentPart,
+    ...assetValues(HeroQuenchFaceSchema),
+  }),
 ]);
 export type LineupAssetDiff = z.infer<typeof LineupAssetDiffSchema>;
 export function lineupAssetResult(
@@ -204,10 +251,16 @@ function consistentAsset(
   if ("heroId" in row) {
     const hero = saved.heroes.find((h) => h.heroId === row.heroId);
     const live = current.heroes.find((h) => h.heroId === row.heroId);
-    if (!hero || !sameLineupValue(row.saved, hero[row.field])) return false;
+    if (!hero) return false;
+    const savedValue =
+      row.field === "quench" ? hero.quench?.[row.part] : hero[row.field];
+    if (!sameLineupValue(row.saved, savedValue)) return false;
     // A hero outside the slot can still have readable inventory in the role profile.
-    if (live && !sameLineupValue(row.current, live[row.field] ?? null))
-      return false;
+    if (live) {
+      const currentValue =
+        row.field === "quench" ? live.quench?.[row.part] : live[row.field];
+      if (!sameLineupValue(row.current, currentValue ?? null)) return false;
+    }
   } else if (
     !sameLineupValue(row.saved, saved[row.field]) ||
     !sameLineupValue(row.current, current[row.field] ?? null)
@@ -225,6 +278,7 @@ function consistentAsset(
     );
   return sameLineupValue(row.saved, row.current);
 }
+const maxLineupAssets = 47;
 export const LineupReviewSchema = z
   .strictObject({
     roleId: z.uuid(),
@@ -250,7 +304,7 @@ export const LineupReviewSchema = z
         }),
       )
       .max(6),
-    assets: z.array(LineupAssetDiffSchema).max(22),
+    assets: z.array(LineupAssetDiffSchema).max(maxLineupAssets),
     assetResult: z.enum(["not_recorded", "matched", "partial", "unavailable"]),
   })
   .refine(({ saved, current, positions, assets, assetResult, canApply }) => {
@@ -281,30 +335,146 @@ export const LineupReviewSchema = z
     const fields = new Set<string>();
     for (const key of ["toyId", "clubTech"] as const)
       if (saved[key] !== undefined) fields.add(key);
-    for (const hero of saved.heroes)
-      for (const key of ["fish", "pearls", "equip", "enchant"] as const)
+    for (const hero of saved.heroes) {
+      for (const key of [
+        "fish", "pearls", "equip", "enchant", "crystal",
+      ] as const)
         if (hero[key] !== undefined) fields.add(hero.heroId + "." + key);
+      for (const part of Object.keys(hero.quench ?? {}))
+        fields.add(hero.heroId + ".quench." + part);
+    }
     for (const row of assets) {
       if (!consistentAsset(row, saved, current)) return false;
-      if (
-        !fields.delete(
-          "heroId" in row ? row.heroId + "." + row.field : row.field,
-        )
-      )
-        return false;
+      const field = row.field === "quench" ? "quench." + row.part : row.field;
+      const key = "heroId" in row ? row.heroId + "." + field : field;
+      if (!fields.delete(key)) return false;
       if (
         (row.status === "matched") !== (row.reason === "matched") ||
         (row.status === "matched" && row.current === null)
       )
         return false;
+      if (
+        row.field === "quench" &&
+        row.operation !== "none" &&
+        row.operation !== "switch_quench"
+      )
+        return false;
+      if (
+        row.operation === "switch_quench" &&
+        (row.field !== "quench" ||
+          !row.current ||
+          !saved.quenchIdentity ||
+          !sameLineupValue(saved.quenchIdentity, current.quenchIdentity) ||
+          row.saved.face === row.current.face ||
+          row.saved.pairFingerprint !== row.current.pairFingerprint)
+      )
+        return false;
       if ((row.reason === "ready") !== (row.operation !== "none")) return false;
+      if (
+        row.operation === "switch_crystal" &&
+        (row.field !== "crystal" ||
+          !row.current ||
+          !saved.crystalIdentity ||
+          !sameLineupValue(saved.crystalIdentity, current.crystalIdentity) ||
+          row.saved.face === row.current.face ||
+          row.saved.activeId !== row.current.reserveId ||
+          row.saved.reserveId !== row.current.activeId)
+      )
+        return false;
     }
     return expectedPositions.size === 0 && fields.size === 0;
   });
 export type LineupReview = z.infer<typeof LineupReviewSchema>;
+export const LineupStepSchema = z.discriminatedUnion("operation", [
+  z.strictObject({ operation: z.literal("switch_team"), teamId: TeamIdSchema }),
+  z.strictObject({
+    operation: z.enum(["deploy_hero", "remove_hero"]),
+    heroId: z.int().positive(),
+    position: z.int().min(0).max(5),
+  }),
+  z.strictObject({
+    operation: z.literal("switch_toy"),
+    toyId: z.int().positive(),
+  }),
+  z.strictObject({
+    operation: z.enum(["load_fish", "load_pair"]),
+    heroId: z.int().positive(),
+  }),
+  z.strictObject({
+    operation: z.literal("switch_crystal"),
+    heroId: z.int().positive(),
+    crystalId: z.int().positive(),
+    face: HeroCrystalSnapshotSchema.shape.face,
+  }),
+  z.strictObject({
+    operation: z.literal("switch_quench"),
+    heroId: z.int().positive(),
+    part: lineupEquipmentPart,
+    face: HeroQuenchFaceSchema.shape.face,
+  }),
+]);
+export type LineupStep = z.infer<typeof LineupStepSchema>;
+const maxLineupSteps = 42;
+const lineupSteps = z.array(LineupStepSchema).max(maxLineupSteps);
+export const LineupInterruptionSchema = z
+  .strictObject({
+    kind: z.literal("lineup_interrupted"),
+    roleId: z.uuid(),
+    lineupId: z.uuid(),
+    updatedAt: z.iso.datetime(),
+    teamId: TeamIdSchema,
+    confirmed: lineupSteps,
+    unconfirmed: LineupStepSchema.nullable(),
+    remaining: lineupSteps,
+  })
+  .refine((v) => {
+    const all = [
+      ...v.confirmed,
+      ...(v.unconfirmed ? [v.unconfirmed] : []),
+      ...v.remaining,
+    ];
+    return (
+      (v.confirmed.length > 0 || !!v.unconfirmed) &&
+      all.length <= maxLineupSteps &&
+      new Set(all.map((step) => JSON.stringify(step))).size === all.length &&
+      all.every(
+        (step, i) =>
+          step.operation !== "switch_team" ||
+          (i === 0 && step.teamId === v.teamId),
+      )
+    );
+  });
+export type LineupInterruption = z.infer<typeof LineupInterruptionSchema>;
 export const LineupPreviewSchema = LineupReviewSchema.safeExtend({
   previewHash,
-}).refine((v) => v.assets.every((row) => !row.attempted));
+  steps: lineupSteps.optional(),
+}).refine((v) => {
+  if (v.assets.some((asset) => asset.attempted)) return false;
+  if (!v.canApply) return !v.steps?.length;
+  const expected = new Map(v.assets.flatMap((asset) =>
+    asset.field === "crystal" && asset.operation === "switch_crystal"
+      ? [[asset.heroId, asset.saved] as const]
+      : [],
+  ));
+  const quenches = new Map(v.assets.flatMap((asset) =>
+    asset.field === "quench" && asset.operation === "switch_quench"
+      ? [[asset.heroId + "." + asset.part, asset.saved.face] as const]
+      : [],
+  ));
+  for (const step of v.steps ?? []) {
+    if (step.operation === "switch_quench") {
+      const key = step.heroId + "." + step.part;
+      if (quenches.get(key) !== step.face) return false;
+      quenches.delete(key);
+    }
+    if (step.operation !== "switch_crystal") continue;
+    const saved = expected.get(step.heroId);
+    if (saved?.activeId !== step.crystalId || saved.face !== step.face)
+      return false;
+    expected.delete(step.heroId);
+  }
+  return expected.size === 0 && quenches.size === 0;
+});
 export type LineupPreview = z.infer<typeof LineupPreviewSchema>;
 export const TeamsSchema = z
   .object({
@@ -316,10 +486,11 @@ export const TeamsSchema = z
         z.strictObject({
           heroId: z.int().positive().optional(),
           field: assetField,
+          part: lineupEquipmentPart.optional(),
           status: assetStatus,
         }),
       )
-      .max(22)
+      .max(maxLineupAssets)
       .optional(),
   })
   .refine(({ items, active, review, assetChecks }) => {
@@ -336,6 +507,7 @@ export const TeamsSchema = z
           (row) =>
             row.field === asset.field &&
             row.heroId === ("heroId" in asset ? asset.heroId : undefined) &&
+            row.part === (asset.field === "quench" ? asset.part : undefined) &&
             row.status === asset.status,
         ),
       )
@@ -368,7 +540,8 @@ export const H5BundleParamsSchema = z.strictObject({
 export const H5BundleSchema = z
   .string()
   .min(1)
-  .max(512 * 1024);
+  .max(512 * 1024)
+  .describe("当前游戏壳成功取得运行时 context 后可读取的已发布预设脚本");
 export const H5PresetSchema = z.strictObject({
   enabled: z
     .array(H5FeatureIdSchema)
@@ -403,7 +576,7 @@ export const H5LaunchRequestSchema = H5PresetSchema.partial()
 export const H5LaunchSchema = H5LeaseSchema.extend({
   expiresAt: z.iso.datetime(),
   role: RoleSummarySchema.pick({ id: true, name: true, server: true }).strict(),
-  binId: BinParamsSchema.shape.binId.optional(),
+  binId: BinParamsSchema.shape.binId,
 });
 export const H5ContextSchema = H5LaunchSchema.omit({ leaseId: true }).extend({
   preset: H5PresetSchema,
@@ -433,16 +606,19 @@ export const H5FrameEventSchema = z.discriminatedUnion("type", [
 export type H5FrameEvent = z.infer<typeof H5FrameEventSchema>;
 // The game shell in the reference client calls /api/h5/* directly. It stores
 // expiresAt as epoch milliseconds and only accepts a { success, data } body.
-export const H5RuntimeScriptSchema = z
-  .string()
-  .regex(/^[^/\\]+\.js$/i)
-  .max(256);
+export const H5RuntimeScriptSchema = H5BundleParamsSchema.shape.name.refine(
+  (name) => H5FeatureIdSchema.safeParse(name.slice(0, -3)).success,
+);
+const runtimeScripts = z
+  .array(H5RuntimeScriptSchema)
+  .max(27)
+  .refine((names) => new Set(names).size === names.length);
 export const H5RuntimeSessionSchema = z.strictObject({
   cookieName: z.string().regex(/^XYFB_H5_[A-Za-z0-9_-]{16,128}$/),
   expiresAt: z.int().positive(),
   heartbeatIntervalSeconds: z.int().min(15).max(600),
-  serverId: z.string().max(128),
-  scripts: z.array(H5RuntimeScriptSchema).max(64),
+  serverId: z.string().regex(/^(?:[1-9]\d{0,8}|1000000000)$/),
+  scripts: runtimeScripts,
 });
 export type H5RuntimeSession = z.infer<typeof H5RuntimeSessionSchema>;
 export const H5SessionBootstrapSchema = z.strictObject({
@@ -450,24 +626,66 @@ export const H5SessionBootstrapSchema = z.strictObject({
   session: H5RuntimeSessionSchema,
 });
 export type H5SessionBootstrap = z.infer<typeof H5SessionBootstrapSchema>;
+export const H5FeatureFailureReasonSchema = z.enum([
+  "not-found",
+  "unauthorized",
+  "conflict",
+  "http-error",
+  "network-error",
+  "invalid-bundle",
+  "runtime-error",
+  "incompatible-build",
+  "dependency-failed",
+  "aborted",
+]);
+export type H5FeatureFailureReason = z.infer<
+  typeof H5FeatureFailureReasonSchema
+>;
+export const H5FeatureFailureSchema = z.strictObject({
+  name: H5RuntimeScriptSchema,
+  reason: H5FeatureFailureReasonSchema,
+});
+export const H5ClientBuildSchema = z.string().regex(/^[0-9a-f]{64}$/);
+const h5FeaturePlan = z.strictObject({
+  requires: z.record(H5RuntimeScriptSchema, runtimeScripts),
+  blocked: z.array(z.strictObject({
+    name: H5RuntimeScriptSchema,
+    reason: z.enum(["incompatible-build", "dependency-failed"]),
+  })).max(27),
+});
+export type H5FeatureFailure = z.infer<typeof H5FeatureFailureSchema>;
+export const H5FeaturesStatusEventSchema = z.strictObject({
+  type: z.literal("xyfb-h5-features-status"),
+  phase: z.enum(["idle", "loading", "settled"]),
+  available: runtimeScripts,
+  loaded: runtimeScripts,
+  failed: z.array(H5FeatureFailureSchema).max(27),
+});
+export type H5FeaturesStatusEvent = z.infer<typeof H5FeaturesStatusEventSchema>;
 export const H5RuntimeHeadersSchema = z.looseObject({
   "x-h5-cookie": z.string().regex(/^XYFB_H5_[A-Za-z0-9_-]{16,128}$/),
   "x-h5-device": z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+  "x-h5-client-build": H5ClientBuildSchema.optional(),
 });
+export const H5HeartbeatRequestSchema = z.strictObject({});
+// The binary envelope is bounded at 8 MiB + 64 KiB. Repeating a capture
+// for every quartet can overflow the RegExp stack on a valid large BIN.
+const h5Base64 = z
+  .string()
+  .min(4)
+  .max(4 * Math.ceil((8 * 1024 * 1024 + 65536) / 3))
+  .regex(/^[A-Za-z0-9+/]+={0,2}$/)
+  .refine((text) => text.length % 4 === 0);
 export const H5AuthContextSchema = z.strictObject({
   success: z.literal(true),
   data: z.strictObject({
-    accountBase64: z
-      .string()
-      .min(1)
-      .regex(
-        /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
-      ),
+    accountBase64: h5Base64,
     filename: z
       .string()
       .regex(/^[^/\\]+\.bin$/i)
       .max(256),
-    scripts: z.array(H5RuntimeScriptSchema).max(64),
+    scripts: runtimeScripts,
+    featurePlan: h5FeaturePlan.optional(),
     expiresAt: z.int().positive(),
   }),
 });
@@ -512,24 +730,30 @@ export const MatchReportSchema = BattleReportSummarySchema.extend({
   direction: z.enum(["attack", "defense"]).optional(),
 });
 const kills = z.int().nonnegative();
+const killDeathRatio = z.number().nonnegative().nullable().optional();
 const member = z.object({
   id: z.string().max(32).nullable(),
   name: z.string().max(100).nullable(),
   kills,
   deaths: kills.optional(),
+  killDeathRatio,
   buildings: kills.optional(),
   revives: kills.optional(),
   streak: kills.optional(),
   pills: kills.optional(),
+  pillEstimateYuan: kills.optional(),
 });
 const clubSummary = z.object({
   id: z.string().max(32).nullable(),
   name: z.string().max(100).nullable(),
   memberCount: kills,
+  battleScore: kills.optional(),
   alliance: AllianceHintSchema.optional(),
   pills: kills.optional(),
+  pillEstimateYuan: kills.optional(),
   kills,
   deaths: kills.optional(),
+  killDeathRatio,
   buildings: kills.optional(),
   revives: kills.optional(),
 });
@@ -546,6 +770,7 @@ const warSummary = z.object({
   updatedAt: z.iso.datetime(),
   outcome: z.enum(["win", "loss"]).optional(),
   counterSource: z.literal("explicit").optional(),
+  opponentStatus: z.enum(["available", "no_record", "unverified", "read_failed"]).optional(),
   own: clubSummary,
   opponent: clubSummary.nullable(),
 });
@@ -599,6 +824,11 @@ export const ResourceActionSchema = z.discriminatedUnion("actionId", [
     count,
   }),
   z.strictObject({ actionId: z.literal("recruit"), count }),
+  z.strictObject({
+    actionId: z.literal("arena"),
+    count,
+    avoid: ArenaAvoidSchema.optional(),
+  }),
 ]);
 export type ResourceAction = z.infer<typeof ResourceActionSchema>;
 export const RoleActionSchema = z.discriminatedUnion("actionId", [
@@ -647,11 +877,6 @@ export const RoleActionSchema = z.discriminatedUnion("actionId", [
       .record(z.string().regex(/^(?:0|[1-9]\d?)$/), z.int().positive().max(100))
       .refine((values) => Object.keys(values).length > 0),
   }),
-  z.strictObject({
-    actionId: z.literal("arena"),
-    count,
-    avoid: ArenaAvoidSchema.optional(),
-  }),
 ]);
 export type RoleAction = z.infer<typeof RoleActionSchema>;
 export const MonthlySchema = z.object({
@@ -668,6 +893,8 @@ export const MonthlyStopSchema = z.enum([
   "arena_closed",
   "period_changed",
   "progress_mismatch",
+  "insufficient_balance",
+  "balance_mismatch",
 ]);
 export const PushStatusSchema = z.strictObject({
   running: z.boolean(),
@@ -835,8 +1062,13 @@ export const ActionResponseSchema = z.strictObject({
   actionId: z.string(),
   executedAt: z.iso.datetime(),
   level: z.int().nonnegative().optional(),
-  tower: TowerProgressSchema.optional(),
+  tower: TowerProgressSchema.extend({
+    energy: z.int().nonnegative().nullable().optional(),
+  }).optional(),
   heroes: z.array(OpponentHeroSchema).max(5).optional(),
+  selfHeroes: z.array(OpponentHeroSchema).max(5).refine(rows =>
+    new Set(rows.map(h => h.slot)).size === rows.length &&
+    new Set(rows.map(h => h.heroId)).size === rows.length).optional(),
   opponentTarget: z
     .strictObject({
       roleId: z.uuid(),
@@ -868,19 +1100,59 @@ export const ActionResponseSchema = z.strictObject({
   reportId: z.uuid().optional(),
 });
 
-export const H5FeaturesSchema = z.strictObject({
-  items: z
-    .array(
-      z.strictObject({
-        id: H5FeatureIdSchema,
-        name: z.string().min(1).max(64),
-        category: z.string().min(1).max(32),
-        published: z.boolean(),
-        version: z.string().min(1).max(64).optional(),
-      }),
-    )
-    .max(27),
-});
+export const H5FeatureConflictsSchema = z
+  .array(H5FeatureIdSchema)
+  .max(26)
+  .refine((ids) => new Set(ids).size === ids.length);
+export const H5FeatureClientBuildsSchema = z
+  .array(H5ClientBuildSchema)
+  .min(1)
+  .max(16)
+  .refine((ids) => new Set(ids).size === ids.length);
+export const H5FeaturesSchema = z
+  .strictObject({
+    items: z
+      .array(
+        z.strictObject({
+          id: H5FeatureIdSchema,
+          name: z.string().min(1).max(64),
+          category: z.string().min(1).max(32),
+          published: z.boolean(),
+          version: z.string().min(1).max(64).optional(),
+          conflictsWith: H5FeatureConflictsSchema.optional(),
+          requires: H5FeatureConflictsSchema.optional(),
+          clientBuilds: H5FeatureClientBuildsSchema.optional(),
+        }),
+      )
+      .max(27),
+  })
+  .refine(({ items }) => {
+    const ids = new Set(items.map((item) => item.id));
+    const byId = new Map(items.map((item) => [item.id, item]));
+    if (ids.size !== items.length || items.some((item) =>
+      [...(item.conflictsWith ?? []), ...(item.requires ?? [])]
+        .some((id) => id === item.id || !ids.has(id)),
+    )) return false;
+    for (const { id } of items) {
+      const visited = new Set<string>();
+      const pending = new Set<string>();
+      function visit(dependency: string): boolean {
+        if (pending.has(dependency)) return false;
+        if (visited.has(dependency)) return true;
+        pending.add(dependency);
+        for (const next of byId.get(dependency)?.requires ?? []) {
+          if (!visit(next)) return false;
+        }
+        pending.delete(dependency);
+        visited.add(dependency);
+        return true;
+      }
+      if (!visit(id) || [...visited].some((dependency) =>
+        byId.get(dependency)?.conflictsWith?.some((other) => visited.has(other)),
+      )) return false;
+    }
+    return true;
+  });
 const monthSelector = z.strictObject({
   roleId: z.uuid(),
   mode: warSummary.shape.mode,
@@ -894,11 +1166,16 @@ const monthlyCounts = z.strictObject({
   matches: kills.positive(),
   kills: kills.nullable(),
   deaths: kills.nullable(),
+  killDeathRatio,
   buildings: kills.nullable(),
   revives: kills.nullable(),
   pills: kills.nullable(),
+  pillEstimateYuan: kills.optional(),
 });
 const identity = member.pick({ id: true, name: true });
+const monthlyClubCounts = monthlyCounts.extend({
+  battleScore: kills.nullable().optional(),
+});
 export const MonthlyReportsSchema = monthSelector
   .extend({
     matchCount: kills.max(31),
@@ -908,7 +1185,7 @@ export const MonthlyReportsSchema = monthSelector
     calendar: z.array(WarDateSchema).max(31),
     missingDates: z.array(z.iso.date()).max(31),
     legacyDates: z.array(z.iso.date()).max(31),
-    clubTotals: z.array(monthlyCounts.extend(identity.shape)).max(62),
+    clubTotals: z.array(monthlyClubCounts.extend(identity.shape)).max(62),
     memberRankings: z
       .array(
         monthlyCounts.extend({
@@ -920,7 +1197,7 @@ export const MonthlyReportsSchema = monthSelector
       .max(31000),
     alliances: z
       .array(
-        monthlyCounts.extend({
+        monthlyClubCounts.extend({
           name: AllianceNameSchema,
           source: z.literal("announcement"),
           clubCount: kills.positive(),
@@ -963,6 +1240,11 @@ export const DailyStatusQuerySchema = z.strictObject({
   date: z.iso.date().optional(),
   refresh: z.enum(["true", "false"]).optional(),
 });
+export const DailyStatusSnapshotQuerySchema = DailyStatusQuerySchema.pick({
+  date: true,
+});
+export const DailyStatusRefreshRequestSchema =
+  DailyStatusSnapshotQuerySchema.extend({ verifyRewards: z.boolean().optional() });
 export const DailyStatusSchema = z
   .strictObject({
     roleId: z.uuid(),

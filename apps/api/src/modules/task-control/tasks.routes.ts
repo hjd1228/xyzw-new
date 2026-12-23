@@ -10,13 +10,14 @@ import type { Scheduler } from "../../scheduler/tasks.js";
 import { identity } from "../../plugins/auth.js";
 import { dailyDefinitions } from "./dailyDefinitions.js";
 import type { WechatTransport } from "../wechat/transport.js";
-import {
-  dailyStatus,
-  progressToday,
-  verifyDailySnapshot,
-} from "./dailyStatus.js";
+import { dailyStatus, refreshDailySnapshot } from "./dailyStatus.js";
 import { shanghaiDay } from "../game/reports.js";
-import { success, missing, ApiError } from "../../plugins/errorHandler.js";
+import {
+  success,
+  missing,
+  conflict,
+  ApiError,
+} from "../../plugins/errorHandler.js";
 import { response } from "../auth/auth.routes.js";
 import { templateRoutes } from "./templates.routes.js";
 
@@ -33,54 +34,68 @@ export function taskRoutes(
     params = c.RoleParamsSchema,
     headers = c.CsrfHeaderSchema.loose();
   const config = { rateLimit: { max: 30, timeWindow: "1 minute" } };
+  const dailyPath = path + "/roles/:roleId/daily-status";
   app.get(
-    path + "/roles/:roleId/daily-status",
+    dailyPath,
     {
       config,
       exposeHeadRoute: false,
       schema: {
         params,
-        querystring: c.DailyStatusQuerySchema,
+        querystring: c.DailyStatusSnapshotQuerySchema,
+        response: response(c.DailyStatusSchema),
+      },
+    },
+    async (req) => {
+      const role = tasks.role(identity(req).user.id, req.params.roleId);
+      return success(
+        req,
+        dailyStatus(db, role.id, req.query.date ?? shanghaiDay()),
+      );
+    },
+  );
+  app.post(
+    dailyPath + "/refresh",
+    {
+      config: { ...config, recheckAfterBody: true },
+      schema: {
+        params,
+        headers,
+        body: c.DailyStatusRefreshRequestSchema.optional(),
         response: response(c.DailyStatusSchema),
       },
     },
     async (req, reply) => {
       const role = tasks.role(identity(req).user.id, req.params.roleId);
-      const date = req.query.date ?? shanghaiDay();
-      const verify = req.query.verifyRewards === "true";
-      if (verify && req.query.refresh !== "true")
-        throw new ApiError(
-          400,
-          "VALIDATION_ERROR",
-          "核验领取状态需要刷新当日进度",
+      const today = shanghaiDay();
+      const date = req.body?.date ?? today;
+      if (date !== today)
+        throw new ApiError(400, "VALIDATION_ERROR", "只能刷新当天进度");
+      const controller = new AbortController();
+      const cancel = () => {
+        if (!reply.raw.writableFinished) controller.abort();
+      };
+      reply.raw.once("close", cancel);
+      try {
+        if (reply.raw.destroyed) throw conflict();
+        await tasks.withGame(
+          role,
+          async (send, _enter, connectedRole) => {
+            const config = req.body?.verifyRewards
+              ? await definitions(send)
+              : null;
+            if (date !== shanghaiDay())
+              throw new ApiError(
+                409, "CONFLICT", "上海日期已变更，请刷新当天进度",
+              );
+            const data = await send("role_getroleinfo");
+            refreshDailySnapshot(db, connectedRole(), date, data, config);
+          },
+          controller.signal,
+          { skipDailySnapshot: true },
         );
-      if (req.query.refresh === "true") {
-        if (date !== shanghaiDay())
-          throw new ApiError(400, "VALIDATION_ERROR", "只能刷新当天进度");
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        reply.raw.once("close", cancel);
-        try {
-          await tasks.withGame(
-            role,
-            async (send) => {
-              const config = verify ? await definitions(send) : null;
-              if (date !== shanghaiDay())
-                throw new ApiError(
-                  409,
-                  "CONFLICT",
-                  "上海日期已变更，请刷新当天进度",
-                );
-              const progress = progressToday(await send("role_getroleinfo"));
-              if (!progress || date !== shanghaiDay())
-                throw new ApiError(502, "PROTOCOL_ERROR", "未取得当天任务进度");
-              verifyDailySnapshot(db, role.id, date, progress, config);
-            },
-            controller.signal,
-          );
-        } finally {
-          reply.raw.off("close", cancel);
-        }
+      } finally {
+        reply.raw.off("close", cancel);
       }
       return success(req, dailyStatus(db, role.id, date));
     },
@@ -187,35 +202,40 @@ export function taskRoutes(
       },
     },
     async (req) => {
-      const { roleId, date, page, pageSize } = req.query;
+      const { roleId, date, page, pageSize, status } = req.query;
       const where = and(
         eq(runs.userId, identity(req).user.id),
         roleId ? eq(runs.roleId, roleId) : undefined,
         dayFilter(runs.startedAt, date),
+        status ? eq(runs.status, status) : undefined,
       );
-      const pagination =
-        page || pageSize || date
-          ? logPage(
-              req.query,
-              db.select({ n: count() }).from(runs).where(where).get()!.n,
-            )
-          : undefined;
-      const items = db
-        .select()
-        .from(runs)
-        .where(where)
-        .orderBy(desc(runs.startedAt), desc(runs.id))
-        .limit(pagination?.pageSize ?? 100)
-        .offset(pagination ? (pagination.page - 1) * pagination.pageSize : 0)
-        .all();
-      return success(req, {
-        items,
-        ...(pagination && {
-          roleId: roleId ?? null,
-          date: date ?? null,
-          pagination,
-        }),
+      const pageResult = db.transaction(() => {
+        const pagination =
+          page || pageSize || date || status
+            ? logPage(
+                req.query,
+                db.select({ n: count() }).from(runs).where(where).get()!.n,
+              )
+            : undefined;
+        const items = db
+          .select()
+          .from(runs)
+          .where(where)
+          .orderBy(desc(runs.startedAt), desc(runs.id))
+          .limit(pagination?.pageSize ?? 100)
+          .offset(pagination ? (pagination.page - 1) * pagination.pageSize : 0)
+          .all();
+        return {
+          items,
+          ...(pagination && {
+            roleId: roleId ?? null,
+            date: date ?? null,
+            ...(status && { status }),
+            pagination,
+          }),
+        };
       });
+      return success(req, pageResult);
     },
   );
   app.get(

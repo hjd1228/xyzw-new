@@ -686,6 +686,57 @@ test("C2 operation-logs: batch pagination with anchor, 64-bit decimal quantity s
   assert.equal(ctrl.getState().errorStatus, 404);
 });
 
+test("task run status replaces old pages, aborts stale requests and validates empty results", async () => {
+  let resolvePending!: (value: unknown) => void;
+  const pending = new Promise<unknown>((resolve) => { resolvePending = resolve; });
+  const requests: Array<{ status?: string; page?: string; signal: AbortSignal }> = [];
+  const failed: TaskRunSummary = {
+    id: RUN_MANUAL,
+    roleId: ROLE_A,
+    roleName: "合成角色甲",
+    trigger: "manual",
+    status: "failed",
+    startedAt: "2026-12-15T17:04:26.987Z",
+    finishedAt: "2026-12-15T17:04:26.997Z",
+    summary: "任务失败",
+  };
+  const ctrl = createTaskRunsController({
+    initialRoleId: ROLE_A,
+    pageSize: 1,
+    fetchPage: async (query, signal) => {
+      const { status, page } = query;
+      requests.push({ status, page, signal });
+      if (!status) return pending;
+      const correct = status === "failed";
+      return {
+        status: "failed",
+        date: query.date ?? null,
+        roleId: query.roleId ?? null,
+        items: correct ? [{ ...failed, id: page === "2" ? ROLE_A : failed.id }] : [],
+        pagination: {
+          page: Number(page), pageSize: 1, total: correct ? 2 : 0,
+          hasMore: correct && page === "1",
+        },
+      };
+    },
+    onStateChange: () => {},
+  });
+  const unfiltered = ctrl.refresh();
+  assert.equal(await ctrl.setFilters({ date: "2026-12-16", status: "failed" }), true);
+  assert.equal(requests[0]?.signal.aborted, true);
+  resolvePending(null);
+  assert.equal(await unfiltered, false);
+  assert.deepEqual(ctrl.getState().items, [failed]);
+  assert.equal(await ctrl.loadMore(), true);
+  assert.equal(ctrl.getState().items.length, 2);
+  assert.equal(await ctrl.setFilters({ status: "running" }), false);
+  assert.deepEqual(ctrl.getState().items, []);
+  assert.match(ctrl.getState().error ?? "", /状态筛选不匹配/);
+  assert.deepEqual(requests.map(({ status, page }) => [status, page]), [
+    [undefined, "1"], ["failed", "1"], ["failed", "2"], ["running", "1"],
+  ]);
+});
+
 test("C2 taskRuns & taskRunLogs: explicit pagination, cross-midnight clearDate, and WS log deduplication by ID", async () => {
   const run1: TaskRunSummary = {
     id: RUN_MANUAL,

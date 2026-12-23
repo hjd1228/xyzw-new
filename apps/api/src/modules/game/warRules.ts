@@ -42,6 +42,17 @@ export function saltPills(date: string, deaths?: number) {
     ? Math.max(0, deaths - 1 - rule.freeRevives)
     : undefined;
 }
+export function pillEstimate(pills?: number | null) {
+  if (pills == null) return;
+  const yuan = pills * 30;
+  return Number.isSafeInteger(yuan) ? yuan : undefined;
+}
+export function saltKillDeathRatio(
+  kills: number | null | undefined,
+  deaths: number | null | undefined,
+) {
+  return kills != null && deaths != null && deaths > 0 ? kills / deaths : null;
+}
 export function warCalendar(
   mode: "club_war" | "peach",
   month: string,

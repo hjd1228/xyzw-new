@@ -53,6 +53,7 @@ async function setup(t: TestContext, now = when) {
     info: (): unknown => roster(),
     team: (id: number): unknown => team(id),
     used: 6,
+    attackedNodes: new Map<number, number>(),
   };
   const client = fixture(t, undefined, {
     env: { ...env(), TASK_CRON_ENABLED: "false" },
@@ -79,6 +80,7 @@ async function setup(t: TestContext, now = when) {
           case "presetteam_getinfo":
             data = {
               presetTeamInfo: {
+                useTeamId: 1,
                 presetTeamInfo: { 1: { teamInfo: { 0: { id: 107 } } } },
               },
             };
@@ -86,11 +88,14 @@ async function setup(t: TestContext, now = when) {
           case "role_getroleinfo":
             data = { role: { lordWeaponId: 5 } };
             break;
-          case "club_attack":
+          case "club_attack": {
             attacks.push(Number(payload?.targetId));
+            const node = Number(payload?.nodeId);
+            state.attackedNodes.set(node, (state.attackedNodes.get(node) ?? 0) + 1);
             state.used++;
             data = {};
             break;
+          }
           case "club_getdefenserecord":
             data = { records: [] };
             break;
@@ -295,17 +300,35 @@ test("B1 preview outside estimated hours never connects and late team replies cl
   assert.deepEqual(stale.targets, []);
   assert.equal(calls.filter((x) => x === "club_gettargetteam").length, 1);
 });
-test("B1 explicit task uses saved strategy, matching preview, and respects the reserve", async (t) => {
+test("camp preview with today's counter and last week's opponent returns stale", async (t) => {
+  const { preview, calls, state } = await setup(t);
+  state.info = () => {
+    const r = roster();
+    return { ...r, club: { ...r.club, phase: "261207" } };
+  };
+  const stale = await preview({ order: "lowest_power" });
+  assert.equal(stale.status, "stale");
+  assert.equal(stale.used, null);
+  assert.deepEqual(stale.targets, []);
+  assert.deepEqual(calls, ["connect", "club_getinfo", "disconnect"]);
+});
+
+test("camp task uses the same four saved filters and reserve as the preview", async (t) => {
   const { a, id, path, get, state, attacks, preview, calls } = await setup(t);
   state.info = () => {
     const r = roster();
     r.siege.attackMap[261215].attackCnt = state.used;
+    for (const [node, entry] of Object.entries(r.club.oppoMap[2].defenders))
+      entry.challengeCnt += state.attackedNodes.get(Number(node)) ?? 0;
     return r;
   };
   const strategy = draft({
     enabled: true,
+    difficulties: ["hard"],
+    ranks: ["commander"],
+    lanes: ["bottom"],
     order: "lowest_power",
-    reserveCount: 2,
+    reserveCount: 3,
     targetLineups: [[102, 117]],
   });
   await a.call(
@@ -315,13 +338,12 @@ test("B1 explicit task uses saved strategy, matching preview, and respects the r
     "PUT",
   );
   const plan = await preview(strategy);
-  assert.deepEqual(candidates(plan), [106, 105]);
+  assert.deepEqual(candidates(plan), [106]);
+  assert.equal((await preview({ ...strategy, targetLineups: [[109, 117]] })).status, "no_target");
   assert.deepEqual(attacks, []);
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { values: { "club.campAutoChallenge": true } },
-    "PUT",
   );
   await a.call("/tasks/" + id + "/run", 200, { modules: ["camp-challenge"] });
   await next();
@@ -330,7 +352,7 @@ test("B1 explicit task uses saved strategy, matching preview, and respects the r
   );
   assert.equal(runs.items[0]?.status, "succeeded");
   assert.deepEqual(attacks, candidates(plan));
-  assert.equal(state.used, 8);
+  assert.equal(state.used, 7);
   assert.ok(!calls.includes("club_taskclaim"));
 });
 
@@ -362,15 +384,13 @@ test("B1 persistent strategies are isolated by role and unavailable in trash", a
 test("B1 preview honors pause, zero attempts, missing count, estimated close and route limit", async (t) => {
   const { a, id, path, preview, state, calls } = await setup(t);
   const settings = "/roles/" + id + "/settings";
-  await a.call(
+  await a.saveSettings(
     settings,
-    200,
     { pausedUntil: new Date(Date.now() + 60000).toISOString() },
-    "PUT",
   );
   await a.call(path + "/preview", 409, { strategy: draft() });
   assert.equal(calls.length, 0);
-  await a.call(settings, 200, { pausedUntil: null }, "PUT");
+  await a.saveSettings(settings, { pausedUntil: null });
   state.info = () => ({
     ...roster(),
     siege: { attackMap: { 261215: { attackCnt: 10 } } },

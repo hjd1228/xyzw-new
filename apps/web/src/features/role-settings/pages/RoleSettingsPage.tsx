@@ -58,6 +58,11 @@ import {
 } from "@/features/role-settings/api";
 import { DailyTaskStatusCard } from "@/features/role-settings/components/DailyTaskStatusCard";
 import {
+  AutomationApprovalPanel,
+  type AutomationApprovalSyncState,
+} from "@/features/role-settings/components/AutomationApprovalPanel";
+import { resolveEffectiveApprovalSummary } from "@/features/role-settings/automation";
+import {
   BATCH_SETTINGS_MAX_ROLES,
   collectVersionMapFromLookup,
   createBatchPreviewRequestSnapshot,
@@ -86,6 +91,8 @@ import {
 } from "@/features/role-settings/dependencies";
 import {
   analyzeScheduleLinkage,
+  APPROVAL_REQUIRED_BADGE,
+  AUTOMATION_APPROVAL_COUNT,
   getRequiredModuleForSetting,
   getSettingExecutionCondition,
   getSettingSupportMeta,
@@ -172,8 +179,17 @@ function formatErrorText(error: unknown, fallback = "请求失败，请重试。
   return fallback;
 }
 
-export function RoleSettingsPage() {
-  const { roleId = "" } = useParams();
+export interface RoleSettingsPageProps {
+  roleIdOverride?: string;
+  embeddedInModal?: boolean;
+}
+
+export function RoleSettingsPage({
+  roleIdOverride,
+  embeddedInModal = false,
+}: RoleSettingsPageProps = {}) {
+  const { roleId: routeRoleId = "" } = useParams();
+  const roleId = roleIdOverride ?? routeRoleId;
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const rolesQuery = useRolesQuery();
@@ -249,10 +265,42 @@ export function RoleSettingsPage() {
   const updateTaskConfigMutation = useUpdateTaskConfigMutation();
 
   const urlCat = searchParams.get("cat");
-  const category: TaskCategoryId = isValidCategory(urlCat) ? urlCat : "all";
+  const [modalCategory, setModalCategory] = useState<TaskCategoryId>("all");
+  const category: TaskCategoryId = embeddedInModal
+    ? modalCategory
+    : isValidCategory(urlCat)
+      ? urlCat
+      : "all";
   const [availabilityFilter, setAvailabilityFilter] = useState<
-    "all" | "supported" | "enabled" | "unimplemented"
+    "all" | "supported" | "enabled" | "approval" | "unimplemented"
   >("all");
+  const [approvalSyncState, setApprovalSyncState] =
+    useState<AutomationApprovalSyncState | null>(null);
+
+  useEffect(() => {
+    setApprovalSyncState(null);
+  }, [role?.id, isBatchMode]);
+
+  const effectiveApproval = useMemo(
+    () =>
+      resolveEffectiveApprovalSummary({
+        roleId: !isBatchMode ? (role?.id ?? null) : null,
+        roleSettingsUpdatedAt: settingsQuery.data?.updatedAt ?? null,
+        approval:
+          approvalSyncState && approvalSyncState.roleId === role?.id
+            ? approvalSyncState.approval
+            : null,
+        loading:
+          approvalSyncState && approvalSyncState.roleId === role?.id
+            ? approvalSyncState.loading
+            : true,
+        loadError:
+          approvalSyncState && approvalSyncState.roleId === role?.id
+            ? approvalSyncState.loadError
+            : null,
+      }),
+    [isBatchMode, role?.id, settingsQuery.data?.updatedAt, approvalSyncState]
+  );
   const [query, setQuery] = useState("");
   const [openHelpKey, setOpenHelpKey] = useState<string | null>(null);
   const [batchTargetsExpanded, setBatchTargetsExpanded] = useState(false);
@@ -272,6 +320,8 @@ export function RoleSettingsPage() {
   const [shareResetEpoch, setShareResetEpoch] = useState(0);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false);
+  const [approvalDrawerOpen, setApprovalDrawerOpen] = useState(false);
+  const [dailyDrawerOpen, setDailyDrawerOpen] = useState(false);
 
   // Concurrency control for per-setting rapid toggles & BE-09 optimistic locking
   const pendingKeySeqRef = useRef<Map<string, number>>(new Map());
@@ -481,22 +531,28 @@ export function RoleSettingsPage() {
   }, [pausedUntil, reconnectAfter]);
 
   const handleSelectCategory = (nextCat: TaskCategoryId) => {
-    const nextParams = new URLSearchParams(searchParams);
-    if (nextCat === "all") {
-      nextParams.delete("cat");
+    if (embeddedInModal) {
+      setModalCategory(nextCat);
     } else {
-      nextParams.set("cat", nextCat);
+      const nextParams = new URLSearchParams(searchParams);
+      if (nextCat === "all") {
+        nextParams.delete("cat");
+      } else {
+        nextParams.set("cat", nextCat);
+      }
+      setSearchParams(nextParams, { replace: true });
     }
-    setSearchParams(nextParams, { replace: true });
     if (nextCat !== "all") {
       setQuery("");
     }
-    window.requestAnimationFrame(() => {
-      sectionHeadRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
+    if (!embeddedInModal) {
+      window.requestAnimationFrame(() => {
+        sectionHeadRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
       });
-    });
+    }
   };
 
   /**
@@ -1226,6 +1282,12 @@ export function RoleSettingsPage() {
         return false;
       }
       if (
+        availabilityFilter === "approval" &&
+        !support.requiresApproval
+      ) {
+        return false;
+      }
+      if (
         availabilityFilter === "unimplemented" &&
         support.status === "supported"
       ) {
@@ -1375,65 +1437,119 @@ export function RoleSettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[780px] space-y-4">
-      {/* Top Breadcrumb Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className={embeddedInModal ? "space-y-3" : "mx-auto max-w-[1060px] space-y-3"}>
+      {/* Compact Monster-style Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-white px-3.5 py-2.5 shadow-[0_1px_2px_rgba(15,82,65,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/workspace/tokens"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-fill)] px-3 py-1.5 text-[13px] font-medium text-[var(--ink-primary)] no-underline transition-colors hover:bg-[var(--surface-fill-hover)]"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            <span>返回角色管理</span>
-          </Link>
-          <Link
-            to="/workspace/task-control"
-            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-primary-soft)] px-3 py-1.5 text-[13px] font-medium text-[var(--accent-primary)] no-underline transition-colors hover:opacity-85"
-          >
-            <span>前往任务调度</span>
-          </Link>
+          {!embeddedInModal && (
+            <Link
+              to="/workspace/tokens"
+              className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] px-2.5 text-[12px] font-medium text-[var(--ink-primary)] no-underline transition-colors hover:bg-[var(--accent-primary-soft)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)] dark:text-[var(--ink-primary)]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>返回</span>
+            </Link>
+          )}
+          <span className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+            {embeddedInModal ? "快捷工具" : "任务设置"}
+          </span>
+          {!embeddedInModal && (
+            <Badge tone={batchBlockedReason ? "danger" : "accent"}>
+              {roleDisplayName}
+            </Badge>
+          )}
+          {isSaving && <Badge tone="neutral">保存中...</Badge>}
         </div>
-        <div className="flex items-center gap-2">
-          {isSaving && <Badge tone="neutral">同步保存中...</Badge>}
-          <Badge tone={batchBlockedReason ? "danger" : "accent"}>
-            {roleDisplayName}
-          </Badge>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!isBatchMode && currentSchedule && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setScheduleEditorOpen(true)}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              <span>
+                {currentSchedule.enabled ? currentSchedule.cronExpression : "排程"}
+              </span>
+              {scheduleLinkage.missingModules.length > 0 && (
+                <span className="ml-0.5 rounded-full bg-[var(--status-warn-soft)] px-1.5 text-[10px] font-semibold text-[var(--status-warn)]">
+                  缺{scheduleLinkage.missingModules.length}
+                </span>
+              )}
+            </Button>
+          )}
+          {!isBatchMode && role && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setDailyDrawerOpen(true)}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                今日进度
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setApprovalDrawerOpen(true)}
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                授权核对
+              </Button>
+            </>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={controlsDisabled}
+            onClick={() => setTemplateOpen(true)}
+          >
+            <Bookmark className="h-3.5 w-3.5" />
+            模板
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={controlsDisabled}
+            onClick={() => setShareOpen(true)}
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            分享设置
+          </Button>
         </div>
       </div>
 
-      {/* P0-02: Strict Batch Target Scope Inspector */}
-      {isBatchMode && (
-        batchBlockedReason ? (
-          <Alert tone="danger" title="批量目标范围无效 · 已禁止保存">
-            <div className="space-y-2">
-              <p>{batchBlockedReason}</p>
-              <div>
-                <Button size="sm" variant="secondary" asChild>
-                  <Link to="/workspace/tokens" className="no-underline">
-                    返回角色管理重新选择
-                  </Link>
-                </Button>
-              </div>
+      {/* Batch Mode Target Bar */}
+      {isBatchMode &&
+        (batchBlockedReason ? (
+          <Alert tone="danger" title="批量目标无效">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{batchBlockedReason}</span>
+              <Button size="sm" variant="secondary" asChild>
+                <Link to="/workspace/tokens" className="no-underline">
+                  返回选择
+                </Link>
+              </Button>
             </div>
           </Alert>
         ) : (
-          <Panel className="p-4 space-y-2.5 border border-[var(--accent-primary)]/30">
+          <div className="rounded-[10px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] px-3.5 py-2.5 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 <Badge tone="accent" className="tabular-nums">
-                  批量模式 · 目标 {batchTargetIds.length} / {BATCH_SETTINGS_MAX_ROLES} 个角色
+                  批量 · {batchTargetIds.length} / {BATCH_SETTINGS_MAX_ROLES} 角色
                 </Badge>
-                <span className="text-[12px] text-[var(--ink-secondary)]">
-                  来源：
+                <span className="text-[var(--ink-secondary)]">
                   {batchScopeSource === "filtered"
-                    ? "当前筛选结果"
+                    ? "当前筛选"
                     : batchScopeSource === "all"
                       ? "全部角色"
-                      : "明确勾选的角色"}
+                      : "已选角色"}
                 </span>
                 {batchResolution.invalidIds.length > 0 && (
                   <Badge tone="warn">
-                    已忽略 {batchResolution.invalidIds.length} 个无效 ID
+                    忽略 {batchResolution.invalidIds.length} 项无效
                   </Badge>
                 )}
               </div>
@@ -1442,7 +1558,7 @@ export function RoleSettingsPage() {
                 onClick={() => setBatchTargetsExpanded((v) => !v)}
                 className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-primary)] cursor-pointer"
               >
-                {batchTargetsExpanded ? "收起目标清单" : "核对目标角色"}
+                {batchTargetsExpanded ? "收起" : "目标角色"}
                 {batchTargetsExpanded ? (
                   <ChevronUp className="h-3.5 w-3.5" />
                 ) : (
@@ -1450,18 +1566,10 @@ export function RoleSettingsPage() {
                 )}
               </button>
             </div>
-            <p className="text-[12px] text-[var(--ink-secondary)]">
-              当前表单以首个目标角色（{batchTargetRoles[0]?.name ?? "—"}）作为预览基线；在批量模式下，修改项会先暂存，点击「预览差异」即可一次请求核对全部{" "}
-              <strong className="font-mono text-[var(--ink-primary)]">
-                {batchTargetIds.length}
-              </strong>{" "}
-              个角色的变更明细并带版本锁提交。
-            </p>
+
             {batchVersionsStatus === "error" && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--status-warn)]/45 bg-[var(--status-warn-soft)]/30 px-3 py-2 text-[12px] text-[var(--status-warn)]">
-                <span>
-                  批量目标基线版本锁加载失败，暂停/分组/套用模板已拦截保护，请重试拉取版本。
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3 py-1.5 text-[12px] text-[var(--status-warn)]">
+                <span>版本锁加载失败，请重试</span>
                 <Button
                   type="button"
                   size="sm"
@@ -1469,16 +1577,17 @@ export function RoleSettingsPage() {
                   onClick={() => setBatchVersionsEpoch((n) => n + 1)}
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  重新获取版本锁
+                  重试
                 </Button>
               </div>
             )}
+
             {stagedBatchCount > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--accent-primary-soft)]/50 px-3 py-2 text-[12px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-white px-3 py-1.5 text-[12px] border border-[var(--border-strong)] dark:bg-[var(--surface-elevated)] dark:border-[var(--border-subtle)]">
                 <span className="font-medium text-[var(--ink-primary)] tabular-nums">
-                  已暂存 <strong>{stagedBatchCount}</strong> 项待提交修改（尚未写入服务端）
+                  已暂存 <strong>{stagedBatchCount}</strong> 项修改
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
                     size="sm"
@@ -1486,7 +1595,7 @@ export function RoleSettingsPage() {
                     disabled={bulkBusy || batchPreviewMutation.isPending}
                     onClick={handleDiscardBatchStaged}
                   >
-                    放弃暂存
+                    放弃
                   </Button>
                   <Button
                     type="button"
@@ -1496,14 +1605,15 @@ export function RoleSettingsPage() {
                   >
                     <Eye className="h-3.5 w-3.5" />
                     {batchPreviewMutation.isPending
-                      ? "计算差异中..."
-                      : `预览差异并提交 (${batchTargetIds.length})`}
+                      ? "计算中..."
+                      : `预览并提交 (${batchTargetIds.length})`}
                   </Button>
                 </div>
               </div>
             )}
+
             {batchTargetsExpanded && (
-              <div className="flex flex-wrap gap-1.5 rounded-[10px] bg-[var(--surface-fill)]/55 p-2.5 text-[11px]">
+              <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
                 {batchTargetRoles.map((r) => (
                   <Badge key={r.id} tone="neutral">
                     {r.name} · {r.server}
@@ -1511,30 +1621,24 @@ export function RoleSettingsPage() {
                 ))}
               </div>
             )}
-          </Panel>
-        )
-      )}
+          </div>
+        ))}
 
-      {/* P0-01: Batch Template Apply Failure / Partial Result Details & Retry Panel */}
+      {/* Template Apply Partial Failure */}
       {templateApplyState && (
-        <Panel className="overflow-hidden border border-[var(--status-warn)]/45">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--status-warn-soft)]/35 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[var(--ink-primary)]">
+        <div className="overflow-hidden rounded-[10px] border border-[var(--status-warn)]/35 bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--status-warn-soft)] px-3.5 py-2.5 dark:border-[var(--border-subtle)] dark:bg-[var(--status-warn-soft)]/30">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-[var(--ink-primary)]">
               <AlertTriangle className="h-4 w-4 text-[var(--status-warn)]" />
-              <span>
-                模板「{templateApplyState.template.name}」执行结果明细
-              </span>
+              <span>模板「{templateApplyState.template.name}」</span>
               <Badge tone="ok" className="tabular-nums">
                 成功 {templateApplyState.outcome.succeededCount}
               </Badge>
               <Badge tone="danger" className="tabular-nums">
                 失败 {templateApplyState.outcome.failedCount}
               </Badge>
-              <Badge tone="neutral" className="tabular-nums">
-                未执行 {templateApplyState.outcome.skippedCount}
-              </Badge>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               {templateApplyState.outcome.settingsSucceeded &&
                 (templateApplyState.outcome.failedCount > 0 ||
                   templateApplyState.outcome.skippedCount > 0) && (
@@ -1546,7 +1650,7 @@ export function RoleSettingsPage() {
                     <RotateCcw
                       className={`h-3.5 w-3.5 ${templateApplyState.retrying ? "animate-spin" : ""}`}
                     />
-                    {templateApplyState.retrying ? "重试中..." : "仅重试失败项"}
+                    重试失败项
                   </Button>
                 )}
               <Button
@@ -1554,22 +1658,20 @@ export function RoleSettingsPage() {
                 variant="ghost"
                 onClick={() => setTemplateApplyState(null)}
               >
-                关闭明细
+                关闭
               </Button>
             </div>
           </div>
-
-          <div className="max-h-56 divide-y divide-[var(--border-subtle)] overflow-y-auto px-4 py-2 text-[12px]">
+          <div className="max-h-48 divide-y divide-[var(--border-subtle)] overflow-y-auto px-3.5 py-1.5 text-[12px] dark:divide-[var(--border-subtle)]">
             {!templateApplyState.outcome.settingsSucceeded && (
-              <div className="py-2 text-[var(--status-danger)]">
-                任务设置写入失败：{templateApplyState.outcome.settingsError}
-                （已立即终止后续排程更新，未向排程接口发送任何写请求）。
+              <div className="py-1.5 text-[var(--status-danger)]">
+                {templateApplyState.outcome.settingsError}
               </div>
             )}
             {templateApplyState.outcome.scheduleResults.map((row) => (
               <div
                 key={row.roleId}
-                className="flex flex-wrap items-center justify-between gap-2 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 py-1.5"
               >
                 <span className="font-medium text-[var(--ink-primary)]">
                   {row.roleName}
@@ -1590,107 +1692,43 @@ export function RoleSettingsPage() {
                     }
                   >
                     {row.status === "succeeded"
-                      ? "排程已更新"
+                      ? "成功"
                       : row.status === "failed"
-                        ? "排程失败"
+                        ? "失败"
                         : "未执行"}
                   </Badge>
                 </div>
               </div>
             ))}
           </div>
-        </Panel>
+        </div>
       )}
 
-      <Alert tone="warn" title="实验阶段 · 实服未验收">
-        共 {ROLE_TASK_SETTINGS_CATALOG.length} 项设置（138 个开关、17 个参数），其中{" "}
-        {ROLE_TASK_SETTINGS_CATALOG.length - UNIMPLEMENTED_SETTING_COUNT}{" "}
-        项已接入后端代码引用，其余{" "}
-        {UNIMPLEMENTED_SETTING_COUNT} 项已逐项标注「{UNIMPLEMENTED_TASK_BADGE}」（
-        {UNIMPLEMENTED_TASK_HINT}）。当前可执行开关已开启{" "}
-        <strong className="font-mono tabular-nums">
-          {executableSwitchStats.enabled}/{executableSwitchStats.total}
-        </strong>
-        {scheduleLinkage.enabledUnimplementedKeys.length > 0
-          ? `（另有 ${scheduleLinkage.enabledUnimplementedKeys.length} 项未接入开关处于开启状态，统计可执行项时已排除）`
-          : ""}
-        。
-      </Alert>
-
-      {/* Single-role Schedule Module Linkage Card */}
-      {!isBatchMode && currentSchedule && (
-        <Panel className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Link2 className="h-4 w-4 text-[var(--accent-primary)]" />
-              <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                调度模块联动
-              </span>
-              <Badge tone={currentSchedule.enabled ? "ok" : "neutral"}>
-                {currentSchedule.enabled ? "定时已启用" : "定时未启用"}
-              </Badge>
-              <span className="font-mono text-[12px] text-[var(--ink-secondary)]">
-                {currentSchedule.cronExpression}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              {scheduleLinkage.missingModules.length > 0 && (
-                <Button
-                  size="sm"
-                  disabled={updateTaskConfigMutation.isPending}
-                  onClick={() => void handleEnableMissingModules()}
-                >
-                  一键补齐 {scheduleLinkage.missingModules.length} 个模块
-                </Button>
-              )}
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setScheduleEditorOpen(true)}
-              >
-                <Clock className="h-3.5 w-3.5" />
-                编辑排程
-              </Button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="text-[var(--ink-muted)]">当前排程模块：</span>
-            {currentSchedule.enabledModules.length > 0 ? (
-              currentSchedule.enabledModules.map((mod) => (
-                <Badge key={mod} tone="accent">
-                  {GAME_MODULE_SHORT_LABELS[mod] ?? mod}
-                </Badge>
-              ))
-            ) : (
-              <Badge tone="neutral">未选择模块</Badge>
-            )}
-          </div>
-
-          {scheduleLinkage.missingModules.length > 0 && (
-            <Alert tone="warn" title="检测到已开设置未绑定对应调度模块">
-              你开启了属于「
+      {!isBatchMode && scheduleLinkage.missingModules.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3.5 py-2 text-[12px] text-[var(--status-warn)] dark:border-[var(--status-warn)]/40 dark:bg-[var(--status-warn-soft)]/25 dark:text-[var(--status-warn)]">
+          <div className="flex items-center gap-2">
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              排程未勾选：
               {scheduleLinkage.missingModules
                 .map((m) => GAME_MODULE_SHORT_LABELS[m])
                 .join("、")}
-              」的任务设置，但当前排程未勾选对应模块，定时及默认执行不会运行这些项。点击右上角「一键补齐」即可同步启用。
-            </Alert>
-          )}
-        </Panel>
+            </span>
+          </div>
+          <Button
+            size="sm"
+            disabled={updateTaskConfigMutation.isPending}
+            onClick={() => void handleEnableMissingModules()}
+          >
+            一键补齐
+          </Button>
+        </div>
       )}
 
-      {/* BE-11: Single-role Official Daily Task Status */}
-      {!isBatchMode && role && <DailyTaskStatusCard roleId={role.id} />}
-
       {settingsQuery.isError && (
-        <Alert tone="danger" title="加载角色设置失败">
+        <Alert tone="danger" title="加载失败">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              {formatErrorText(
-                settingsQuery.error,
-                "无法读取服务端角色设置，请检查后端连接。"
-              )}
-            </span>
+            <span>{formatErrorText(settingsQuery.error, "无法读取角色设置")}</span>
             <Button
               size="sm"
               variant="secondary"
@@ -1703,507 +1741,491 @@ export function RoleSettingsPage() {
       )}
 
       {reconnectRemaining && (
-        <Alert tone="warn" title="检测到重复登录 · 防顶号冷却生效中">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="h-4 w-4 shrink-0" />
-            <span>
-              服务端已暂停该角色自动与手动上号，剩余冷却时间{" "}
-              <strong className="font-mono tabular-nums">
-                {reconnectRemaining}
-              </strong>
-              （只读保护，清除手动暂停不会跳过防顶号冷却）。
-            </span>
-          </div>
+        <Alert tone="warn" title="防顶号冷却中">
+          <span className="font-mono tabular-nums">剩余 {reconnectRemaining}</span>
         </Alert>
       )}
 
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
 
-      {/* 2x5 Apple Category Icon Grid */}
-      <Panel className="p-3">
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-          {TASK_CATEGORIES.map((cat) => {
-            const Icon = CATEGORY_ICONS[cat.id];
-            const active = category === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => handleSelectCategory(cat.id)}
-                className={`flex flex-col items-center justify-center gap-1.5 rounded-[12px] px-1 py-2.5 text-center transition-[background-color,color,transform] duration-150 active:scale-[0.96] cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]"
-                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-fill)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                <span
-                  className={`flex h-9 w-9 items-center justify-center rounded-[10px] transition-colors ${
-                    active
-                      ? "bg-[var(--accent-primary)] text-white shadow-xs"
-                      : "bg-[var(--surface-fill)] text-[var(--ink-secondary)]"
-                  }`}
-                >
-                  <Icon className="h-[18px] w-[18px]" />
-                </span>
-                <span
-                  className={`text-[11px] leading-tight sm:text-[12px] ${
-                    active ? "font-semibold" : "font-medium"
-                  }`}
-                >
-                  {cat.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </Panel>
-
-      {/* Category Title + Count + Share/Template Buttons */}
-      <div
-        id="settings-section-head"
-        ref={sectionHeadRef}
-        className="flex scroll-mt-20 flex-wrap items-center justify-between gap-2 px-1"
-      >
-        <div className="flex items-center gap-2">
-          <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-            {activeCategoryMeta.sectionTitle}
-          </h2>
-          <Badge tone="neutral" className="tabular-nums">
-            {displayedSettingCount} 项设置
-          </Badge>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={controlsDisabled}
-            onClick={() => setTemplateOpen(true)}
+      {/* 1:1 Monster Desktop Task Settings Layout: Left Tabs + Right Scrollable Module Cards */}
+      <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white shadow-[0_12px_32px_rgba(15,82,65,0.06)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)] overflow-hidden">
+        <div
+          className={
+            embeddedInModal
+              ? "flex flex-col md:flex-row min-h-[min(560px,calc(82dvh-160px))]"
+              : "flex flex-col md:flex-row min-h-[min(720px,calc(100vh-200px))]"
+          }
+        >
+          {/* Left Navigation Rail (136px desktop, horizontal scroll on mobile) */}
+          <nav
+            aria-label="任务设置分类"
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-2.5 no-scrollbar md:w-[152px] md:flex-col md:border-b-0 md:border-r dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]/60"
           >
-            <Bookmark className="h-3.5 w-3.5" />
-            模板管理
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={controlsDisabled}
-            onClick={() => setShareOpen(true)}
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            分享设置
-          </Button>
-        </div>
-      </div>
-
-      {/* Availability Filter + Search Task Switches */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索任务开关、分组或设置键（如 盐场、梦境、黑市、灯神）"
-            className="bg-[var(--surface-panel)] pl-10 ring-1 ring-[var(--border-subtle)]"
-          />
-        </div>
-        <div className="flex flex-wrap items-center gap-1 rounded-full bg-[var(--surface-fill)] p-1 text-[12px]">
-          {(
-            [
-              { id: "all", label: "全部" },
-              { id: "enabled", label: "已开启" },
-              { id: "supported", label: "已接入" },
-              {
-                id: "unimplemented",
-                label: `未接入 (${UNIMPLEMENTED_SETTING_COUNT})`,
-              },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              onClick={() => setAvailabilityFilter(opt.id)}
-              className={`rounded-full px-3 py-1 font-medium transition-colors cursor-pointer ${
-                availabilityFilter === opt.id
-                  ? "bg-[var(--surface-panel)] text-[var(--ink-primary)] shadow-xs"
-                  : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Temporary Pause & Group Label Card */}
-      {showPauseCard && (
-        <Panel className="p-4 space-y-4">
-          <div className="space-y-3">
-            <div className="space-y-0.5">
-              <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                临时暂停上号
-              </div>
-              <p className="text-[12px] text-[var(--ink-secondary)]">
-                持久化至服务端调度器，倒计时结束前自动跳过 Cron 并拦截手动运行，期间不会顶号
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="text-[13px] text-[var(--ink-secondary)]">
-                暂停时长：
-              </span>
-              <div className="flex items-center gap-1.5 rounded-[10px] bg-[var(--surface-fill)] px-3 py-1">
-                <input
-                  type="number"
-                  min={1}
-                  max={1440}
-                  step={1}
-                  value={pauseMinutes}
-                  disabled={controlsDisabled}
-                  onChange={(e) => setPauseMinutes(e.target.value)}
-                  aria-label="暂停时长（分钟）"
-                  className="w-16 bg-transparent font-mono text-[16px] font-semibold text-[var(--ink-primary)] focus:outline-none tabular-nums"
-                />
-                <span className="text-[12px] text-[var(--ink-muted)]">分钟</span>
-              </div>
-              <Button
-                size="sm"
-                disabled={controlsDisabled || isSaving}
-                onClick={() => void handlePause()}
-              >
-                暂停上号
-              </Button>
-              {remainingText && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={controlsDisabled || isSaving}
-                  onClick={() => void handleResume()}
-                >
-                  立即恢复
-                </Button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-[12px]">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  remainingText
-                    ? "bg-[var(--status-warn)]"
-                    : "bg-[var(--status-ok-fill)]"
-                }`}
-              />
-              <span className="text-[var(--ink-secondary)]">当前状态：</span>
-              <span className="font-medium text-[var(--ink-primary)] tabular-nums">
-                {remainingText
-                  ? `手动暂停中 · 剩余 ${remainingText}`
-                  : "正常可调度"}
-              </span>
-            </div>
-          </div>
-
-          <div className="border-t border-[var(--border-subtle)] pt-3.5 space-y-2">
-            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
-              <Tag className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-              <span>角色分组标签（服务端持久化）</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={groupLabelInput}
-                disabled={controlsDisabled}
-                onChange={(e) => setGroupLabelInput(e.target.value)}
-                placeholder="例如：主力号 / 盐场组 / 小号队（留空则清除）"
-                maxLength={48}
-                className="flex-1 min-w-[200px]"
-              />
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={controlsDisabled || isSaving}
-                onClick={() => void handleSaveGroup()}
-              >
-                保存分组
-              </Button>
-            </div>
-          </div>
-        </Panel>
-      )}
-
-      {/* Setting Cards & Collapsible Groups */}
-      <div className="space-y-3">
-        {settingsQuery.isPending && sourceRoleId ? (
-          <Panel className="p-8 text-center text-[13px] text-[var(--ink-muted)]">
-            正在从服务端加载 155 项任务设置...
-          </Panel>
-        ) : renderedBlocks.length === 0 ? (
-          <Panel className="p-8 text-center text-[13px] text-[var(--ink-muted)]">
-            {query.trim()
-              ? `没有找到与「${query}」匹配的任务开关。`
-              : "当前筛选条件下暂无匹配项。"}
-          </Panel>
-        ) : (
-          renderedBlocks.map((block, index) => {
-            if (block.kind === "single") {
-              const { item } = block;
-              const displayLabel =
-                category === "lineup"
-                  ? (item.lineupLabel ?? item.label)
-                  : item.label;
-              const support = getSettingSupportMeta(item.key);
-              const isUnimplemented = support.status !== "supported";
-              const reqModule = getRequiredModuleForSetting(item.key);
-              const showModuleTag =
-                reqModule &&
-                reqModule !== "daily-tasks" &&
-                reqModule !== "global";
-              const moduleMissing =
-                showModuleTag &&
-                !isBatchMode &&
-                Boolean(scheduleLinkage.byModule[reqModule]?.missing);
-              const hasBatchDiff = batchDivergentKeys.has(item.key);
+            {TASK_CATEGORIES.map((cat) => {
+              const Icon = CATEGORY_ICONS[cat.id];
+              const active = category === cat.id;
               return (
-                <Panel
-                  key={item.key}
-                  className="flex items-center justify-between gap-4 px-4 py-3.5"
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => handleSelectCategory(cat.id)}
+                  className={`flex shrink-0 items-center gap-2 rounded-[8px] px-2.5 py-[9px] text-left text-[13px] transition-colors cursor-pointer ${
+                    active
+                      ? "bg-[var(--accent-primary-soft)] font-semibold text-[var(--accent-primary)] dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]"
+                      : "font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-canvas)] hover:text-[var(--ink-primary)] dark:text-[var(--ink-secondary)] dark:hover:bg-[var(--surface-fill)]"
+                  }`}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {item.icon && (
-                      <img
-                        src={item.icon}
-                        alt={displayLabel}
-                        className="h-6 w-6 shrink-0 object-contain"
-                        loading="lazy"
-                      />
-                    )}
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5 text-[15px] font-medium text-[var(--ink-primary)]">
-                        <span>{displayLabel}</span>
-                        {hasBatchDiff && (
-                          <Badge tone="neutral">多角色存在差异</Badge>
-                        )}
-                        {isUnimplemented && (
-                          <Badge tone="warn" title={support.reason}>
-                            {UNIMPLEMENTED_TASK_BADGE}
-                          </Badge>
-                        )}
-                        {showModuleTag && (
-                          <Badge tone={moduleMissing ? "warn" : "neutral"}>
-                            {MODULE_REQUIREMENT_LABELS[reqModule]}
-                            {moduleMissing ? " · 未勾选" : ""}
-                          </Badge>
-                        )}
-                        {item.helpText && (
-                          <button
-                            type="button"
-                            title={item.helpText}
-                            aria-label={`${displayLabel}说明`}
-                            onClick={() =>
-                              setOpenHelpKey((prev) =>
-                                prev === item.key ? null : item.key
-                              )
-                            }
-                            className="inline-flex text-[var(--ink-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
-                          >
-                            <HelpCircle className="h-4 w-4" />
-                          </button>
-                        )}
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{cat.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right Scrollable Settings Content */}
+          <div className="min-w-0 flex-1 p-4 space-y-3">
+            {/* Heading + Compact Search & Filter */}
+            <div
+              id="settings-section-head"
+              ref={sectionHeadRef}
+              className="flex flex-wrap items-center justify-between gap-2 scroll-mt-20"
+            >
+              <div className="flex items-center gap-2">
+                <h2 className="m-0 text-[16px] font-semibold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                  {activeCategoryMeta.sectionTitle}
+                </h2>
+                <span className="rounded-full bg-[var(--accent-primary-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-primary)] tabular-nums dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]">
+                  {displayedSettingCount} 项设置
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="relative w-[190px] sm:w-[220px]">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="搜索设置项"
+                    aria-label="搜索设置项"
+                    className="h-8 w-full rounded-[8px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] pl-8 pr-2.5 text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent-primary)] focus:bg-white focus:outline-none dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]"
+                  />
+                </div>
+                <div className="flex items-center gap-0.5 rounded-[8px] bg-[var(--surface-tinted)] p-0.5 text-[11px] dark:bg-[var(--surface-fill)]">
+                  {(
+                    [
+                      { id: "all", label: "全部" },
+                      { id: "enabled", label: "已开" },
+                      { id: "approval", label: "需确认" },
+                      { id: "unimplemented", label: "未开放" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAvailabilityFilter(opt.id)}
+                      className={`rounded-[6px] px-2 py-1 font-medium transition-colors cursor-pointer ${
+                        availabilityFilter === opt.id
+                          ? "bg-white text-[var(--accent-primary)] shadow-2xs dark:bg-[var(--surface-panel)] dark:text-[var(--accent-primary)]"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] dark:text-[var(--ink-secondary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Scroll Area */}
+            <div
+              className={
+                embeddedInModal
+                  ? "space-y-2.5 md:max-h-[calc(82dvh-230px)] md:overflow-y-auto md:pr-1"
+                  : "space-y-2.5 md:max-h-[calc(100vh-280px)] md:overflow-y-auto md:pr-1"
+              }
+            >
+              {/* Monster Pause Card (.desktop-task-module-card) */}
+              {showPauseCard && (
+                <div className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-white shadow-[0_1px_2px_rgba(15,82,65,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-elevated)]">
+                    <div className="min-w-0">
+                      <div className="text-[13px] font-semibold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                        临时暂停上号
                       </div>
-                      {item.description && (
-                        <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-                          {item.description}
-                        </p>
-                      )}
-                      {!isUnimplemented && getSettingExecutionCondition(item.key) && (
-                        <p className="text-[12px] leading-[17px] text-[var(--accent-primary)]">
-                          {getSettingExecutionCondition(item.key)}
-                        </p>
-                      )}
-                      {isUnimplemented && (
-                        <p className="text-[12px] leading-[17px] text-[var(--status-warn)]">
-                          {support.reason ?? UNIMPLEMENTED_TASK_HINT}
-                        </p>
-                      )}
-                      {renderDependencyHint(item)}
-                      {item.helpText && openHelpKey === item.key && (
-                        <p className="text-[12px] leading-[17px] text-[var(--accent-primary)]">
-                          {item.helpText}
-                        </p>
+                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        倒计时结束前不会自动上号
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                          remainingText
+                            ? "bg-[var(--status-warn-soft)] text-[var(--status-warn)]"
+                            : "bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]"
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            remainingText ? "bg-[var(--status-warn)]" : "bg-[var(--accent-primary)]"
+                          }`}
+                        />
+                        {remainingText
+                          ? `暂停中 · 剩余 ${remainingText}`
+                          : "当前允许上号"}
+                      </span>
+                      {remainingText && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={controlsDisabled || isSaving}
+                          onClick={() => void handleResume()}
+                        >
+                          立即恢复
+                        </Button>
                       )}
                     </div>
                   </div>
-                  <div className="shrink-0">{renderControl(item)}</div>
-                </Panel>
-              );
-            }
 
-            const isCollapsed = Boolean(collapsedGroups[block.title]);
-            const executableGroupSwitches = block.items.filter(
-              (i) =>
-                i.type === "switch" &&
-                getSettingSupportMeta(i.key).status === "supported"
-            );
-            const enabledSwitchCount = executableGroupSwitches.filter((i) =>
-              Boolean(values[i.key] ?? i.defaultValue)
-            ).length;
-            const totalSwitchCount = executableGroupSwitches.length;
-            const unimplementedGroupCount = block.items.filter(
-              (i) =>
-                i.type === "switch" &&
-                getSettingSupportMeta(i.key).status !== "supported"
-            ).length;
+                  <div className="mx-3 border-t border-[var(--border-subtle)] py-2.5 dark:border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[12px] text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
+                        暂停时长
+                      </span>
+                      <div className="flex items-center gap-1 rounded-[7px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] px-2 py-1 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]">
+                        <input
+                          type="number"
+                          min={1}
+                          max={1440}
+                          step={1}
+                          value={pauseMinutes}
+                          disabled={controlsDisabled}
+                          onChange={(e) => setPauseMinutes(e.target.value)}
+                          aria-label="暂停时长"
+                          className="w-12 bg-transparent text-center font-mono text-[13px] font-semibold text-[var(--ink-primary)] focus:outline-none tabular-nums"
+                        />
+                        <span className="text-[11px] text-[var(--ink-muted)]">分钟</span>
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={controlsDisabled || isSaving}
+                        onClick={() => void handlePause()}
+                      >
+                        暂停上号
+                      </Button>
+                    </div>
 
-            const subGroups = new Map<string, SettingItemDef[]>();
-            for (const item of block.items) {
-              const sg = item.subGroup ?? "__root__";
-              const list = subGroups.get(sg) ?? [];
-              list.push(item);
-              subGroups.set(sg, list);
-            }
-
-            return (
-              <Panel key={`${block.title}-${index}`} className="overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setCollapsedGroups((prev) => ({
-                      ...prev,
-                      [block.title]: !prev[block.title],
-                    }))
-                  }
-                  className="flex w-full items-center justify-between gap-2 px-4 py-3.5 text-left transition-colors hover:bg-[var(--surface-fill)]/50 cursor-pointer"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                      {block.title}
-                    </span>
-                    {totalSwitchCount > 0 && (
-                      <Badge tone="neutral" className="tabular-nums">
-                        可执行 {enabledSwitchCount}/{totalSwitchCount}
-                      </Badge>
-                    )}
-                    {unimplementedGroupCount > 0 && (
-                      <Badge tone="warn" className="tabular-nums">
-                        {unimplementedGroupCount} 项{UNIMPLEMENTED_TASK_BADGE}
-                      </Badge>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      <Tag className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                      <input
+                        value={groupLabelInput}
+                        disabled={controlsDisabled}
+                        onChange={(e) => setGroupLabelInput(e.target.value)}
+                        placeholder="分组标签"
+                        maxLength={48}
+                        className="h-8 w-[140px] rounded-[7px] border border-[var(--border-strong)] bg-[var(--surface-tinted)] px-2.5 text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:outline-none dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]"
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={controlsDisabled || isSaving}
+                        onClick={() => void handleSaveGroup()}
+                      >
+                        保存
+                      </Button>
+                    </div>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--accent-primary)]">
-                    {isCollapsed ? "展开" : "收起"}
-                    {isCollapsed ? (
-                      <ChevronDown className="h-4 w-4" />
-                    ) : (
-                      <ChevronUp className="h-4 w-4" />
-                    )}
-                  </span>
-                </button>
+                </div>
+              )}
 
-                {!isCollapsed && (
-                  <div className="border-t border-[var(--border-subtle)]">
-                    {Array.from(subGroups.entries()).map(([sgName, sgItems]) => (
-                      <div key={sgName}>
-                        {sgName !== "__root__" && (
-                          <div className="bg-[var(--surface-fill)]/55 px-4 py-1.5 text-[12px] font-semibold text-[var(--ink-secondary)]">
-                            {sgName}
-                          </div>
-                        )}
-                        <div className="divide-y divide-[var(--border-subtle)]">
-                          {sgItems.map((item) => {
-                            const support = getSettingSupportMeta(item.key);
-                            const isUnimplemented = support.status !== "supported";
-                            const reqModule = getRequiredModuleForSetting(item.key);
-                            const showModuleTag =
-                              reqModule &&
-                              reqModule !== "daily-tasks" &&
-                              reqModule !== "global";
-                            const moduleMissing =
-                              showModuleTag &&
-                              !isBatchMode &&
-                              Boolean(scheduleLinkage.byModule[reqModule]?.missing);
-                            const hasBatchDiff = batchDivergentKeys.has(item.key);
-                            return (
-                              <div
-                                key={item.key}
-                                className="flex items-center justify-between gap-4 px-4 py-3"
-                              >
-                                <div className="flex min-w-0 items-center gap-2.5">
-                                  {item.icon && (
-                                    <img
-                                      src={item.icon}
-                                      alt={item.label}
-                                      className="h-5 w-5 shrink-0 object-contain"
-                                      loading="lazy"
-                                    />
-                                  )}
-                                  <div className="min-w-0 space-y-0.5">
-                                    <div className="flex flex-wrap items-center gap-1.5 text-[14px] font-medium text-[var(--ink-primary)]">
-                                      <span>{item.label}</span>
-                                      {hasBatchDiff && (
-                                        <Badge tone="neutral">多角色存在差异</Badge>
-                                      )}
-                                      {isUnimplemented && (
-                                        <Badge tone="warn" title={support.reason}>
-                                          {UNIMPLEMENTED_TASK_BADGE}
-                                        </Badge>
-                                      )}
-                                      {showModuleTag && (
-                                        <Badge tone={moduleMissing ? "warn" : "neutral"}>
-                                          {MODULE_REQUIREMENT_LABELS[reqModule]}
-                                          {moduleMissing ? " · 未勾选" : ""}
-                                        </Badge>
-                                      )}
-                                      {item.helpText && (
-                                        <button
-                                          type="button"
-                                          title={item.helpText}
-                                          aria-label={`${item.label}说明`}
-                                          onClick={() =>
-                                            setOpenHelpKey((prev) =>
-                                              prev === item.key ? null : item.key
-                                            )
-                                          }
-                                          className="inline-flex text-[var(--ink-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
-                                        >
-                                          <HelpCircle className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                    {item.description && (
-                                      <p className="text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-                                        {item.description}
-                                      </p>
-                                    )}
-                                    {!isUnimplemented && getSettingExecutionCondition(item.key) && (
-                                      <p className="text-[12px] leading-[17px] text-[var(--accent-primary)]">
-                                        {getSettingExecutionCondition(item.key)}
-                                      </p>
-                                    )}
-                                    {isUnimplemented && (
-                                      <p className="text-[12px] leading-[17px] text-[var(--status-warn)]">
-                                        {support.reason ?? UNIMPLEMENTED_TASK_HINT}
-                                      </p>
-                                    )}
-                                    {renderDependencyHint(item)}
-                                    {item.helpText && openHelpKey === item.key && (
-                                      <p className="text-[12px] leading-[17px] text-[var(--accent-primary)]">
-                                        {item.helpText}
-                                      </p>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="shrink-0">{renderControl(item)}</div>
+              {/* Setting Module Cards */}
+              {settingsQuery.isPending && sourceRoleId ? (
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] py-10 text-center text-[12px] text-[var(--ink-muted)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+                  正在加载任务设置...
+                </div>
+              ) : renderedBlocks.length === 0 ? (
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] py-10 text-center text-[12px] text-[var(--ink-muted)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-elevated)]">
+                  暂无匹配项
+                </div>
+              ) : (
+                renderedBlocks.map((block, index) => {
+                  if (block.kind === "single") {
+                    const { item } = block;
+                    const displayLabel =
+                      category === "lineup"
+                        ? (item.lineupLabel ?? item.label)
+                        : item.label;
+                    const support = getSettingSupportMeta(item.key);
+                    const isUnimplemented = support.status !== "supported";
+                    const hasBatchDiff = batchDivergentKeys.has(item.key);
+                    const tooltipText =
+                      item.helpText ??
+                      (isUnimplemented
+                        ? (support.reason ?? UNIMPLEMENTED_TASK_HINT)
+                        : getSettingExecutionCondition(item.key));
+
+                    return (
+                      <div
+                        key={item.key}
+                        className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-white shadow-[0_1px_2px_rgba(15,82,65,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]"
+                      >
+                        <div className="flex min-h-[48px] items-center justify-between gap-3 bg-[var(--surface-tinted)] px-3 py-2 dark:bg-[var(--surface-elevated)]/70">
+                          <div className="flex min-w-0 items-center gap-2">
+                            {item.icon && (
+                              <img
+                                src={item.icon}
+                                alt={displayLabel}
+                                className="h-5 w-5 shrink-0 object-contain"
+                                loading="lazy"
+                              />
+                            )}
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                                <span>{displayLabel}</span>
+                                {hasBatchDiff && (
+                                  <Badge tone="neutral">有差异</Badge>
+                                )}
+                                {isUnimplemented && (
+                                  <Badge tone="neutral" title={support.reason}>
+                                    {UNIMPLEMENTED_TASK_BADGE}
+                                  </Badge>
+                                )}
+                                {!isUnimplemented && support.requiresApproval && (
+                                  <Badge
+                                    tone={
+                                      !isBatchMode &&
+                                      effectiveApproval.status === "synced" &&
+                                      effectiveApproval.grantedKeys.has(item.key)
+                                        ? "ok"
+                                        : "warn"
+                                    }
+                                  >
+                                    {!isBatchMode &&
+                                    effectiveApproval.status === "synced" &&
+                                    effectiveApproval.grantedKeys.has(item.key)
+                                      ? "已授权"
+                                      : APPROVAL_REQUIRED_BADGE}
+                                  </Badge>
+                                )}
+                                {tooltipText && (
+                                  <button
+                                    type="button"
+                                    title={tooltipText}
+                                    aria-label="查看设置说明"
+                                    onClick={() =>
+                                      setOpenHelpKey((prev) =>
+                                        prev === item.key ? null : item.key
+                                      )
+                                    }
+                                    className="inline-flex text-[var(--ink-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
+                                  >
+                                    <HelpCircle className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </div>
-                            );
-                          })}
+                              {renderDependencyHint(item)}
+                              {tooltipText && openHelpKey === item.key && (
+                                <p className="m-0 mt-1 text-[11px] leading-[1.45] text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
+                                  {tooltipText}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="shrink-0">{renderControl(item)}</div>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </Panel>
-            );
-          })
-        )}
+                    );
+                  }
+
+                  const isCollapsed = Boolean(collapsedGroups[block.title]);
+                  const executableGroupSwitches = block.items.filter(
+                    (i) =>
+                      i.type === "switch" &&
+                      getSettingSupportMeta(i.key).status === "supported"
+                  );
+                  const enabledSwitchCount = executableGroupSwitches.filter((i) =>
+                    Boolean(values[i.key] ?? i.defaultValue)
+                  ).length;
+                  const totalSwitchCount = executableGroupSwitches.length;
+
+                  const subGroups = new Map<string, SettingItemDef[]>();
+                  for (const item of block.items) {
+                    const sg = item.subGroup ?? "__root__";
+                    const list = subGroups.get(sg) ?? [];
+                    list.push(item);
+                    subGroups.set(sg, list);
+                  }
+
+                  return (
+                    <div
+                      key={`${block.title}-${index}`}
+                      className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-white shadow-[0_1px_2px_rgba(15,82,65,0.04)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({
+                            ...prev,
+                            [block.title]: !prev[block.title],
+                          }))
+                        }
+                        className="flex min-h-[48px] w-full items-center justify-between gap-2 bg-[var(--surface-tinted)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--surface-canvas)] cursor-pointer dark:bg-[var(--surface-elevated)]/70 dark:hover:bg-[var(--surface-fill)]"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13px] font-semibold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                            {block.title}
+                          </span>
+                          {totalSwitchCount > 0 && (
+                            <span className="rounded-full bg-[var(--accent-primary-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--accent-primary)] tabular-nums dark:bg-[var(--accent-primary-soft)] dark:text-[var(--accent-primary)]">
+                              {enabledSwitchCount}/{totalSwitchCount}
+                            </span>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-0.5 text-[12px] font-medium text-[var(--accent-primary)] dark:text-[var(--accent-primary)]">
+                          {isCollapsed ? "展开" : "收起"}
+                          {isCollapsed ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          )}
+                        </span>
+                      </button>
+
+                      {!isCollapsed && (
+                        <div className="mx-3 mb-1.5 border-t border-[var(--border-subtle)] pt-0.5 dark:border-[var(--border-subtle)]">
+                          {Array.from(subGroups.entries()).map(([sgName, sgItems]) => (
+                            <div key={sgName}>
+                              {sgName !== "__root__" && (
+                                <div className="pt-2.5 pb-1 text-[11px] font-semibold text-[var(--ink-secondary)] dark:text-[var(--ink-muted)]">
+                                  {sgName}
+                                </div>
+                              )}
+                              <div className="divide-y divide-[var(--border-subtle)] dark:divide-[var(--border-subtle)]">
+                                {sgItems.map((item) => {
+                                  const support = getSettingSupportMeta(item.key);
+                                  const isUnimplemented = support.status !== "supported";
+                                  const hasBatchDiff = batchDivergentKeys.has(item.key);
+                                  const tooltipText =
+                                    item.helpText ??
+                                    (isUnimplemented
+                                      ? (support.reason ?? UNIMPLEMENTED_TASK_HINT)
+                                      : getSettingExecutionCondition(item.key));
+
+                                  return (
+                                    <div
+                                      key={item.key}
+                                      className="flex items-center justify-between gap-3 py-2.5"
+                                    >
+                                      <div className="flex min-w-0 items-center gap-2">
+                                        {item.icon && (
+                                          <img
+                                            src={item.icon}
+                                            alt={item.label}
+                                            className="h-4.5 w-4.5 shrink-0 object-contain"
+                                            loading="lazy"
+                                          />
+                                        )}
+                                        <div className="min-w-0">
+                                          <div className="flex flex-wrap items-center gap-1.5 text-[13px] text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
+                                            <span>{item.label}</span>
+                                            {hasBatchDiff && (
+                                              <Badge tone="neutral">有差异</Badge>
+                                            )}
+                                            {isUnimplemented && (
+                                              <Badge tone="neutral" title={support.reason}>
+                                                {UNIMPLEMENTED_TASK_BADGE}
+                                              </Badge>
+                                            )}
+                                            {!isUnimplemented && support.requiresApproval && (
+                                              <Badge
+                                                tone={
+                                                  !isBatchMode &&
+                                                  effectiveApproval.status === "synced" &&
+                                                  effectiveApproval.grantedKeys.has(item.key)
+                                                    ? "ok"
+                                                    : "warn"
+                                                }
+                                              >
+                                                {!isBatchMode &&
+                                                effectiveApproval.status === "synced" &&
+                                                effectiveApproval.grantedKeys.has(item.key)
+                                                  ? "已授权"
+                                                  : APPROVAL_REQUIRED_BADGE}
+                                              </Badge>
+                                            )}
+                                            {tooltipText && (
+                                              <button
+                                                type="button"
+                                                title={tooltipText}
+                                                aria-label="查看设置说明"
+                                                onClick={() =>
+                                                  setOpenHelpKey((prev) =>
+                                                    prev === item.key ? null : item.key
+                                                  )
+                                                }
+                                                className="inline-flex text-[var(--ink-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
+                                              >
+                                                <HelpCircle className="h-3.5 w-3.5" />
+                                              </button>
+                                            )}
+                                          </div>
+                                          {renderDependencyHint(item)}
+                                          {tooltipText && openHelpKey === item.key && (
+                                            <p className="m-0 mt-1 text-[11px] leading-[1.45] text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
+                                              {tooltipText}
+                                            </p>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="shrink-0">{renderControl(item)}</div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
       </div>
+
+      {/* Optional Daily Progress Dialog */}
+      {!isBatchMode && role && (
+        <Dialog
+          open={dailyDrawerOpen}
+          onOpenChange={setDailyDrawerOpen}
+          title={`今日进度 · ${role.name}`}
+          maxWidthClassName="sm:max-w-[640px]"
+        >
+          <DailyTaskStatusCard roleId={role.id} />
+        </Dialog>
+      )}
+
+      {/* Optional Automation Approval Dialog */}
+      {!isBatchMode && role && (
+        <Dialog
+          open={approvalDrawerOpen}
+          onOpenChange={setApprovalDrawerOpen}
+          title={`自动化授权 · ${role.name}`}
+          maxWidthClassName="sm:max-w-[760px]"
+        >
+          <AutomationApprovalPanel
+            key={role.id}
+            roleId={role.id}
+            roleName={role.name}
+            roleSettingsUpdatedAt={settingsQuery.data?.updatedAt ?? null}
+            currentSettings={values}
+            onApprovalStateChange={setApprovalSyncState}
+          />
+        </Dialog>
+      )}
 
       {/* BE-10: Batch Settings Diff Preview Dialog */}
       <Dialog
@@ -2405,11 +2427,12 @@ export function RoleSettingsPage() {
         open={shareOpen}
         onOpenChange={setShareOpen}
         roleLabel={roleDisplayName}
+        targetRoleId={!isBatchMode ? (roleId || null) : null}
         values={values}
         isBatchMode={isBatchMode}
         applying={bulkBusy}
         resetEpoch={shareResetEpoch}
-        onImport={async (importedPatch) => {
+        onImport={async (importedPatch, importOptions) => {
           if (bulkBusy) return "error";
           const patchKeys = Object.keys(importedPatch);
           if (patchKeys.length === 0) return "error";
@@ -2430,7 +2453,12 @@ export function RoleSettingsPage() {
           const prevValues = values;
           try {
             const res = await commitPatch(
-              { values: importedPatch },
+              {
+                values: importedPatch,
+                ...(importOptions?.expectedUpdatedAt
+                  ? { expectedUpdatedAt: importOptions.expectedUpdatedAt }
+                  : {}),
+              },
               `已成功将明确导入的 ${patchKeys.length} 项配置持久化至${roleDisplayName}。`,
               undefined,
               { fromShareImport: true }

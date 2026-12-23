@@ -81,7 +81,9 @@ test(
             ? { version: 3 }
             : command === "fight_calcleveltime"
               ? { currLevel: 105, battleTime: 1 }
-              : { success: false };
+              : command === "role_getroleinfo"
+                ? { role: { levelId: 105 } }
+                : { success: false };
         return { ok: true, command, data };
       },
     };
@@ -153,11 +155,9 @@ test("a login exclusion window cancels a sleeping push at the minute boundary", 
       rawToken: key(),
     }),
   ).id;
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { values: { "login.noKickArenaWindow": true } },
-    "PUT",
   );
   const base = "/game/roles/" + id;
   await a.call(base + "/actions", 200, { actionId: "push.start" });

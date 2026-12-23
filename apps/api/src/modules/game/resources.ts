@@ -76,9 +76,28 @@ export const itemIds: Partial<Record<ResourceKey, number>> = {
 };
 function inspectAssets(data: unknown, required: BatchResource[] = []) {
   const role = z.object({ role: inventory }).parse(data).role;
-  const items =
-    role.items ?? role.itemList ?? role.inventory ?? role.bag?.items;
-  if (!items) throw new Error("Missing bag");
+  const sources = [
+    role.items,
+    role.itemList,
+    role.inventory,
+    role.bag?.items,
+  ].filter((source) => source !== undefined);
+  if (!sources.length) throw new Error("Missing bag");
+  const primary = inspectInventory(role, sources[0]!, required);
+  if (required.length) {
+    for (const source of sources.slice(1)) {
+      const observed = inspectInventory(role, source, required);
+      if (required.some((key) => observed.latest[key] !== primary.latest[key]))
+        throw new Error("Conflicting inventory sources");
+    }
+  }
+  return primary;
+}
+function inspectInventory(
+  role: z.infer<typeof inventory>,
+  items: z.infer<typeof bag>,
+  required: BatchResource[],
+) {
   const strictIds = new Set(required.map((key) => itemIds[key]));
   const counts = new Map<number, number | null>();
   const named = new Map<string, number | null>();
@@ -101,6 +120,14 @@ function inspectAssets(data: unknown, required: BatchResource[] = []) {
       typeof value === "number"
         ? value
         : (value.num ?? value.count ?? value.quantity);
+    if (
+      mapId !== undefined &&
+      id !== mapId &&
+      (strictIds.has(mapId) || strictIds.has(id))
+    )
+      throw new Error("Conflicting batch item identity");
+    if (id !== undefined && strictIds.has(id) && counts.has(id))
+      throw new Error("Repeated batch item");
     if (typeof value !== "number" && id !== undefined && strictIds.has(id)) {
       const amounts = [value.num, value.count, value.quantity].filter(
         (n) => n !== undefined,

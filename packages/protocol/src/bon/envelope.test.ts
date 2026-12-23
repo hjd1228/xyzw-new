@@ -41,3 +41,26 @@ test("H5 rejects unsupported, malformed and oversized inputs", () => {
   ])
     assert.throws(() => prepareH5Bin(invalid));
 });
+
+test("H5 validates the decoded map before returning either format", () => {
+  const raw = bon.encode({ platform: "hortor", serverId: 1_000_028 });
+  for (const compressed of [false, true]) {
+    const input = pack(raw, compressed);
+    const original = Buffer.from(input);
+    let checked = 0;
+    const converted = prepareH5Bin(input, (decoded) => {
+      checked++;
+      assert.deepEqual(decoded, { platform: "hortor", serverId: 1_000_028 });
+    });
+    assert.equal(checked, 1);
+    assert.deepEqual(unpack(converted, raw.length), raw);
+    assert.throws(
+      () =>
+        prepareH5Bin(input, () => {
+          throw new Error("identity mismatch");
+        }),
+      /identity mismatch/,
+    );
+    assert.deepEqual(input, original);
+  }
+});

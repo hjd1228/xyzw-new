@@ -8,6 +8,7 @@ import { bins } from "../../db/schema/workbench.js";
 import { scannedRoles } from "../../db/schema/game.js";
 import { roles } from "../../db/schema/roles.js";
 import type { Db } from "../../db/client.js";
+import { accountRateLimit } from "../../plugins/security.js";
 import { identity, iso, type Sessions } from "../../plugins/auth.js";
 import { success, ApiError, missing } from "../../plugins/errorHandler.js";
 import { sealBytes, unsealBytes } from "../auth/crypto.js";
@@ -66,6 +67,7 @@ export async function binRoutes(
   db: Db,
   key: string,
   auth: Sessions,
+  forgetBin: (binId: string) => void,
 ) {
   const app = instance.withTypeProvider<ZodTypeProvider>();
   await app.register(multipart, multipartOptions);
@@ -130,7 +132,7 @@ export async function binRoutes(
     async (req) => {
       const filter = owned(req, req.params.binId);
       const { roleId } = req.body;
-      const result = db.transaction(
+      const { changed, result } = db.transaction(
         () => {
           const stored = db
             .select({ ...fields, scanGameRoleId })
@@ -174,16 +176,23 @@ export async function binRoutes(
               );
             db.update(bins).set({ roleId }).where(filter).run();
           }
-          return { ...file, roleId, roleName: link?.role.name ?? null };
+          return {
+            changed: file.roleId !== roleId,
+            result: { ...file, roleId, roleName: link?.role.name ?? null },
+          };
         },
         { behavior: "immediate" },
       );
+      if (changed) forgetBin(result.id);
       return success(req, result);
     },
   );
   app.get(
     path,
-    { schema: { response: response(c.BinListSchema) } },
+    {
+      config: accountRateLimit(60),
+      schema: { response: response(c.BinListSchema) },
+    },
     async (req) => {
       const owner = identity(req).user.id;
       const items = db
@@ -235,6 +244,8 @@ export async function binRoutes(
                   server,
                   {
                     gameRoleId: gameId ?? profileId ?? undefined,
+                    conflicting:
+                      !!gameId && !!profileId && gameId !== profileId,
                     serverId: roleServerId ?? undefined,
                     account: account ?? undefined,
                   },
@@ -361,6 +372,7 @@ export async function binRoutes(
     async (req) => {
       if (!db.delete(bins).where(owned(req, req.params.binId)).run().changes)
         throw missing();
+      forgetBin(req.params.binId);
       return success(req, { deleted: true as const });
     },
   );

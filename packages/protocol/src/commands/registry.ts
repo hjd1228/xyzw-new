@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { automationCommands } from "./automation.js";
+import { roleOperationCommands } from "./roleOperations.js";
 
 const response = z.record(z.string(), z.unknown());
 const mergeActivity = z.strictObject({ actType: z.literal(1) });
@@ -8,6 +10,7 @@ const gridPosition = z.strictObject({
 });
 const id = z.int().positive(),
   batch = id.max(10);
+const targetedBattle = z.strictObject({ targetId: id, battleVersion: id });
 const apexTeam = z
   .string()
   .min(1)
@@ -21,7 +24,36 @@ const query = (title: string) => ({
   payload: z.strictObject({}),
   response,
 });
+const campFormation = z.strictObject({
+  lordWeaponId: z.int().nonnegative(),
+  petUId: z.literal(""),
+  battleTeam: z
+    .record(z.string().regex(/^[0-4]$/), id)
+    .refine(
+      (t) =>
+        Object.keys(t).length > 0 &&
+        new Set(Object.values(t)).size === Object.keys(t).length,
+    ),
+});
 export const commands = {
+  ...roleOperationCommands,
+  club_attackmonster: {
+    title: "营地宠物空投",
+    payload: z.strictObject({
+      useItem: z.literal(false),
+      teamSetParams: campFormation,
+    }),
+    response,
+  },
+  item_consume: {
+    title: "使用一支推图火把",
+    payload: z.strictObject({
+      itemId: z.literal([1008, 1009, 1010]),
+      quantity: z.literal(1),
+    }),
+    response,
+  },
+  ...automationCommands,
   role_getroleinfo: query("角色信息"),
   presetteam_getinfo: query("预设阵容"),
   system_getdatabundlever: query("游戏配置版本"),
@@ -44,11 +76,6 @@ export const commands = {
     }),
     response,
   },
-  hero_heroupgradestar: {
-    title: "武将升星",
-    payload: z.strictObject({ heroId: id.min(101).max(599) }),
-    response,
-  },
   hero_gointobattle: {
     title: "武将上阵",
     payload: z.strictObject({ slot: z.int().min(0).max(5), heroId: id }),
@@ -67,6 +94,34 @@ export const commands = {
     response,
   },
   legion_getbattlefield: query("盐场报名阶段"),
+  legion_getopponent: {
+    title: "盐场实时分组",
+    payload: z.strictObject({
+      phase: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .regex(/^[^\p{Cc}]+$/u),
+      battlefieldId: battlefield,
+    }),
+    response,
+  },
+  legion_getwarrank: {
+    title: "盐场历史分组",
+    payload: z.strictObject({
+      date: z
+        .string()
+        .regex(/^\d{4}\/\d{2}\/\d{2}$/)
+        .refine((v) => z.iso.date().safeParse(v.replaceAll("/", "-")).success),
+    }),
+    response,
+  },
+  warguess_getlegionwarresult: {
+    title: "盐场历史积分",
+    payload: z.strictObject({ battlefieldId: battlefield }),
+    response,
+  },
   war_enterbattlefield: {
     title: "进入盐场",
     payload: z.strictObject({
@@ -220,9 +275,15 @@ export const commands = {
       ),
     response,
   },
-  arena_getareatarget: query("竞技场对手"),
+  arena_startarea: query("进入竞技场分区"),
+  arena_getareatarget: {
+    title: "竞技场对手",
+    payload: z.strictObject({ refresh: z.literal(false).optional() }),
+    response,
+  },
   legion_getpayloadrecord: query("蟠桃战报"),
   legion_getpayloadtask: query("蟠桃参战俱乐部"),
+  legion_getpayloadbf: query("蟠桃实时对阵"),
   legion_getpayloadkillrecord: {
     title: "蟠桃击杀统计",
     payload: z.strictObject({ date: z.string().regex(/^\d{6}$/) }),
@@ -233,7 +294,14 @@ export const commands = {
     payload: z.strictObject({ targetId: id, targetIsMirror: z.boolean() }),
     response,
   },
-  club_getattackrecord: query("营地战报"),
+  club_getattackrecord: query("营地个人进攻记录"),
+  club_getgrouprank: query("营地分组榜"),
+  club_getrolerank: query("营地个人榜"),
+  club_getdrawrecord: {
+    title: "营地抽奖记录",
+    payload: z.strictObject({ replace: z.literal(false), page: id.max(100) }),
+    response,
+  },
   club_gettargetteam: {
     title: "营地对手",
     payload: z.strictObject({ targetId: id }),
@@ -241,7 +309,9 @@ export const commands = {
   },
   club_taskclaim: {
     title: "营地领奖",
-    payload: z.strictObject({ confId: z.int().min(1).max(4) }),
+    payload: z.strictObject({
+      confId: z.literal([1, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+    }),
     response,
   },
   club_attack: {
@@ -249,16 +319,12 @@ export const commands = {
     payload: z.strictObject({
       nodeId: z.int().nonnegative(),
       targetId: id,
+      targetIsMirror: z.boolean().optional(),
+      useDiamond: z.literal(0).optional(),
       challengeCnt: z.int().nonnegative(),
       failCnt: z.int().nonnegative(),
       useItem: z.literal(false),
-      teamSetParams: z.strictObject({
-        lordWeaponId: z.int().nonnegative(),
-        petUId: z.literal(""),
-        battleTeam: z
-          .record(z.string().regex(/^[0-4]$/), id)
-          .refine((t) => Object.keys(t).length > 0),
-      }),
+      teamSetParams: campFormation,
     }),
     response,
   },
@@ -308,7 +374,7 @@ export const commands = {
   },
   store_buy: {
     title: "黑市单件购买",
-    payload: z.strictObject({ goodsId: z.literal([1, 4, 5]) }),
+    payload: z.strictObject({ goodsId: id.max(16) }),
     response,
   },
   legion_storegoodslist: query("俱乐部商店限购"),
@@ -401,7 +467,11 @@ export const commands = {
   evotower_readyfight: query("准备怪异塔挑战"),
   evotower_fight: {
     title: "怪异塔挑战",
-    payload: z.strictObject({ battleNum: z.literal(1), winNum: z.literal(1) }),
+    payload: z.strictObject({
+      battleNum: z.literal(1),
+      winNum: z.literal(1),
+      isSkip: z.literal(false),
+    }),
     response,
   },
   dungeon_buymerchant: {
@@ -452,21 +522,36 @@ export const commands = {
     response,
   },
   friend_batch: {
-    title: "好友",
-    payload: z.union([
-      z.strictObject({ listType: z.literal(0) }),
-      z.strictObject({ friendId: z.literal(0) }),
-    ]),
+    title: "日常好友赠领",
+    payload: z.strictObject({ friendId: z.literal(0) }),
+    response,
+  },
+  friend_list: query("好友列表"),
+  friend_getfollowinfo: {
+    title: "本人的关注列表",
+    payload: z.strictObject({ friendId: id }),
+    response,
+  },
+  rank_getroleinfo: {
+    title: "所选玩家公开资料",
+    payload: z.strictObject({
+      roleId: id,
+      includeBottleTeam: z.literal(false),
+      isSearch: z.literal(false),
+      bottleType: z.literal(0),
+      includeHero: z.literal(true),
+      includeHeroDetail: z.literal(true),
+    }),
     response,
   },
   fight_startpvp: {
     title: "切磋",
-    payload: z.strictObject({ targetId: id }),
+    payload: targetedBattle,
     response,
   },
   fight_startareaarena: {
     title: "竞技场",
-    payload: z.strictObject({ targetId: id }),
+    payload: targetedBattle,
     response,
   },
   item_openbox: {
@@ -480,7 +565,11 @@ export const commands = {
   hero_recruit: {
     title: "招募",
     payload: z.union([
-      z.strictObject({ recruitType: z.literal(1), recruitNumber: batch }),
+      z.strictObject({
+        recruitType: z.literal(1),
+        recruitNumber: z.literal([1, 10]),
+        byClub: z.literal(false),
+      }),
       z.strictObject({
         recruitType: z.literal(3),
         recruitNumber: z.literal(1),

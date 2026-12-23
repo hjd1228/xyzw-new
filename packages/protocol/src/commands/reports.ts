@@ -445,7 +445,12 @@ function defeated(team: unknown) {
 }
 
 // A duel is a single initiated fight. Never infer a loss from absent results.
-export function parseDuel(data: unknown, targetId: number, observedAt: string) {
+export function parseDuel(
+  data: unknown,
+  selfId: string,
+  targetId: number,
+  observedAt: string,
+) {
   const raw = z.record(z.string(), z.unknown()).parse(data);
   const row = duelWire.parse(
     raw.battleData === undefined ? { ...raw, battleData: raw } : raw,
@@ -454,6 +459,7 @@ export function parseDuel(data: unknown, targetId: number, observedAt: string) {
     result = battle.result;
   const own = result.sponsor ?? result.attacker;
   const other = result.accept ?? result.defender;
+  const self = id.parse(selfId);
   const target = String(z.int().positive().parse(targetId));
   const opponentIds = [
     row.oppositeId,
@@ -462,18 +468,16 @@ export function parseDuel(data: unknown, targetId: number, observedAt: string) {
     result.accept?.roleId,
     result.defender?.roleId,
   ].filter((x) => x !== undefined);
-  const selfIds = new Set(
-    [
-      battle.leftTeam?.roleId,
-      battle.sponsor?.roleId,
-      result.sponsor?.roleId,
-      result.attacker?.roleId,
-    ].filter((x) => x !== undefined),
-  );
+  const selfIds = [
+    battle.leftTeam?.roleId,
+    battle.sponsor?.roleId,
+    result.sponsor?.roleId,
+    result.attacker?.roleId,
+  ].filter((x) => x !== undefined);
   if (
     opponentIds.some((x) => x !== target) ||
-    selfIds.size > 1 ||
-    selfIds.has(target)
+    self === target ||
+    selfIds.some((x) => x !== self)
   )
     throw new Error("Duel participant mismatch");
   if (
@@ -512,6 +516,7 @@ export function parseDuel(data: unknown, targetId: number, observedAt: string) {
     duel: {
       targetId: target,
       targetVerified: opponentIds.length > 0,
+      selfVerified: selfIds.length > 0,
       selfName:
         battle.leftTeam?.name ?? own?.name ?? battle.sponsor?.name ?? null,
       selfServer:

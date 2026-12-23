@@ -239,7 +239,7 @@ const patch = {
   groupLabel: RoleSettingsSchema.shape.groupLabel.optional(),
 };
 export const UpdateRoleSettingsRequestSchema = z
-  .strictObject({ ...patch, expectedUpdatedAt: z.iso.datetime().optional() })
+  .strictObject({ ...patch, expectedUpdatedAt: z.iso.datetime() })
   .refine(
     (v) =>
       v.values !== undefined ||
@@ -257,9 +257,7 @@ export const BatchRoleSettingsRequestSchema = z
       .max(100)
       .refine((ids) => new Set(ids).size === ids.length),
     ...patch,
-    expectedUpdatedAt: z
-      .union([z.iso.datetime(), z.record(z.uuid(), z.iso.datetime())])
-      .optional(),
+    expectedUpdatedAt: z.record(z.uuid(), z.iso.datetime()),
   })
   .refine(
     (v) =>
@@ -269,9 +267,8 @@ export const BatchRoleSettingsRequestSchema = z
   )
   .refine(
     ({ roleIds, expectedUpdatedAt: versions }) =>
-      typeof versions !== "object" ||
-      (Object.keys(versions).length === roleIds.length &&
-        roleIds.every((id) => Object.hasOwn(versions, id))),
+      Object.keys(versions).length === roleIds.length &&
+      roleIds.every((id) => Object.hasOwn(versions, id)),
   );
 export const SettingsConflictSchema = z.strictObject({
   roleId: z.uuid(),
@@ -302,3 +299,38 @@ export const RestoreRolesResponseSchema = z.object({
   updatedCount: z.int().nonnegative(),
   skippedCount: z.int().nonnegative(),
 });
+
+// A share is an immutable selected patch, independent of a role or schedule.
+export const TASK_SHARE_LIMIT = 20;
+export const TaskShareCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-HJ-NP-Z2-9]{10}$/);
+export const CreateTaskShareSchema = z.strictObject({
+  values: changes,
+  expiresInHours: z.literal([1, 24, 168]).default(24),
+});
+export const TaskShareRecordSchema = z.strictObject({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  keyCount: z.int().min(1).max(155),
+});
+export const CreatedTaskShareSchema = TaskShareRecordSchema.extend({
+  code: TaskShareCodeSchema,
+});
+export const TaskShareListSchema = z.strictObject({
+  items: z.array(TaskShareRecordSchema).max(TASK_SHARE_LIMIT),
+});
+export const TaskSharePreviewRequestSchema = z.strictObject({
+  code: TaskShareCodeSchema,
+});
+export const TaskSharePreviewSchema = z.strictObject({
+  expiresAt: z.iso.datetime(),
+  values: changes,
+});
+export const TaskShareRevokeSchema = z.strictObject({
+  revoked: z.literal(true),
+});
+export type CreateTaskShare = z.infer<typeof CreateTaskShareSchema>;

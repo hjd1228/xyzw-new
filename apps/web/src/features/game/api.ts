@@ -1,4 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ConfirmLineupApplicationSchema,
+  LineupApplicationReceiptSchema,
+} from "@xyzw/contracts";
 import type { z } from "zod";
 import type {
   ActionResponseSchema,
@@ -9,6 +13,8 @@ import type {
   AuthorizedRolesSchema,
   CampPreview,
   CampPreviewRequest,
+  CampRecords,
+  CampRecordsRequest,
   CampStrategy,
   CampStrategyPreview,
   CampStrategyPreviewRequest,
@@ -16,6 +22,16 @@ import type {
   CloudLineup,
   CreateLineupSchema,
   DuelSummary,
+  GameContacts,
+  GameContactsRequest,
+  GameOperation,
+  GameOperationExecute,
+  GameOperationKind,
+  GameOperationOptions,
+  GameOperationOptionsRequest,
+  GameOperationPreview,
+  GameOperationReady,
+  GameOperationReceipt,
   H5Context,
   H5IdentityQuery,
   H5LaunchRequestSchema,
@@ -28,6 +44,7 @@ import type {
   MonthlyReportsQuery,
   PeachLineup,
   PeachLineupRequest,
+  PeachLive,
   PushLineupPreview,
   PushLineupPreviewRequest,
   PushLineupRecord,
@@ -54,6 +71,8 @@ import type {
   RoleSummary,
   SaltAlliances,
   SaltAlliancesRequest,
+  SaltGroups,
+  SaltGroupsRequest,
   TeamSnapshot,
   UpdateCampStrategy,
   UpdatePushLineups,
@@ -66,12 +85,26 @@ import {
   CAMP_ROUND_LIMIT,
   CampPreviewRequestSchema,
   CampPreviewSchema,
+  CampRecordsRequestSchema,
+  CampRecordsSchema,
   CampStrategyPreviewRequestSchema,
   CampStrategyPreviewSchema,
   CampStrategyRecordSchema,
   CampStrategySchema,
   DuelImageParamsSchema,
   DuelImageSchema,
+  GameContactsRequestSchema,
+  GameContactsSchema,
+  GameOperationExecuteSchema,
+  GameOperationListSchema,
+  GameOperationOptionsRequestSchema,
+  GameOperationOptionsSchema,
+  GameOperationParamsSchema,
+  GameOperationPreviewRequestSchema,
+  GameOperationPreviewSchema,
+  GameOperationReceiptSchema,
+  GameOperationVerificationSchema,
+  GameOperationVerifyRequestSchema,
   H5ClosedSchema,
   H5ContextSchema,
   H5FeaturesSchema,
@@ -88,6 +121,8 @@ import {
   MonthlyReportsSchema,
   PeachLineupRequestSchema,
   PeachLineupSchema,
+  PeachLiveRequestSchema,
+  PeachLiveSchema,
   PushLineupPreviewRequestSchema,
   PushLineupPreviewSchema,
   PushLineupRecordSchema,
@@ -110,6 +145,9 @@ import {
   RoleActionSchema,
   SaltAlliancesRequestSchema,
   SaltAlliancesSchema,
+  SaltGroupsRequestSchema,
+  SaltGroupsSchema,
+  SwitchServerSchema,
   TeamsSchema,
   UpdateCampStrategySchema,
   UpdatePushLineupsSchema,
@@ -156,11 +194,23 @@ export type {
   BatchResource,
   CampPreview,
   CampPreviewRequest,
+  CampRecords,
+  CampRecordsRequest,
   CampStrategy,
   CampStrategyPreview,
   CampStrategyPreviewRequest,
   CampStrategyRecord,
   DuelSummary,
+  GameContacts,
+  GameContactsRequest,
+  GameOperation,
+  GameOperationExecute,
+  GameOperationKind,
+  GameOperationOptions,
+  GameOperationOptionsRequest,
+  GameOperationPreview,
+  GameOperationReady,
+  GameOperationReceipt,
   LineupAssetDiff,
   LineupPreview,
   LineupPreviewRequest,
@@ -169,6 +219,7 @@ export type {
   MonthlyReportsQuery,
   PeachLineup,
   PeachLineupRequest,
+  PeachLive,
   PushLineupPreview,
   PushLineupPreviewRequest,
   PushLineupRecord,
@@ -186,6 +237,8 @@ export type {
   ResourceBatchVerification,
   SaltAlliances,
   SaltAlliancesRequest,
+  SaltGroups,
+  SaltGroupsRequest,
   UpdateCampStrategy,
   UpdatePushLineups,
   WarDate,
@@ -220,7 +273,9 @@ export function useRoleResourcesQuery(roleId: string, enabled = false) {
     queryKey: queryKeys.gameResources(roleId),
     queryFn: async ({ signal }) => {
       const data = ResourcesRuntimeSchema.parse(
-        await apiFetch<unknown>(`${roleGameBase(roleId)}/resources`, {
+        await apiFetch<unknown>(`${roleGameBase(roleId)}/resources/refresh`, {
+          method: "POST",
+          body: JSON.stringify({}),
           cache: "no-store",
           signal,
         })
@@ -413,6 +468,37 @@ export async function applyCloudLineupRaw(
   );
 }
 
+export async function submitCloudLineupApplication(
+  roleId: string,
+  lineupId: string,
+  requestId: string,
+  request: ApplyLineupRequest,
+  signal: AbortSignal,
+) {
+  const body = ConfirmLineupApplicationSchema.parse({ ...request, requestId });
+  const raw = await apiFetch<unknown>(
+    `${roleGameBase(roleId)}/lineups/${encodeURIComponent(lineupId)}/applications`,
+    { method: "POST", body: JSON.stringify(body), signal, cache: "no-store" },
+  );
+  const receipt = LineupApplicationReceiptSchema.parse(raw);
+  if (receipt.roleId !== roleId || receipt.lineupId !== lineupId ||
+      receipt.requestId !== requestId || receipt.updatedAt !== request.preview.expectedUpdatedAt ||
+      receipt.teamId !== request.expected.teamId || receipt.restoreAssets !== (request.restoreAssets ?? false))
+    throw new Error("阵容执行回执与本次选择不一致，请按原请求号查询。");
+  return receipt;
+}
+
+export async function fetchCloudLineupApplication(roleId: string, requestId: string) {
+  const raw = await apiFetch<unknown>(
+    `${roleGameBase(roleId)}/lineups/applications/${encodeURIComponent(requestId)}`,
+    { cache: "no-store" },
+  );
+  const receipt = LineupApplicationReceiptSchema.parse(raw);
+  if (receipt.roleId !== roleId || receipt.requestId !== requestId)
+    throw new Error("阵容回执与当前角色或请求号不一致。");
+  return receipt;
+}
+
 export function useApplyCloudLineupMutation(roleId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -423,20 +509,20 @@ export function useApplyCloudLineupMutation(roleId: string) {
       preview,
     }: {
       id: string;
-      expected?: TeamSnapshot;
+      expected: TeamSnapshot;
       restoreAssets?: boolean;
-      preview?: NonNullable<ApplyLineupRequest>["preview"];
+      preview: ApplyLineupRequest["preview"];
     }) => {
       const body = ApplyLineupRequestSchema.parse({
-        ...(expected ? { expected } : {}),
-        ...(restoreAssets !== undefined ? { restoreAssets } : {}),
-        ...(preview ? { preview } : {}),
+        expected,
+        restoreAssets,
+        preview,
       });
       const raw = await apiFetch<unknown>(
         `${roleGameBase(roleId)}/lineups/${encodeURIComponent(id)}/apply`,
         {
           method: "POST",
-          body: JSON.stringify(body ?? {}),
+          body: JSON.stringify(body),
           cache: "no-store",
         }
       );
@@ -1308,13 +1394,184 @@ export function useRoleServersQuery(roleId: string, enabled = false) {
 export function useSwitchRoleServerMutation(roleId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) =>
+    mutationFn: (target: z.input<typeof SwitchServerSchema>) =>
       apiFetch<RoleSummary>(`${roleGameBase(roleId)}/switch`, {
         method: "POST",
-        body: JSON.stringify({ id }),
+        body: JSON.stringify(SwitchServerSchema.parse(target)),
       }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.roleAutomation(roleId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.gameOperationsList(roleId),
+      });
     },
   });
 }
+
+/* ==================== Role Operations (22 Manual Operations) ==================== */
+
+export async function fetchGameOperationOptionsRaw(
+  roleId: string,
+  request: GameOperationOptionsRequest,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = GameOperationOptionsRequestSchema.parse(request);
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/operations/options`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function previewGameOperationRaw(
+  roleId: string,
+  operation: GameOperation,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = GameOperationPreviewRequestSchema.parse({ operation });
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/operations/preview`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function executeGameOperationRaw(
+  roleId: string,
+  payload: GameOperationExecute,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = GameOperationExecuteSchema.parse(payload);
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/operations/execute`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function fetchGameOperationsListRaw(
+  roleId: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/operations`, {
+    method: "GET",
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function fetchGameOperationReceiptRaw(
+  roleId: string,
+  requestId: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const params = GameOperationParamsSchema.parse({ roleId, requestId });
+  return apiFetch<unknown>(
+    `${roleGameBase(params.roleId)}/operations/${encodeURIComponent(params.requestId)}`,
+    {
+      method: "GET",
+      cache: "no-store",
+      signal,
+    }
+  );
+}
+
+export async function verifyGameOperationRaw(
+  roleId: string,
+  requestId: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const params = GameOperationParamsSchema.parse({ roleId, requestId });
+  const body = GameOperationVerifyRequestSchema.parse({});
+  return apiFetch<unknown>(
+    `${roleGameBase(params.roleId)}/operations/${encodeURIComponent(params.requestId)}/verify`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+      cache: "no-store",
+      signal,
+    }
+  );
+}
+
+/* ==================== 4 Read-Only Game Queries ==================== */
+
+export async function fetchCampRecordsRaw(
+  roleId: string,
+  request: CampRecordsRequest,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = CampRecordsRequestSchema.parse(request);
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/camp/records`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function fetchSaltGroupsRaw(
+  roleId: string,
+  request: SaltGroupsRequest,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = SaltGroupsRequestSchema.parse(request);
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/salt/groups`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function fetchPeachLiveRaw(
+  roleId: string,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = PeachLiveRequestSchema.parse({});
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/peach/live`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export async function fetchGameContactsRaw(
+  roleId: string,
+  request: GameContactsRequest,
+  signal?: AbortSignal
+): Promise<unknown> {
+  const body = GameContactsRequestSchema.parse(request);
+  return apiFetch<unknown>(`${roleGameBase(roleId)}/contacts`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal,
+  });
+}
+
+export {
+  CampRecordsRequestSchema,
+  CampRecordsSchema,
+  GameContactsRequestSchema,
+  GameContactsSchema,
+  GameOperationExecuteSchema,
+  GameOperationListSchema,
+  GameOperationOptionsRequestSchema,
+  GameOperationOptionsSchema,
+  GameOperationPreviewRequestSchema,
+  GameOperationPreviewSchema,
+  GameOperationReceiptSchema,
+  GameOperationVerificationSchema,
+  PeachLiveRequestSchema,
+  PeachLiveSchema,
+  SaltGroupsRequestSchema,
+  SaltGroupsSchema,
+};

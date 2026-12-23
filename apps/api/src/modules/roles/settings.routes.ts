@@ -24,7 +24,10 @@ export function settingsRoutes(
   const app = instance.withTypeProvider<ZodTypeProvider>();
   const headers = c.CsrfHeaderSchema.loose(),
     params = c.RoleParamsSchema;
-  const config = { rateLimit: { max: 30, timeWindow: "1 minute" } };
+  const config = {
+    rateLimit: { max: 30, timeWindow: "1 minute" },
+    recheckAfterBody: true,
+  };
   const base = "/api/v1/roles",
     path = base + "/:roleId/settings";
   app.get(
@@ -40,45 +43,39 @@ export function settingsRoutes(
     owner: string,
     ids: string[],
     patch: Omit<c.UpdateRoleSettingsRequest, "expectedUpdatedAt"> & {
-      expectedUpdatedAt?: string | Record<string, string>;
+      expectedUpdatedAt: string | Record<string, string>;
     },
   ) {
     const items = db.transaction(
       () => {
         const targets = ids.map((id) => tasks.role(owner, id));
         const { expectedUpdatedAt, ...values } = patch;
-        if (expectedUpdatedAt) {
-          const conflicts = targets.flatMap((role) => {
-            const expected =
-              typeof expectedUpdatedAt === "string"
-                ? expectedUpdatedAt
-                : expectedUpdatedAt[role.id];
-            const latest = readSettings(db, role);
-            if (latest.updatedAt === expected) return [];
-            const conflictKeys = Object.entries(values.values ?? {})
-              .filter(
-                ([k, v]) => latest.values[k as keyof c.RoleSettingValues] !== v,
-              )
-              .map(([k]) => k);
-            for (const k of ["pausedUntil", "groupLabel"] as const)
-              if (values[k] !== undefined && latest[k] !== values[k])
-                conflictKeys.push(k);
-            return [
-              c.SettingsConflictSchema.parse({
-                roleId: role.id,
-                latest,
-                conflictKeys,
-              }),
-            ];
-          });
-          if (conflicts.length)
-            throw new ApiError(
-              409,
-              "CONFLICT",
-              "设置已更新，请刷新并合并更改",
-              conflicts,
-            );
-        }
+        const conflicts = targets.flatMap((role) => {
+          const expected =
+            typeof expectedUpdatedAt === "string"
+              ? expectedUpdatedAt
+              : expectedUpdatedAt[role.id];
+          const latest = readSettings(db, role);
+          if (latest.updatedAt === expected) return [];
+          const conflictKeys = Object.entries(values.values ?? {})
+            .filter(
+              ([k, v]) => latest.values[k as keyof c.RoleSettingValues] !== v,
+            )
+            .map(([k]) => k);
+          for (const k of ["pausedUntil", "groupLabel"] as const)
+            if (values[k] !== undefined && latest[k] !== values[k])
+              conflictKeys.push(k);
+          return [
+            c.SettingsConflictSchema.parse({ roleId: role.id, latest, conflictKeys }),
+          ];
+        });
+        if (conflicts.length)
+          throw new ApiError(
+            409,
+            "CONFLICT",
+            "设置已更新，请刷新并合并更改",
+            conflicts,
+          );
         return targets.map((role) => ({
           roleId: role.id,
           ...writeSettings(db, role, values),

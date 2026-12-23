@@ -13,9 +13,14 @@ import {
   createCloudLineupReviewController,
   formatAssetNullCurrent,
   formatCloudLineupError,
+  formatClubTechEntries,
   formatEquipmentParts,
+  formatLineupStepLabel,
+  formatPearlBadgeLabel,
   formatPearlSnapshot,
   formatPositionTransition,
+  formatScalarAssetValue,
+  isOptionalAssetLineupStep,
   summarizeApplyOutcome,
   summarizePlannedOperations,
   validateApplyLineupResponse,
@@ -329,9 +334,40 @@ test("C1 summarizePlannedOperations counts paired fish+pearls load_pair as ONE o
   assert.ok(summary.descriptions.some((d) => d.includes("切换玩具（1 次）")));
   assert.ok(
     summary.descriptions.some((d) =>
-      d.includes("武将 101 鱼灵+鱼珠成对装配（1 次）")
+      d.includes("司马懿 (#101) 鱼灵+鱼珠成对装配（1 次）")
     )
   );
+});
+
+test("a verified crystal switch is one optional lineup step with the requested face", () => {
+  const current = { activeId: 73, reserveId: 17, face: 2 } as const;
+  const saved = { activeId: 17, reserveId: 73, face: 1 } as const;
+  const summary = summarizePlannedOperations([{
+    field: "crystal", heroId: 101, current, saved,
+    status: "different", reason: "ready", attempted: false,
+    operation: "switch_crystal",
+  }]);
+  assert.equal(summary.totalCount, 1);
+  assert.match(summary.descriptions[0]!, /切换水晶面/);
+  const step = { operation: "switch_crystal", heroId: 101, crystalId: 17, face: 1 } as const;
+  assert.equal(isOptionalAssetLineupStep(step), true);
+  assert.match(formatLineupStepLabel(step), /水晶面 1（#17）/);
+});
+
+test("quench options report each distinct equipment part and face", () => {
+  const pairFingerprint = "a".repeat(64);
+  const rows: LineupAssetDiff[] = ([1, 2] as const).map((part) => ({
+    field: "quench", heroId: 101, part,
+    current: { face: 1, pairFingerprint }, saved: { face: 0, pairFingerprint },
+    status: "different", reason: "ready", attempted: false, operation: "switch_quench",
+  }));
+  const summary = summarizePlannedOperations(rows);
+  assert.equal(summary.totalCount, 2);
+  assert.match(summary.descriptions[0]!, /部位 1 切换至洗练面 1/);
+  assert.match(summary.descriptions[1]!, /部位 2 切换至洗练面 1/);
+  const step = { operation: "switch_quench", heroId: 101, part: 2, face: 0 } as const;
+  assert.equal(isOptionalAssetLineupStep(step), true);
+  assert.match(formatLineupStepLabel(step), /部位 2 切换至洗练面 1/);
 });
 
 test("C1 formatting helpers preserve explicit 0, omit missing data, and distinguish empty vs unknown", () => {
@@ -348,6 +384,30 @@ test("C1 formatting helpers preserve explicit 0, omit missing data, and distingu
   assert.equal(
     formatPearlSnapshot({ id: 11, skillId: 0, slotMap: { "1": 0 } }, "matched"),
     "ID 11 · 技能 0 · 槽位 1:0"
+  );
+  assert.equal(
+    formatPearlSnapshot(
+      { id: 11, skillId: 1033007, slotMap: { "1": 6, "2": 5 } },
+      "matched"
+    ),
+    "ID 11 · 技能 碎盾 (#1033007) · 槽位 1:红色(6) / 2:橙色(5)"
+  );
+  assert.equal(
+    formatPearlBadgeLabel({ id: 11, skillId: 1033007 }),
+    "鱼珠 碎盾 (#11)"
+  );
+  assert.equal(formatPearlBadgeLabel({ id: 11 }), "鱼珠 #11");
+  assert.deepEqual(formatClubTechEntries({ "101": 60, "2": 0 }), [
+    "科技 #2: 0",
+    "战士生命 (#101): 60",
+  ]);
+  assert.equal(
+    formatScalarAssetValue("fish", 1304, "matched"),
+    "赤羽 (#1304)"
+  );
+  assert.equal(
+    formatScalarAssetValue("toyId", 8, "matched"),
+    "驱蚊花露水 (#8)"
   );
   assert.equal(
     formatPearlSnapshot({ id: 11 }, "unavailable"),
@@ -392,7 +452,16 @@ test("C1 formatting helpers preserve explicit 0, omit missing data, and distingu
       current: null,
       status: "different",
     }),
-    "位置 0：空位 → 武将 101"
+    "位置 0：空位 → 司马懿 (#101)"
+  );
+  assert.equal(
+    formatPositionTransition({
+      position: 0,
+      saved: 999,
+      current: null,
+      status: "different",
+    }),
+    "位置 0：空位 → 武将 #999"
   );
 });
 

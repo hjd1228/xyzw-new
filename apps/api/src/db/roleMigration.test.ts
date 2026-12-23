@@ -265,3 +265,114 @@ test("C2 upgrading 0018 preserves daily snapshots, sample baselines and unbatche
     db.$client.close();
   }
 });
+
+test("0020 upgrade preserves old settings, receipts and announcements without granting new capabilities", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "xyzw-auto-upgrade-")),
+    folder = join(dir, "migrations"),
+    path = join(dir, "test.sqlite");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(fileURLToPath(new URL("./migrations", import.meta.url)), folder, {
+    recursive: true,
+  });
+  const journal = join(folder, "meta/_journal.json");
+  const history = z
+    .looseObject({ entries: z.array(z.looseObject({ idx: z.int() })) })
+    .parse(JSON.parse(readFileSync(journal, "utf8")));
+  writeFileSync(
+    journal,
+    JSON.stringify({
+      ...history,
+      entries: history.entries.filter((e) => e.idx <= 20),
+    }),
+  );
+  const old = new Database(path);
+  const uid = randomUUID(),
+    role = randomUUID(),
+    news = randomUUID(),
+    stamp = "2026-12-16T03:00:00.000Z";
+  try {
+    const db = drizzle(old);
+    migrate(db, { migrationsFolder: folder });
+    db.insert(users)
+      .values({
+        id: uid,
+        username: "previous",
+        usernameKey: "previous",
+        passwordHash: "fixture",
+        email: "previous@example.org",
+        createdAt: stamp,
+      })
+      .run();
+    old
+      .prepare(
+        "INSERT INTO roles(id,user_id,name,server,encrypted,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .run(role, uid, "A", "S", "fixture", stamp);
+    old
+      .prepare(
+        "INSERT INTO role_settings(role_id,settings,updated_at) VALUES(?,?,?)",
+      )
+      .run(role, JSON.stringify({ "event.bm.welcome": true }), stamp);
+    old
+      .prepare(
+        "INSERT INTO changelogs(id,version,title,summary,highlights,announce,published_at) VALUES(?,?,?,?,?,?,?)",
+      )
+      .run(news, "v1", "原公告", "text", "[]", 1, stamp);
+    old
+      .prepare(
+        "INSERT INTO notifications(user_id,release_id,read_at) VALUES(?,?,?)",
+      )
+      .run(uid, news, stamp);
+    old
+      .prepare("INSERT INTO daily_actions(role_id,key,day) VALUES(?,?,?)")
+      .run(role, "daily.recruitEnable", "2026/12/16");
+  } finally {
+    old.close();
+  }
+  for (let i = 0; i < 2; i++) {
+    const db = openDatabase(path);
+    try {
+      const client = db.$client;
+      assert.equal(
+        client
+          .prepare("SELECT count(*) FROM automation_approvals")
+          .pluck()
+          .get(),
+        0,
+      );
+      assert.equal(
+        client.prepare("SELECT count(*) FROM task_shares").pluck().get(),
+        0,
+      );
+      assert.equal(
+        client.prepare("SELECT day FROM daily_actions").pluck().get(),
+        "2026/12/16",
+      );
+      assert.equal(
+        client.prepare("SELECT settings FROM role_settings").pluck().get(),
+        JSON.stringify({ "event.bm.welcome": true }),
+      );
+      assert.deepEqual(
+        client
+          .prepare(
+            "SELECT title,pinned,withdrawn_at,confirmation_required FROM changelogs",
+          )
+          .get(),
+        {
+          title: "原公告",
+          pinned: 0,
+          withdrawn_at: null,
+          confirmation_required: 0,
+        },
+      );
+      assert.deepEqual(
+        client.prepare("SELECT read_at,confirmed_at FROM notifications").get(),
+        { read_at: stamp, confirmed_at: null },
+      );
+      assert.deepEqual(client.pragma("foreign_key_check"), []);
+      assert.equal(client.pragma("integrity_check", { simple: true }), "ok");
+    } finally {
+      db.$client.close();
+    }
+  }
+});

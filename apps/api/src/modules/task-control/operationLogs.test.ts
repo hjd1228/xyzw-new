@@ -47,6 +47,8 @@ async function setup(t: TestContext) {
     midnight: false,
     badConfig: false,
   };
+  let boxes = 100,
+    tickets = 50;
   let downloads = 0,
     opens = 0;
   const adapter: GameProtocolAdapter = {
@@ -64,6 +66,13 @@ async function setup(t: TestContext) {
           data = {
             role: {
               ...state.role,
+              items: Array.isArray(state.role.items)
+                ? state.role.items
+                : {
+                    ...(state.role.items as object),
+                    2001: boxes,
+                    1001: tickets,
+                  },
               dailyTask: {
                 dailyTime: Math.floor(Date.now() / 1000),
                 complete: state.complete,
@@ -73,6 +82,7 @@ async function setup(t: TestContext) {
           break;
         case "item_openbox": {
           opens++;
+          boxes -= Number(payload?.number);
           if (state.failureAt === opens)
             return { command, ok: false, errorMessage: "指令超时" };
           data = {
@@ -92,6 +102,7 @@ async function setup(t: TestContext) {
           break;
         }
         case "hero_recruit":
+          tickets -= Number(payload?.recruitNumber);
           data = { role: { items: { 1001: 8 } } };
           break;
         case "mail_claimallattachment":
@@ -143,9 +154,13 @@ async function setup(t: TestContext) {
     c.DailyStatusSchema.parse(
       await a.call(task + "/daily-status" + q, 200, undefined, "GET"),
     );
+  const refreshDaily = async (verifyRewards = false) =>
+    c.DailyStatusSchema.parse(
+      await a.call(task + "/daily-status/refresh", 200, { verifyRewards }),
+    );
   const sample = async () =>
     c.ResourcesSchema.parse(
-      await a.call(game + "/resources", 200, undefined, "GET"),
+      await a.call(game + "/resources/refresh", 200, {}),
     );
   const history = async (q = "") =>
     c.ResourceLogsSchema.parse(
@@ -168,6 +183,7 @@ async function setup(t: TestContext) {
     db,
     state,
     daily,
+    refreshDaily,
     sample,
     history,
     receipts,
@@ -177,18 +193,18 @@ async function setup(t: TestContext) {
   };
 }
 test("C2 progress separates claimed, reference completion, confirmed eligibility, zero and absent counters", async (t) => {
-  const { daily, downloads, calls, id, state } = await setup(t);
+  const { daily, refreshDaily, downloads, calls, id, state } = await setup(t);
   const empty = await daily();
   assert.equal(empty.roleId, id);
   assert.equal(empty.sampledAt, null);
   assert.deepEqual(empty.items, []);
-  const base = await daily("?refresh=true");
+  const base = await refreshDaily();
   assert.equal(
     base.items.find((x) => x.condition === 13)?.claimState,
     "reached",
   );
   assert.equal(downloads(), 0);
-  const checked = await daily("?refresh=true&verifyRewards=true");
+  const checked = await refreshDaily(true);
   assert.equal(checked.configVersion, state.version);
   const get = (n: number) => checked.items.find((x) => x.condition === n)!;
   assert.deepEqual(
@@ -199,7 +215,7 @@ test("C2 progress separates claimed, reference completion, confirmed eligibility
   assert.deepEqual([get(7).claimState, get(7).rewardId], ["reached", null]);
   assert.deepEqual([get(3).claimState, get(3).progress], ["incomplete", 0]);
   assert.deepEqual([get(5).claimState, get(5).progress], ["unknown", null]);
-  await daily("?refresh=true&verifyRewards=true");
+  await refreshDaily(true);
   assert.equal(downloads(), 1);
   assert.ok(
     calls.every((x) =>
@@ -211,20 +227,18 @@ test("C2 progress separates claimed, reference completion, confirmed eligibility
   assert.deepEqual(await daily("?date=2026-12-15"), checked);
 });
 test("C2 reward verification rejects ambiguous, stale, unmatched or unavailable configuration", async (t) => {
-  const { daily, state, a, task, downloads } = await setup(t);
+  const { daily, refreshDaily, state, a, task, downloads } = await setup(t);
   await a.call(
     task + "/daily-status?verifyRewards=true",
     400,
     undefined,
     "GET",
   );
-  await a.call(
-    task + "/daily-status?verifyRewards=true&refresh=true&date=2026-12-14",
-    400,
-    undefined,
-    "GET",
-  );
-  const read = () => daily("?refresh=true&verifyRewards=true");
+  await a.call(task + "/daily-status?refresh=true", 400, undefined, "GET");
+  await a.call(task + "/daily-status/refresh", 400, {
+    date: "2026-12-14", verifyRewards: true,
+  });
+  const read = () => refreshDaily(true);
   state.version = "../bad";
   assert.equal((await read()).configVersion, null);
   assert.equal(downloads(), 0);
@@ -239,16 +253,36 @@ test("C2 reward verification rejects ambiguous, stale, unmatched or unavailable 
   assert.equal((await read()).configVersion, null);
   state.rows = { 8: { id: 8, completeCondition: 13, completeValue: 1 } };
   assert.equal((await read()).configVersion, "v2");
-  assert.equal((await daily("?refresh=true")).configVersion, null);
+  assert.equal((await refreshDaily()).configVersion, null);
   state.version = "v3";
   state.midnight = true;
-  await a.call(
-    task + "/daily-status?refresh=true&verifyRewards=true",
-    409,
-    undefined,
-    "GET",
-  );
+  await a.call(task + "/daily-status/refresh", 409, { verifyRewards: true });
   assert.deepEqual((await daily()).items, []);
+});
+test("snapshot GETs avoid game reads and incidental resource reads retain unchanged daily verification", async (t) => {
+  const { daily, refreshDaily, sample, state, a, b, guest, game, task, calls } = await setup(t);
+  const resources = game + "/resources";
+  assert.equal(await a.call(resources, 200, undefined, "GET"), null);
+  for (const path of [task + "/daily-status/refresh", resources + "/refresh"]) {
+    await guest.call(path, 401, {});
+    await b.call(path, 404, {});
+    const missingCsrf = await a.app.inject({
+      method: "POST", url: "/api/v1" + path, payload: {}, cookies: a.cookies,
+    });
+    assert.equal(missingCsrf.statusCode, 403);
+  }
+  assert.deepEqual(calls, []);
+  const verified = await refreshDaily(true);
+  const observed = await sample();
+  const count = calls.length;
+  assert.equal((await daily()).configVersion, verified.configVersion);
+  assert.deepEqual(await a.call(resources, 200, undefined, "GET"), observed);
+  assert.equal(calls.length, count);
+  state.complete[13] = -1;
+  await sample();
+  const changed = await daily();
+  assert.equal(changed.configVersion, null);
+  assert.equal(changed.items.find((item) => item.condition === 13)?.claimState, "claimed");
 });
 test("C2 coin, shell, pearl sources preserve zero, gaps and conflicts across role summary reads", async (t) => {
   const { a, id, state, sample, history } = await setup(t);
@@ -372,7 +406,11 @@ test("C2 one manual batch groups 10+10+1 and never treats a request or inventory
     ).pagination.total,
     0,
   );
-  assert.equal(calls.length, 4);
+  assert.deepEqual(
+    calls.filter((c) => c !== "role_getroleinfo"),
+    ["item_openbox", "item_openbox", "item_openbox", "hero_recruit"],
+  );
+  assert.equal(calls.filter((c) => c === "role_getroleinfo").length, 6);
 });
 test("C2 middle command failure records uncertainty without retrying or continuing", async (t) => {
   const { a, state, game, receipts, calls } = await setup(t);
@@ -388,15 +426,19 @@ test("C2 middle command failure records uncertainty without retrying or continui
   assert.equal(list.items[0]?.receipt.rewards, null);
   assert.equal(list.items[1]?.receipt.status, "responded");
   assert.equal(list.items[0]?.batchId, list.items[1]?.batchId);
-  assert.deepEqual(calls, ["item_openbox", "item_openbox"]);
+  assert.deepEqual(calls, [
+    "role_getroleinfo",
+    "item_openbox",
+    "role_getroleinfo",
+    "item_openbox",
+    "role_getroleinfo",
+  ]);
 });
 test("C2 task run and log pages keep the run identity, preserve legacy list behavior and attach receipts", async (t) => {
   const { a, b, id, other, receipts, calls } = await setup(t);
-  await a.call(
+  await a.saveSettings(
     "/roles/" + id + "/settings",
-    200,
     { values: { "other.claimMail": true } },
-    "PUT",
   );
   const run = c.TaskRunSummarySchema.parse(
     await a.call("/tasks/" + id + "/run", 200, { modules: ["daily-tasks"] }),
@@ -490,7 +532,10 @@ test("C2 a run crossing Shanghai midnight has separately dated lines and local p
   db.insert(runs)
     .values([
       { ...record, id: runId },
-      ...Array.from({ length: 100 }, () => ({ ...record, id: randomUUID() })),
+      ...Array.from({ length: 100 }, (_, i) => ({
+        ...record, id: randomUUID(),
+        status: i < 2 ? "failed" as const : "succeeded" as const,
+      })),
       { ...record, id: randomUUID(), roleId: other },
     ])
     .run();
@@ -516,6 +561,17 @@ test("C2 a run crossing Shanghai midnight has separately dated lines and local p
   );
   assert.equal(page.pagination?.total, 101);
   assert.equal(page.items.length, 1);
+  for (const pageNumber of [1, 2]) {
+    const filtered = c.TaskRunListSchema.parse(await a.call(
+      `/tasks/runs?roleId=${id}&date=2026-12-15&status=failed&page=${pageNumber}&pageSize=1`,
+      200, undefined, "GET",
+    ));
+    assert.equal(filtered.status, "failed");
+    assert.equal(filtered.pagination?.total, 2);
+    assert.equal(filtered.pagination?.hasMore, pageNumber === 1);
+    assert.deepEqual(filtered.items.map((run) => run.status), ["failed"]);
+  }
+  await a.call("/tasks/runs?status=unknown", 400, undefined, "GET");
   for (const i of [0, 1]) {
     const data = c.TaskLogListSchema.parse(
       await a.call(
@@ -564,9 +620,9 @@ test("C2 typed coin never falls back to salt ingots, or to an item name with a c
 });
 
 test("C2 shared contracts reject stale days, impossible claims and misbound paged records", async (t) => {
-  const { id, other, daily, action, receipts, sample, history, state } =
+  const { id, other, refreshDaily, action, receipts, sample, history, state } =
     await setup(t);
-  const day = await daily("?refresh=true&verifyRewards=true");
+  const day = await refreshDaily(true);
   for (const edit of [
     { date: "2026-12-14" },
     { sampledAt: "2026-12-14T13:00:00.000Z" },

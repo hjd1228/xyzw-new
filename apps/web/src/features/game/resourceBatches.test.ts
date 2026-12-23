@@ -1,8 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ApiClientError } from "@/lib/api-client";
+import {
+  API_CLIENT_UNREADABLE_RESPONSE,
+  ApiClientError,
+} from "@/lib/api-client";
 import {
   createResourceBatchController,
+  formatResourceBatchActionLabel,
+  getResourceBatchReasonMeta,
+  isMonthlyProgressUnknown,
   isResourceBatchStartLocked,
   shouldAcceptBatchUpdate,
   validateResourceBatchVerificationResponse,
@@ -92,6 +98,63 @@ function makeChestBatch(overrides: Partial<ResourceBatch> = {}): ResourceBatch {
     ...overrides,
   };
 }
+
+test("arena confirms the chosen avoid filters and stops the same batch", async () => {
+  const action = {
+    actionId: "arena" as const,
+    count: 2,
+    avoid: { roleIds: [123456], heroIds: [101], lineupTypes: ["灼烧"] },
+  };
+  const running = makeChestBatch({
+    action,
+    lines: [
+      {
+        key: "arena-ticket",
+        planned: 2,
+        completed: 1,
+        unconfirmed: 0,
+        remaining: 1,
+        before: 5,
+        balance: 4,
+      },
+    ],
+  });
+  const stopped: ResourceBatch = {
+    ...running,
+    status: "stopped",
+    reason: "user_stop",
+    version: 2,
+  };
+  const submissions: ResourceBatchStart[] = [];
+  const controller = createResourceBatchController({
+    initialRoleId: ROLE_A,
+    generateRequestId: () => REQ_1,
+    fetchLatest: async () => ({ roleId: ROLE_A, batch: null }),
+    fetchById: async () => running,
+    startBatch: async (roleId, request) => {
+      assert.equal(roleId, ROLE_A);
+      submissions.push(request);
+      return running;
+    },
+    stopBatch: async (roleId, batchId) => {
+      assert.equal(roleId, ROLE_A);
+      assert.equal(batchId, running.batchId);
+      return stopped;
+    },
+    verifyBatch: async () => null,
+    onStateChange: () => undefined,
+    ...createFakeTimers(),
+  });
+
+  assert.equal(controller.requestConfirmation(action), true);
+  assert.deepEqual(submissions, []);
+  assert.equal(await controller.confirmStart(), true);
+  assert.deepEqual(submissions, [{ requestId: REQ_1, action }]);
+  assert.equal(await controller.stopCurrentBatch(), true);
+  assert.equal(controller.getState().batch?.status, "stopped");
+  assert.equal(controller.getState().batch?.lines[0]?.completed, 1);
+  controller.dispose();
+});
 
 test("C3 controller: empty open, confirmation gate, unique requestId, duplicate-click lock, polling, and 409 busy", async () => {
   const timers = createFakeTimers();
@@ -1012,4 +1075,380 @@ test("C3 verification validator rejects mismatched roleId, batchId, balance item
     ).ok,
     true
   );
+});
+
+test("C3-01: truncated 2xx start response stays locked (serverAcknowledged), queries by original requestId, and blocks manual unlock or re-submit", async () => {
+  const timers = createFakeTimers();
+  let startCalls = 0;
+  const lookups: Array<{ requestId?: string } | undefined> = [];
+  let lookupResult: ResourceBatch | null = null;
+  const startedIds: string[] = [];
+
+  const controller = createResourceBatchController({
+    initialRoleId: ROLE_A,
+    fetchLatest: async (roleId, query) => {
+      lookups.push(query);
+      return { roleId, batch: lookupResult };
+    },
+    fetchById: async () => makeChestBatch({ version: 2 }),
+    startBatch: async () => {
+      startCalls += 1;
+      throw new ApiClientError("服务端已返回成功状态，但响应正文缺失或不完整", {
+        status: 200,
+        code: API_CLIENT_UNREADABLE_RESPONSE,
+      });
+    },
+    stopBatch: async () => makeChestBatch({ status: "stopping", version: 2 }),
+    verifyBatch: async () => {
+      throw new Error("unexpected");
+    },
+    generateRequestId: () => REQ_1,
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    onStateChange: () => {},
+    onBatchStarted: (b) => startedIds.push(b.batchId),
+  });
+
+  controller.requestConfirmation({ actionId: "chest", itemId: 2001, count: 27 });
+  assert.equal(await controller.confirmStart(), false);
+  assert.equal(startCalls, 1);
+  assert.deepEqual(lookups, [{ requestId: REQ_1 }]);
+  assert.equal(controller.getState().pendingStart?.serverAcknowledged, true);
+  assert.equal(isResourceBatchStartLocked(controller.getState()), true);
+
+  // Manual dismiss MUST be refused when serverAcknowledged is true
+  controller.dismissPendingStart();
+  assert.ok(controller.getState().pendingStart);
+  assert.equal(
+    controller.requestConfirmation({ actionId: "chest", itemId: 2001, count: 27 }),
+    false
+  );
+
+  // Recover via loadLatest (C3-03) when original requestId matches
+  lookupResult = makeChestBatch({ version: 3, status: "running" });
+  assert.equal(await controller.loadLatest(), true);
+  assert.equal(controller.getState().pendingStart, null);
+  assert.equal(controller.getState().batch?.batchId, BATCH_CHEST);
+  assert.deepEqual(startedIds, [BATCH_CHEST]);
+  assert.ok(controller.getState().notice?.message.includes("已按原请求号找回该批次"));
+  controller.dispose();
+});
+
+test("C3-02 & C3-03: 401/404 fires onDataCleared and loadLatest switching to batch B fires onLatestResolved and clears stale notice", async () => {
+  const timers = createFakeTimers();
+  const batchA = makeChestBatch({
+    batchId: BATCH_CHEST,
+    requestId: REQ_1,
+    status: "completed",
+    version: 6,
+    lines: [
+      {
+        key: "wooden-chest",
+        planned: 27,
+        completed: 27,
+        unconfirmed: 0,
+        remaining: 0,
+        before: 70,
+        balance: 43,
+      },
+    ],
+  });
+  const batchB = makeChestBatch({
+    batchId: BATCH_FISH,
+    requestId: REQ_2,
+    action: { actionId: "fish", type: 2, count: 15 },
+    status: "running",
+    version: 2,
+    lines: [
+      {
+        key: "gold-fishing-rod",
+        planned: 15,
+        completed: 0,
+        unconfirmed: 0,
+        remaining: 15,
+        before: 20,
+        balance: 20,
+      },
+    ],
+  });
+  let currentLatest: ResourceBatch | null = batchA;
+  let pollError: unknown = null;
+  const resolvedEvents: Array<{ next: string | null; prev: string | null }> = [];
+  const clearedStatuses: number[] = [];
+
+  const controller = createResourceBatchController({
+    initialRoleId: ROLE_A,
+    fetchLatest: async (roleId) => ({ roleId, batch: currentLatest }),
+    fetchById: async () => {
+      if (pollError) throw pollError;
+      return { ...batchB, version: 3 };
+    },
+    startBatch: async () => batchA,
+    stopBatch: async () => batchB,
+    verifyBatch: async () => {
+      throw new Error("unexpected");
+    },
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    onStateChange: () => {},
+    onLatestResolved: (batch, info) => {
+      resolvedEvents.push({
+        next: batch?.batchId ?? null,
+        prev: info.previousBatchId,
+      });
+    },
+    onDataCleared: (status) => {
+      clearedStatuses.push(status);
+    },
+  });
+
+  await controller.loadLatest();
+  assert.equal(controller.getState().batch?.batchId, BATCH_CHEST);
+
+  // Another client starts batch B -> loadLatest switches cleanly
+  currentLatest = batchB;
+  await controller.loadLatest();
+  assert.equal(controller.getState().batch?.batchId, BATCH_FISH);
+  assert.equal(controller.getState().notice, null);
+  assert.deepEqual(resolvedEvents.at(-1), {
+    next: BATCH_FISH,
+    prev: BATCH_CHEST,
+  });
+
+  // Poll 401 triggers onDataCleared
+  pollError = new ApiClientError("未登录", { status: 401, code: "UNAUTHORIZED" });
+  await timers.runNext();
+  assert.equal(controller.getState().batch, null);
+  assert.deepEqual(clearedStatuses, [401]);
+  controller.dispose();
+});
+
+test("C3-04: old batch verification never leaks verifying state into new batch and failed re-verify marks prior result stale", async () => {
+  const timers = createFakeTimers();
+  const batchA = makeChestBatch({
+    batchId: BATCH_CHEST,
+    requestId: REQ_1,
+    status: "completed",
+    version: 6,
+    lines: [
+      {
+        key: "wooden-chest",
+        planned: 27,
+        completed: 27,
+        unconfirmed: 0,
+        remaining: 0,
+        before: 70,
+        balance: 43,
+      },
+    ],
+  });
+  const batchB = makeChestBatch({
+    batchId: BATCH_RECRUIT,
+    requestId: REQ_2,
+    action: { actionId: "recruit", count: 10 },
+    status: "completed",
+    version: 2,
+    lines: [
+      {
+        key: "recruit-token",
+        planned: 10,
+        completed: 10,
+        unconfirmed: 0,
+        remaining: 0,
+        before: 50,
+        balance: 40,
+      },
+    ],
+  });
+  const verifyHolder: { resolve: ((v: unknown) => void) | null } = {
+    resolve: null,
+  };
+  let verifyCount = 0;
+
+  const controller = createResourceBatchController({
+    initialRoleId: ROLE_A,
+    fetchLatest: async (roleId) => ({ roleId, batch: batchA }),
+    fetchById: async () => batchA,
+    startBatch: async () => batchB,
+    stopBatch: async () => batchA,
+    verifyBatch: async () => {
+      verifyCount += 1;
+      if (verifyCount === 1) {
+        return {
+          roleId: ROLE_A,
+          batchId: BATCH_CHEST,
+          checkedAt: TS,
+          balances: [{ key: "wooden-chest", value: 43 }],
+          progress: null,
+        };
+      }
+      if (verifyCount === 2) {
+        throw new ApiClientError("回读失败", { status: 502, code: "PROTOCOL_ERROR" });
+      }
+      return new Promise((resolve) => {
+        verifyHolder.resolve = resolve;
+      });
+    },
+    generateRequestId: () => REQ_2,
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    onStateChange: () => {},
+  });
+
+  await controller.loadLatest();
+  // First verify succeeds -> fresh live value
+  assert.equal(await controller.verifyCurrentBatch(), true);
+  assert.equal(controller.getState().verificationStale, false);
+  assert.equal(controller.getState().verification?.balances[0]?.value, 43);
+
+  // Second verify fails -> previous result marked stale
+  assert.equal(await controller.verifyCurrentBatch(), false);
+  assert.equal(controller.getState().verificationStale, true);
+  assert.equal(controller.getState().verifyErrorStatus, 502);
+
+  // Third verify hangs while user confirms batch B -> verifying resets for B!
+  const pendingVerify = controller.verifyCurrentBatch();
+  assert.equal(controller.getState().verifying, true);
+  assert.equal(controller.getState().verifyingBatchId, BATCH_CHEST);
+
+  controller.requestConfirmation({ actionId: "recruit", count: 10 });
+  assert.equal(await controller.confirmStart(), true);
+  assert.equal(controller.getState().batch?.batchId, BATCH_RECRUIT);
+  assert.equal(controller.getState().verifying, false);
+  assert.equal(controller.getState().verifyingBatchId, null);
+
+  verifyHolder.resolve?.({
+    roleId: ROLE_A,
+    batchId: BATCH_CHEST,
+    checkedAt: TS,
+    balances: [{ key: "wooden-chest", value: 20 }],
+    progress: null,
+  });
+  await pendingVerify;
+  assert.equal(controller.getState().batch?.batchId, BATCH_RECRUIT);
+  assert.equal(controller.getState().verification, null);
+  controller.dispose();
+});
+
+test("C3-05, C3-06, C3-07: loadLatest rejects mutated fixed fields for same batchId, insufficient_balance distinguishes partial vs zero dispatch, and monthly labels hide teamId when arena=0", async () => {
+  const timers = createFakeTimers();
+  const initialBatch = makeChestBatch({ version: 2, status: "running" });
+  let latestPayload: ResourceBatch = initialBatch;
+
+  const controller = createResourceBatchController({
+    initialRoleId: ROLE_A,
+    fetchLatest: async (roleId) => ({ roleId, batch: latestPayload }),
+    fetchById: async () => initialBatch,
+    startBatch: async () => initialBatch,
+    stopBatch: async () => initialBatch,
+    verifyBatch: async () => {
+      throw new Error("unexpected");
+    },
+    setTimeoutFn: timers.setTimeoutFn,
+    clearTimeoutFn: timers.clearTimeoutFn,
+    onStateChange: () => {},
+  });
+
+  await controller.loadLatest();
+  // Mutate requestId on same batchId -> rejected
+  latestPayload = makeChestBatch({ version: 2, requestId: REQ_2 });
+  assert.equal(await controller.loadLatest(), false);
+  assert.equal(controller.getState().batch?.requestId, REQ_1);
+  assert.ok(controller.getState().error?.includes("请求号"));
+
+  // Mutate action/item on same batchId -> rejected
+  latestPayload = makeChestBatch({
+    version: 2,
+    action: { actionId: "chest", itemId: 2002, count: 27 },
+    lines: [{ ...initialBatch.lines[0]!, key: "bronze-chest" }],
+  });
+  assert.equal(await controller.loadLatest(), false);
+  assert.equal(controller.getState().batch?.action.actionId, "chest");
+  assert.ok(controller.getState().error?.includes("动作参数"));
+  controller.dispose();
+
+  // C3-06: partial consumption before insufficient_balance vs zero dispatch
+  const zeroDispatch = makeChestBatch({
+    status: "failed",
+    reason: "insufficient_balance",
+    lines: [
+      {
+        key: "wooden-chest",
+        planned: 27,
+        completed: 0,
+        unconfirmed: 0,
+        remaining: 27,
+        before: 8,
+        balance: 8,
+      },
+    ],
+  });
+  const partialDispatch = makeChestBatch({
+    status: "failed",
+    reason: "insufficient_balance",
+    lines: [
+      {
+        key: "wooden-chest",
+        planned: 27,
+        completed: 10,
+        unconfirmed: 0,
+        remaining: 17,
+        before: 18,
+        balance: 8,
+      },
+    ],
+  });
+  assert.equal(
+    getResourceBatchReasonMeta(zeroDispatch)?.title,
+    "库存不足（零下发保护）"
+  );
+  assert.equal(
+    getResourceBatchReasonMeta(partialDispatch)?.title,
+    "库存不足 · 后续分组未发送"
+  );
+  assert.ok(
+    getResourceBatchReasonMeta(partialDispatch)?.detail.includes("已确认完成 10 次")
+  );
+
+  // C3-07: fish-only monthly fill never mentions slot switch even if teamId exists
+  const fishOnlyLabel = formatResourceBatchActionLabel({
+    actionId: "monthly.fill",
+    fish: 20,
+    arena: 0,
+    teamId: 4,
+  });
+  assert.equal(fishOnlyLabel.includes("4 号槽"), false);
+  const dualLabel = formatResourceBatchActionLabel({
+    actionId: "monthly.fill",
+    fish: 20,
+    arena: 5,
+    teamId: 4,
+  });
+  assert.equal(dualLabel.includes("临时切换 4 号槽"), true);
+
+  const failedBeforeInitial: ResourceBatch = {
+    roleId: ROLE_A,
+    batchId: BATCH_MONTHLY,
+    requestId: REQ_MONTHLY,
+    action: { actionId: "monthly.fill", fish: 320, arena: 0 },
+    version: 2,
+    status: "failed",
+    reason: "upstream_error",
+    startedAt: TS,
+    updatedAt: TS,
+    initial: null,
+    progress: null,
+    lines: [
+      {
+        key: "normal-fishing-rod",
+        planned: null,
+        completed: 0,
+        unconfirmed: 0,
+        remaining: null,
+        before: null,
+        balance: null,
+      },
+    ],
+  };
+  assert.equal(isMonthlyProgressUnknown(failedBeforeInitial), true);
 });

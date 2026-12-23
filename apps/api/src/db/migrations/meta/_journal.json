@@ -148,6 +148,48 @@
       "when": 1797405083814,
       "tag": "0020_c3_resource_batches",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797510050999,
+      "tag": "0021_automation_approvals",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797556106926,
+      "tag": "0022_automation_options",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797557773310,
+      "tag": "0023_shares_and_publications",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797833425333,
+      "tag": "0024_game_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797900717473,
+      "tag": "0025_lineup_applications",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797935955961,
+      "tag": "0026_role_session_workflows",
+      "breakpoints": true
     }
   ]
 }

@@ -1,9 +1,10 @@
+import { gameTableVersion, readGameTable } from "../../config/gameTables.js";
 import { z } from "zod";
 import type { Send } from "../game/actions.js";
 import { secureTransport, type WechatTransport } from "../wechat/transport.js";
 
 const version = z.object({
-  dataBundleVer: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+  dataBundleVer: gameTableVersion,
 });
 const positive = z.int().min(1).max(100000);
 const definition = z.object({
@@ -24,18 +25,9 @@ const definitions = z.object({
       .pipe(rows),
   ]),
 });
-const host = "xxz-xyzw-res.hortorgames.com";
 async function read(ver: string, transport: WechatTransport) {
-  const response = await transport({
-    url: new URL(`https://${host}/data/${ver}/config.json`),
-    allowHosts: [host],
-    timeoutMs: 10000,
-    maxBytes: 16 * 1024 * 1024,
-    redirects: 0,
-  });
-  if (response.status !== 200) throw Error("Daily definitions unavailable");
   const { DailyTaskConf: tasks } = definitions.parse(
-    JSON.parse(response.body.toString("utf8")),
+    await readGameTable(ver, "config", transport),
   );
   if (
     new Set(tasks.map((row) => row.id)).size !== tasks.length ||

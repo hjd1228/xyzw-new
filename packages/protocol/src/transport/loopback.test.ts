@@ -186,7 +186,7 @@ test(
       ["legionwar_getgoldmonthwarrank", { startRank: 101, endRank: 200 }],
       ["evotower_getlegionjoinmembers", {}],
       ["legion_getinfo", {}],
-      ["fight_startpvp", { targetId: 2 }],
+      ["fight_startpvp", { targetId: 2, battleVersion: 7 }],
     ] as const)
       assert.deepEqual((await send(cmd, payload)).data, { board: cmd });
     assert.equal((await send("club_getinfo")).errorMessage, "游戏回包解析失败");

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -159,4 +160,61 @@ test("the source archive requires the vetted game files and rejects unrelated ad
   rmSync(join(cwd, file));
   commit();
   assert.equal(run("archive").status, 1);
+});
+
+test("an unstaged H5 upgrade checks both releases but rejects partial or unapproved staging", (t) => {
+  const { git, run, cwd, put, commit } = fixture(t);
+  const deploy = join(cwd, "deploy");
+  mkdirSync(deploy);
+  for (const name of ["h5-client", "h5Assets.json", "h5Dev.html", "h5Dev.ts"]) {
+    cpSync(join(import.meta.dirname, "../deploy", name), join(deploy, name), {
+      recursive: true,
+    });
+  }
+  const name = "main.2a00e.js";
+  const script = "deploy/h5-client/" + name;
+  const manifest = "deploy/h5Assets.json";
+  const current = readFileSync(join(cwd, script), "utf8");
+  const approved = readFileSync(join(cwd, manifest), "utf8");
+  const change = (source: string) => {
+    put(script, source);
+    put(
+      manifest,
+      JSON.stringify({
+        ...JSON.parse(approved),
+        [name]: createHash("sha256").update(source).digest("hex"),
+      }),
+    );
+  };
+  change("/* previous release */");
+  commit();
+  put(script, current);
+  put(manifest, approved);
+  assert.equal(run("check").status, 0);
+  git("add", script);
+  assert.equal(run("check").status, 1);
+  git("restore", "--staged", script);
+  git("add", manifest);
+  assert.equal(run("check").status, 1);
+  git("add", script);
+  assert.equal(run("check").status, 0);
+  change("/* unapproved intermediate release */");
+  git("add", manifest, script);
+  put(script, current);
+  put(manifest, approved);
+  assert.equal(run("check").status, 1);
+});
+
+test("hero portrait PNGs under apps/web/public/team are allowed while non-png or nested paths are rejected", (t) => {
+  const { run, cwd, put } = fixture(t);
+  mkdirSync(join(cwd, "apps/web/public/team/nested"), { recursive: true });
+  put("apps/web/public/team/simayi.png", "png-bytes");
+  assert.equal(run("check").status, 0);
+
+  put("apps/web/public/team/evil.js", "console.log(1)");
+  assert.equal(run("check").status, 1);
+  rmSync(join(cwd, "apps/web/public/team/evil.js"));
+
+  put("apps/web/public/team/nested/simayi.png", "png-bytes");
+  assert.equal(run("check").status, 1);
 });

@@ -1,12 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, isNull, type SQL } from "drizzle-orm";
 import type { DailyDefinitions } from "./dailyDefinitions.js";
 import { DailyStatusSchema } from "@xyzw/contracts";
 import type { Db } from "../../db/client.js";
-import { roles } from "../../db/schema/roles.js";
+import { roles, type Role } from "../../db/schema/roles.js";
 import { dailySnapshots, dailyOutcomes } from "../../db/schema/game.js";
-import { ApiError } from "../../plugins/errorHandler.js";
+import { ApiError, conflict } from "../../plugins/errorHandler.js";
 import { iso } from "../../plugins/auth.js";
 import { shanghaiDay } from "../game/reports.js";
 
@@ -53,43 +53,74 @@ export function saveDailySnapshot(
     !db.select({ id: roles.id }).from(roles).where(filter).get()
   )
     return;
-  const update = { progress, updatedAt: iso(now), verification: null };
+  const day = shanghaiDay(now);
+  const saved = db
+    .select()
+    .from(dailySnapshots)
+    .where(and(eq(dailySnapshots.roleId, roleId), eq(dailySnapshots.day, day)))
+    .get();
+  const verification =
+    saved && isDeepStrictEqual(saved.progress, progress) ? saved.verification : null;
+  writeDailySnapshot(db, roleId, day, progress, now, verification);
+}
+function writeDailySnapshot(
+  db: Db,
+  roleId: string,
+  day: string,
+  progress: Record<string, number>,
+  now: number,
+  verification: (typeof dailySnapshots.$inferSelect)["verification"],
+) {
+  const update = { progress, updatedAt: iso(now), verification };
   db.insert(dailySnapshots)
-    .values({ roleId, day: shanghaiDay(now), ...update })
+    .values({ roleId, day, ...update })
     .onConflictDoUpdate({
       target: [dailySnapshots.roleId, dailySnapshots.day],
       set: update,
     })
     .run();
 }
-export function verifyDailySnapshot(
+export function refreshDailySnapshot(
   db: Db,
-  roleId: string,
+  role: Role,
   day: string,
-  progress: Record<string, number>,
+  data: unknown,
   definitions: DailyDefinitions,
 ) {
-  const match = and(
-    eq(dailySnapshots.roleId, roleId),
-    eq(dailySnapshots.day, day),
-  );
-  const snapshot = db.select().from(dailySnapshots).where(match).get();
-  if (
-    day !== shanghaiDay() ||
-    !snapshot ||
-    !isDeepStrictEqual(snapshot.progress, progress)
-  )
-    throw new ApiError(409, "CONFLICT", "角色或进度已变化，请重新读取");
-  if (!definitions) return;
+  const now = Date.now();
+  if (day !== shanghaiDay(now))
+    throw new ApiError(409, "CONFLICT", "上海日期已变更，请刷新当天进度");
+  const progress = progressToday(data, now);
+  if (!progress)
+    throw new ApiError(502, "PROTOCOL_ERROR", "未取得当天任务进度");
+  const current = db
+    .select({ id: roles.id })
+    .from(roles)
+    .where(
+      and(
+        eq(roles.id, role.id),
+        eq(roles.userId, role.userId),
+        eq(roles.encrypted, role.encrypted),
+        eq(roles.server, role.server),
+        isNull(roles.deletedAt),
+      ),
+    )
+    .get();
+  if (!current) throw conflict();
   const rewards: Record<string, number> = {};
-  for (const [condition, , target] of conditions) {
-    const row = definitions.rows.get(condition);
-    if (row?.completeValue === target) rewards[condition] = row.id;
-  }
-  db.update(dailySnapshots)
-    .set({ verification: { version: definitions.version, rewards } })
-    .where(and(match, eq(dailySnapshots.updatedAt, snapshot.updatedAt)))
-    .run();
+  if (definitions)
+    for (const [condition, , target] of conditions) {
+      const row = definitions.rows.get(condition);
+      if (row?.completeValue === target) rewards[condition] = row.id;
+    }
+  writeDailySnapshot(
+    db,
+    role.id,
+    day,
+    progress,
+    now,
+    definitions ? { version: definitions.version, rewards } : null,
+  );
 }
 export function recordDailyOutcome(
   db: Db,

@@ -1,3 +1,4 @@
+import { isAbsolute, resolve, sep } from "node:path";
 import { z } from "zod";
 
 const secret = z
@@ -48,6 +49,16 @@ const envSchema = z
     SMTP_URL: z.url({ protocol: /^smtps$/ }).optional(),
     SMTP_FROM: z.email().optional(),
     STUDY_ANSWERS_PATH: z.string().trim().min(1).optional(),
+    GAME_ASSETS_ROOT: z
+      .string()
+      .trim()
+      .min(1)
+      .max(1024)
+      .refine(
+        (path) =>
+          !path.includes("\0") && isAbsolute(path) && resolve(path) !== sep,
+      )
+      .optional(),
     H5_FEATURE_MANIFEST: z.string().trim().min(1).optional(),
     IMPORT_ALLOWED_HOSTS: z
       .string()
@@ -55,6 +66,10 @@ const envSchema = z
       .pipe(z.array(z.hostname()))
       .optional(),
     WECHAT_DIRECT_SCAN: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
+    GAME_DIRECT_RENEWAL: z
       .enum(["true", "false"])
       .default("true")
       .transform((value) => value === "true"),

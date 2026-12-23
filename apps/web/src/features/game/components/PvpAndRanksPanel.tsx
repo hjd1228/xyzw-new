@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { DuelSeriesControls, useDuelSeries } from "./DuelSeriesControls";
 import {
   ChevronDown,
   ChevronUp,
@@ -10,6 +11,8 @@ import {
   Trophy,
 } from "lucide-react";
 import type { RoleSummary } from "@xyzw/contracts";
+import { formatHeroLabel } from "@xyzw/shared";
+import { OpponentFormationBoard, SparringPreviewArenaCard } from "@/features/game/components/LineupFormationBoard";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -27,10 +30,21 @@ import {
 } from "@/features/game/api";
 import {
   buildArenaAvoid,
+  parseIntList,
   PRESET_LINEUP_TYPES,
   summarizeArenaAvoidInput,
 } from "@/features/game/arenaAvoid";
 import { DuelReportDetailCard } from "@/features/game/components/DuelReportDetailCard";
+import { GameContactsCard } from "@/features/game/components/GameReadQueriesPanel";
+import {
+  ResourceBatchCard,
+  ResourceBatchReceiptsSlot,
+  useResourceBatchController,
+} from "@/features/game/components/ResourceBatchCard";
+import {
+  isActiveResourceBatchStatus,
+  isResourceBatchStartLocked,
+} from "@/features/game/resourceBatches";
 import {
   RankingBoardsSection,
   type RankingBoardTab,
@@ -78,6 +92,26 @@ export function PvpAndRanksPanel({
     { roleId: role.id, mode: "arena" },
     true
   );
+  const {
+    viewState: batchState,
+    controllerRef: batchController,
+    receipts,
+    bindReceipts,
+    clearReceiptsFilter,
+  } = useResourceBatchController({
+    roleId: role.id,
+    onBatchTerminal: (batch) => {
+      if (batch.action.actionId === "arena")
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.gameBattleReports(batch.roleId, "arena"),
+        });
+    },
+  });
+  const batchStartLocked = isResourceBatchStartLocked(batchState);
+  const batchActive =
+    batchState.batch !== null && isActiveResourceBatchStatus(batchState.batch.status);
+  const batchCardRef = useRef<HTMLDivElement | null>(null);
+  const [receiptRoleId, setReceiptRoleId] = useState("");
 
   const [arenaCount, setArenaCount] = useState("1");
   const [avoidOpen, setAvoidOpen] = useState(false);
@@ -168,7 +202,12 @@ export function PvpAndRanksPanel({
     };
   }, [role.id, queryClient]);
 
-  const duelBusy =
+  useEffect(() => {
+    setReceiptRoleId("");
+  }, [role.id]);
+
+  const duels = useDuelSeries(role.id);
+  const duelBusy = duels.busy ||
     duelState.actionInFlight ||
     duelState.phase === "submitting" ||
     duelState.phase === "loading_detail";
@@ -255,9 +294,18 @@ export function PvpAndRanksPanel({
     duelFormRef.current?.querySelector<HTMLInputElement>("input")?.focus();
   };
 
-  const handleArenaChallenge = async () => {
+  const handleArenaChallenge = () => {
     setNotice(null);
-    const count = Math.max(1, Math.min(100, Number(arenaCount) || 1));
+    const count = Number(arenaCount);
+    if (
+      !/^\d+$/.test(arenaCount.trim()) ||
+      !Number.isInteger(count) ||
+      count < 1 ||
+      count > 100
+    ) {
+      setNotice({ tone: "danger", message: "请输入 1–100 的整数" });
+      return;
+    }
     const { avoid, error } = buildArenaAvoid({
       roleIdsText: avoidRoleIdsText,
       heroIdsText: avoidHeroIdsText,
@@ -269,29 +317,16 @@ export function PvpAndRanksPanel({
       return;
     }
 
-    try {
-      const res = await actionMutation.mutateAsync({
+    if (
+      batchController.current?.requestConfirmation({
         actionId: "arena",
         count,
         ...(avoid ? { avoid } : {}),
-      });
-      const executed = res.count ?? 0;
-      if (res.arenaStopped === "no_eligible_target") {
-        setNotice({
-          tone: "warn",
-          message: `实际完成竞技场挑战 ${executed} 次；当前候选对手均命中避战过滤条件或缺少必要资料，已安全停止。`,
-        });
-      } else {
-        setNotice({
-          tone: "ok",
-          message: `竞技场挑战已执行确认 ${executed} 次${avoid ? "（已启用避战过滤）" : ""}。`,
-        });
-      }
-    } catch (err) {
-      setNotice({
-        tone: "danger",
-        message:
-          err instanceof ApiClientError ? err.message : "竞技场挑战失败",
+      })
+    ) {
+      batchCardRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
       });
     }
   };
@@ -322,7 +357,8 @@ export function PvpAndRanksPanel({
   const handleDuelSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setNotice(null);
-    void duelControllerRef.current?.submit(duelTargetId);
+    if (!opponentLoading && !batchActive && !duelBusy)
+      duels.start(duelTargetId, () => void duelControllerRef.current?.submit(duelTargetId));
   };
 
   const handleSyncSocial = async (
@@ -404,15 +440,15 @@ export function PvpAndRanksPanel({
               />
               <Button
                 size="sm"
-                disabled={actionMutation.isPending || duelBusy}
-                onClick={() => void handleArenaChallenge()}
+                disabled={batchStartLocked || actionMutation.isPending || duelBusy}
+                onClick={handleArenaChallenge}
               >
-                执行挑战 ({Math.max(1, Math.min(100, Number(arenaCount) || 1))} 次)
+                执行挑战
               </Button>
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={actionMutation.isPending || duelBusy}
+                disabled={actionMutation.isPending || duelBusy || batchStartLocked}
                 onClick={() => void handleSyncArenaRecords()}
               >
                 <RefreshCw
@@ -469,9 +505,29 @@ export function PvpAndRanksPanel({
                     <Input
                       value={avoidHeroIdsText}
                       onChange={(e) => setAvoidHeroIdsText(e.target.value)}
-                      placeholder="例如：101, 204, 305"
+                      placeholder="例如：101, 204, 305（司马懿、张飞、关银屏）"
                       className="h-8 font-mono text-xs"
                     />
+                    {(() => {
+                      const resolvedHeroIds = parseIntList(
+                        avoidHeroIdsText
+                      ).values.filter((id) => id >= 101 && id <= 599);
+                      if (resolvedHeroIds.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap gap-1 pt-0.5 font-mono">
+                          {resolvedHeroIds.slice(0, 12).map((id) => (
+                            <Badge key={id} tone="neutral">
+                              {formatHeroLabel(id)}
+                            </Badge>
+                          ))}
+                          {resolvedHeroIds.length > 12 && (
+                            <Badge tone="neutral">
+                              +{resolvedHeroIds.length - 12} 名
+                            </Badge>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="space-y-1.5">
@@ -525,6 +581,49 @@ export function PvpAndRanksPanel({
                 </div>
               )}
             </div>
+
+            <div ref={batchCardRef}>
+              <ResourceBatchCard
+                roleId={role.id}
+                roleName={`${role.name} · ${role.server}`}
+                state={batchState}
+                compact
+                onRefreshLatest={() => {
+                  if (batchActive) void batchController.current?.pollNow();
+                  else void batchController.current?.loadLatest();
+                }}
+                onConfirmStart={() => void batchController.current?.confirmStart()}
+                onCancelConfirmation={() =>
+                  batchController.current?.cancelConfirmation()
+                }
+                onRecoverPendingStart={() =>
+                  void batchController.current?.recoverPendingStart()
+                }
+                onDismissPendingStart={() =>
+                  batchController.current?.dismissPendingStart()
+                }
+                onStopBatch={() =>
+                  void batchController.current?.stopCurrentBatch()
+                }
+                onVerifyBatch={() =>
+                  void batchController.current?.verifyCurrentBatch()
+                }
+                onViewReceipts={(batchId) => {
+                  bindReceipts(batchId);
+                  setReceiptRoleId(role.id);
+                }}
+              />
+            </div>
+
+            {receiptRoleId === role.id && (
+              <ResourceBatchReceiptsSlot
+                roleId={role.id}
+                receipts={receipts}
+                onClearExternalFilter={clearReceiptsFilter}
+                compact
+                title="操作回执"
+              />
+            )}
 
             {/* Recent Arena History */}
             <div className="max-h-44 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[12px] border border-[var(--border-subtle)] text-[12px]">
@@ -589,26 +688,27 @@ export function PvpAndRanksPanel({
             <div className="space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink-primary)]">
-                  <Swords className="h-4 w-4 text-[var(--accent-primary)]" />
-                  <span>指定单场切磋与对手阵容</span>
+                  <Swords className="h-4 w-4 text-[var(--accent-primary)] dark:text-[var(--accent-primary)]" />
+                  <span>快捷切磋</span>
                 </div>
-                <Badge tone="neutral">仅单场 · 禁止连续循环</Badge>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[12px] text-[var(--ink-secondary)]">
-                  目标玩家数字 ID（仅正安全整数，可从下方玩家榜/好友/俱乐部成员回填）
+                <label className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                  对手 ID
                 </label>
                 <Input
                   inputMode="numeric"
                   className="font-mono"
-                  placeholder="输入对手正整数玩家 ID"
+                  placeholder="请输入对手 ID"
                   value={duelTargetId}
+                  disabled={duelBusy}
                   onChange={(e) => handleTargetInputChange(e.target.value)}
                   required
                 />
               </div>
 
+              <DuelSeriesControls control={duels} disabled={opponentLoading || batchActive || duelState.actionInFlight} />
               {opponentLoading && (
                 <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3 text-center text-[12px] text-[var(--ink-muted)]">
                   正在查询对手 ID {opponentState.targetId} 阵容...
@@ -621,47 +721,20 @@ export function PvpAndRanksPanel({
                   <Alert tone="danger">{opponentState.error}</Alert>
                 )}
 
-              {matchedOpponent && (
-                <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-fill)]/55 p-3 space-y-2 text-[12px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-semibold text-[var(--ink-primary)]">
-                      对手 ID{" "}
-                      <code className="font-mono tabular-nums">
-                        {matchedOpponent.targetId}
-                      </code>{" "}
-                      当前出战阵容
-                    </div>
-                    {matchedOpponent.verified ? (
-                      <Badge tone="ok" className="font-mono text-[10px]">
-                        已核实目标 ID {matchedOpponent.targetId}
-                      </Badge>
-                    ) : (
-                      <Badge tone="warn" className="font-mono text-[10px]">
-                        未核实目标身份
-                      </Badge>
-                    )}
-                  </div>
-                  {!matchedOpponent.verified && (
-                    <p className="text-[11px] leading-4 text-[var(--status-warn)]">
-                      游戏回包未提供目标身份字段，目标 ID{" "}
-                      {matchedOpponent.targetId} 未核实，阵容结果仅供参考。
-                    </p>
-                  )}
-                  {matchedOpponent.heroes.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5 font-mono">
-                      {matchedOpponent.heroes.map((h) => (
-                        <Badge key={h.slot} tone="accent">
-                          #{h.slot} {h.name ?? `武将 ${h.heroId}`}
-                          {h.level !== undefined ? ` Lv.${h.level}` : ""}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-[var(--ink-muted)]">
-                      对手 ID {matchedOpponent.targetId} 当前未返回出战武将。
-                    </div>
-                  )}
-                </div>
+              {matchedOpponent?.selfHeroes?.length ? (
+                <SparringPreviewArenaCard
+                  selfRole={role}
+                  opponent={{ targetId: matchedOpponent.targetId }}
+                  selfHeroes={matchedOpponent.selfHeroes}
+                  opponentHeroes={matchedOpponent.heroes}
+                  opponentVerified={matchedOpponent.verified}
+                />
+              ) : matchedOpponent && (
+                <OpponentFormationBoard
+                  targetId={matchedOpponent.targetId}
+                  verified={matchedOpponent.verified}
+                  heroes={matchedOpponent.heroes}
+                />
               )}
 
               {isDuelScopeCurrent && duelState.phase === "loading_detail" && (
@@ -697,10 +770,6 @@ export function PvpAndRanksPanel({
                   />
                 </div>
               )}
-
-              <p className="text-[12px] leading-[18px] text-[var(--ink-secondary)]">
-                单次确认后仅发起 1 场切磋，失败不自动重发；成功后自动核对战报并支持下载 SVG 摘要图（不含批量切磋与逐帧回放）。
-              </p>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -708,15 +777,15 @@ export function PvpAndRanksPanel({
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={duelBusy || opponentLoading}
+                disabled={duelBusy || opponentLoading || batchActive}
                 onClick={handleQueryOpponent}
               >
                 <Search className="h-3.5 w-3.5" />
                 {opponentLoading ? "查询中..." : "查对手阵容"}
               </Button>
-              <Button type="submit" size="sm" disabled={duelBusy}>
+              <Button type="submit" size="sm" disabled={duelBusy || batchActive || opponentLoading}>
                 <Swords className="h-3.5 w-3.5" />
-                {duelBusy ? "切磋中..." : "发起单场切磋"}
+                {duelBusy ? "切磋中..." : duels.count === "1" ? "发起单场切磋" : "开始切磋（" + duels.count + " 场）"}
               </Button>
             </div>
           </form>
@@ -731,7 +800,7 @@ export function PvpAndRanksPanel({
               <Trophy className="h-4 w-4 text-[var(--accent-primary)]" />
               <span>榜单与社交查询</span>
               <span className="text-[11px] font-normal text-[var(--ink-muted)]">
-                （金鱼榜、全服俱乐部总榜、批量切磋与逐帧回放暂未开放）
+                （金鱼榜、全服俱乐部总榜与逐帧回放暂未开放）
               </span>
             </div>
 
@@ -779,6 +848,16 @@ export function PvpAndRanksPanel({
           </div>
         ) : (
           <>
+            {socialTab === "friends" && (
+              <div className="border-b border-[var(--border-subtle)] p-4">
+                <GameContactsCard
+                  roleId={role.id}
+                  compact
+                  onFillDuelTarget={handleFillDuelTarget}
+                />
+              </div>
+            )}
+
             {socialTab === "rank.greatRoute" && greatRoute && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-fill)]/40 px-4 py-2 text-[12px]">
                 <div className="flex items-center gap-2 font-mono">

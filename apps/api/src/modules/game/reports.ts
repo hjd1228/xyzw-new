@@ -8,14 +8,22 @@ import {
   parseDuel,
   parseSalt,
   parseSaltPair,
+  parseWarScores,
   parseClubAnnouncement,
   parseBattlefield,
+  parseBattlefieldId,
+  checkWarScope,
   parsePeachPair,
   parsePeach,
 } from "@xyzw/protocol";
 import type { Db } from "../../db/client.js";
 import { reports } from "../../db/schema/game.js";
-import { guessAlliance, saltPills } from "./warRules.js";
+import {
+  guessAlliance,
+  pillEstimate,
+  saltKillDeathRatio,
+  saltPills,
+} from "./warRules.js";
 import { iso } from "../../plugins/auth.js";
 import { ApiError, conflict } from "../../plugins/errorHandler.js";
 import type { Send } from "./actions.js";
@@ -107,17 +115,22 @@ function store(db: Db, rows: c.Report[]) {
 export function storeDuel(
   db: Db,
   roleId: string,
+  selfId: string,
   targetId: number,
   data: unknown,
 ) {
-  const fields = parseDuel(data, targetId, iso());
+  const report = saveDuelReport(db, roleId, selfId, targetId, data);
+  return { count: 1, reportId: report.id };
+}
+export function saveDuelReport(db: Db, roleId: string, selfId: string, targetId: number, data: unknown) {
   const report = c.MatchReportSchema.parse({
-    ...fields,
+    ...parseDuel(data, selfId, targetId, iso()),
     id: randomUUID(),
     roleId,
     mode: "duel",
   });
-  return store(db, [report]);
+  store(db, [report]);
+  return report;
 }
 export function storeMatches(
   db: Db,
@@ -127,12 +140,12 @@ export function storeMatches(
 ) {
   return store(db, matches(roleId, mode, data));
 }
-async function battlefield(send: Send, date: string) {
+export async function battlefield(send: Send, date: string) {
   const data = await send("legion_getbattlefieldid", {
     date: date.replaceAll("-", "/"),
   });
-  return z.object({ battleFieldId: z.string().max(128).nullish() }).parse(data)
-    .battleFieldId;
+  checkWarScope(data, date);
+  return parseBattlefieldId(data);
 }
 export async function saltMap(send: Send, enter: EnterBattlefield) {
   const { info } = z
@@ -167,8 +180,14 @@ export async function saltMap(send: Send, enter: EnterBattlefield) {
   };
 }
 export async function liveSalt(send: Send) {
-  const battlefieldId = await battlefield(send, shanghaiDay());
-  if (!battlefieldId) return { standings: [] };
+  const date = shanghaiDay();
+  const battlefieldId = await battlefield(send, date);
+  if (!battlefieldId)
+    throw new ApiError(409, "CONFLICT", "今日盐场暂无可查询的场次");
+  if (date !== shanghaiDay()) throw conflict();
+  const data = await send("legion_getlegionwarscore", { battlefieldId });
+  if (date !== shanghaiDay()) throw conflict();
+  checkWarScope(data, date, battlefieldId);
   const { list } = z
     .object({
       list: z
@@ -191,7 +210,7 @@ export async function liveSalt(send: Send) {
         )
         .max(500),
     })
-    .parse(await send("legion_getlegionwarscore", { battlefieldId }));
+    .parse(data);
   return {
     standings: list
       .sort((a, b) => b.score - a.score)
@@ -239,19 +258,94 @@ async function saltOpponent(
   send: Send,
   date: string,
   own: ReturnType<typeof parseSalt>,
+  ownResponse: unknown,
 ) {
-  if (!own.members.some((member) => member.id)) return null;
+  if (own.members.some((member) => !member.id))
+    return { pair: null, battlefieldId: null, status: "unverified" as const };
   try {
-    const bfId = await battlefield(send, date);
-    if (!bfId) return null;
-    return parseSaltPair(await send("legionwar_getkillrecord", { bfId }), own);
+    const battlefieldId = await battlefield(send, date);
+    if (!battlefieldId)
+      return { pair: null, battlefieldId, status: "no_record" as const };
+    checkWarScope(ownResponse, date, battlefieldId);
+    const details = await send("legionwar_getkillrecord", {
+      bfId: battlefieldId,
+    });
+    checkWarScope(details, date, battlefieldId);
+    const pair = parseSaltPair(details, own);
+    if (!pair) return { pair, battlefieldId, status: "unverified" as const };
+    return {
+      pair,
+      battlefieldId,
+      status: pair.opponent ? ("available" as const) : ("no_record" as const),
+    };
   } catch (error) {
-    // Older servers may only provide the original single-club report.
+    if (error instanceof ApiError && error.statusCode === 409) throw error;
+    return { pair: null, battlefieldId: null, status: "read_failed" as const };
+  }
+}
+async function historicalSaltScores(
+  send: Send,
+  date: string,
+  battlefieldId: string,
+) {
+  try {
+    const reply = await send("warguess_getlegionwarresult", { battlefieldId });
+    checkWarScope(reply, date, battlefieldId);
+    return parseWarScores(reply);
+  } catch (error) {
     if (error instanceof ApiError && error.statusCode === 409) throw error;
     return null;
   }
 }
 type War = z.infer<typeof c.WarReportSchema>;
+export function withSaltKillDeathRatios(
+  report: c.Report,
+  includeMembers = true,
+): c.Report {
+  if (
+    !("kind" in report) ||
+    report.kind !== "standings" ||
+    report.mode !== "club_war"
+  )
+    return report;
+  const explicit = report.counterSource === "explicit";
+  function summarize(side: War["own"]) {
+    let ratio: number | null = null;
+    if (
+      explicit &&
+      side.members.length > 0 &&
+      side.members.length === side.memberCount
+    ) {
+      const deaths = side.members.reduce<number | undefined>(
+        (total, member) => total === undefined || member.deaths === undefined
+          ? undefined
+          : total + member.deaths,
+        0,
+      );
+      const kills = side.members.reduce((total, member) => total + member.kills, 0);
+      if (kills === side.kills && deaths === side.deaths)
+        ratio = saltKillDeathRatio(kills, deaths);
+    }
+    return {
+      ...side,
+      killDeathRatio: ratio,
+      members: includeMembers
+        ? side.members.map((member) => ({
+            ...member,
+            killDeathRatio: explicit
+              ? saltKillDeathRatio(member.kills, member.deaths)
+              : null,
+          }))
+        : side.members,
+    };
+  }
+  return {
+    ...report,
+    own: summarize(report.own),
+    opponent: report.opponent ? summarize(report.opponent) : null,
+  };
+}
+
 async function enrichClub(
   send: Send,
   side: War["own"],
@@ -260,10 +354,17 @@ async function enrichClub(
   includeAnnouncements: boolean,
 ) {
   if (salt) {
-    for (const member of side.members)
+    for (const member of side.members) {
       member.pills = saltPills(date, member.deaths);
-    if (side.members.length && side.members.every((m) => m.pills !== undefined))
-      side.pills = side.members.reduce((sum, m) => sum + m.pills!, 0);
+      member.pillEstimateYuan = pillEstimate(member.pills);
+    }
+    if (side.members.length && side.members.every((m) => m.pills !== undefined)) {
+      const total = side.members.reduce((sum, m) => sum + m.pills!, 0);
+      if (Number.isSafeInteger(total)) {
+        side.pills = total;
+        side.pillEstimateYuan = pillEstimate(total);
+      }
+    }
   }
   side.announcement = null;
   if (includeAnnouncements && side.id) {
@@ -282,20 +383,35 @@ export async function syncWar(
   includeAnnouncements = false,
 ) {
   const id = stableId([roleId, mode, date]);
-  let sides: Pick<War, "own" | "opponent" | "outcome">;
+  let sides: Pick<War, "own" | "opponent" | "opponentStatus" | "outcome">;
   if (mode === "club_war") {
+    const historical = date < shanghaiDay();
     const data = object.parse(
       await send("legionwar_getdetails", { date: date.replaceAll("-", "/") }),
     );
+    checkWarScope(data, date);
     if (!Object.hasOwn(data, "roleDetailsList"))
       return storeMatches(db, roleId, mode, data);
     const own = parseSalt(data);
     if (!own.memberCount) return { count: 0 };
-    const pair = await saltOpponent(send, date, own);
+    const { pair, status, battlefieldId } = await saltOpponent(
+      send,
+      date,
+      own,
+      data,
+    );
     sides = {
       own: { ...own, id: pair?.ownId ?? null },
       opponent: pair?.opponent ?? null,
+      opponentStatus: status,
     };
+    if (historical && pair && battlefieldId) {
+      const scores = await historicalSaltScores(send, date, battlefieldId);
+      for (const team of [sides.own, sides.opponent]) {
+        const score = team?.id ? scores?.get(team.id) : undefined;
+        if (team && score !== undefined) team.battleScore = score;
+      }
+    }
   } else {
     const day = date.slice(2).replaceAll("-", "");
     const pair = parsePeachPair(
@@ -304,10 +420,9 @@ export async function syncWar(
       day,
     );
     if (!pair) return { count: 0 };
-    sides = parsePeach(
-      await send("legion_getpayloadkillrecord", { date: day }),
-      pair,
-    );
+    const kills = await send("legion_getpayloadkillrecord", { date: day });
+    checkWarScope(kills, date);
+    sides = parsePeach(kills, pair);
     if (!sides.own.memberCount) return { count: 0 };
   }
   for (const side of [sides.own, sides.opponent])

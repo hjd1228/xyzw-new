@@ -3,8 +3,26 @@ export type { GameProtocolOptions };
 export { battlefieldHost } from "./transport/client.js";
 export { decodeFrame, decodeLoginFrame } from "./transport/frame.js";
 export * from "./commands/reports.js";
+export * from "./commands/battles.js";
+export { parseFishingCounters } from "./commands/fishing.js";
+export * from "./commands/campRecords.js";
+export * from "./commands/warGroups.js";
+export * from "./commands/contacts.js";
+export * from "./commands/operationState.js";
+export * from "./commands/operationEvents.js";
+export {
+  roleOperationCommands,
+  isRoleOperation,
+  type RoleOperationCommand,
+  type RoleOperationRequest,
+} from "./commands/roleOperations.js";
 export { parseBattlefield } from "./commands/battlefield.js";
-export { parseCampPreview, parseCampRoster, parseCampTeam } from "./commands/camp.js";
+export {
+  parseCampParticipant,
+  parseCampPreview,
+  parseCampRoster,
+  parseCampTeam,
+} from "./commands/camp.js";
 export { bon, DataReader, DataWriter } from "./bon/codec.js";
 export { compressLz4, decompressLz4 } from "./bon/lz4.js";
 export {
@@ -17,6 +35,14 @@ export { commands, summarize, type CommandName } from "./commands/registry.js";
 export function createGameProtocolAdapter(options: GameProtocolOptions = {}) {
   return createClient(options);
 }
-export { parsePushStage, parsePushSlots, parseLineupSlots } from "./commands/push.js";
+export {
+  parsePushStage,
+  parsePushSlots,
+  parseLineupSlots,
+} from "./commands/push.js";
 export * from "./commands/rankings.js";
 export { parseReceipt } from "./commands/receipts.js";
+export {
+  automationReadNames,
+  type AutomationReadName,
+} from "./commands/automation.js";

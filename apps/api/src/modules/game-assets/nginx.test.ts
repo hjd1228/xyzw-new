@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test from "node:test";
+import sharp from "sharp";
+import { GameAssetIndexSchema, gameAssetObjectPath } from "@xyzw/contracts";
+import { buildApp } from "../../app.js";
+import { env } from "../../test/client.js";
+import {
+  descriptor,
+  sampleSources,
+  sampleTarget,
+  put,
+} from "../../test/gameAssets.js";
+import { manifestSchema } from "./manifest.js";
+import { digest } from "./files.js";
+import { GameAssetStore } from "./store.js";
+
+test("real Nginx only serves released image bytes, strips credentials, caches successes and denies internal and unapproved paths", async (t) => {
+  if (
+    (spawnSync("nginx", ["-v"]).error as NodeJS.ErrnoException | undefined)
+      ?.code === "ENOENT"
+  )
+    return t.skip("nginx executable unavailable");
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "xyzw-asset-nginx-")));
+  const root = join(tmp, "private");
+  const sample = sampleSources(root);
+  const manifest = manifestSchema.parse(
+    JSON.parse(
+      readFileSync(join(root, "sources/sample-a/manifest.json"), "utf8"),
+    ),
+  );
+  assert.equal(manifest.mode, "full");
+  if (manifest.mode !== "full") return;
+  for (const format of ["webp", "jpeg"] as const) {
+    const path = "images/pixel." + (format === "jpeg" ? "jpg" : format);
+    const content = await sharp(sample.shared).toFormat(format).toBuffer();
+    manifest.bundles[0]!.files.push({ ...descriptor(path, content), format });
+    put(root, "sources/sample-a/files/images/" + path, content);
+  }
+  const encoded = JSON.stringify(manifest);
+  put(root, "sources/sample-a/manifest.json", encoded);
+  sample.approvals[0]!.manifestSha256 = digest(encoded);
+  put(root, "state/approvals.json", JSON.stringify(sample.approvals));
+  const store = new GameAssetStore(root);
+  const app = buildApp({
+    env: { ...env(), GAME_ASSETS_ROOT: root, TASK_CRON_ENABLED: "false" },
+  });
+  t.after(async () => {
+    await app.close();
+    await store.close();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const address = new URL(await app.listen({ host: "127.0.0.1", port: 0 }));
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const listener = probe.address();
+  assert.ok(listener && typeof listener !== "string");
+  probe.close();
+  await once(probe, "close");
+  const base = "http://127.0.0.1:" + listener.port;
+  const template = readFileSync(
+    new URL("../../../../../deploy/nginx/xyzw.conf", import.meta.url),
+    "utf8",
+  );
+  const config = template
+    .replaceAll("/srv/xyzw/game-assets", root)
+    .replaceAll("/srv/xyzw/apps/web/dist", join(tmp, "site"))
+    .replaceAll("127.0.0.1:3001", address.host);
+  assert.match(config, /proxy_pass_request_headers off;/);
+  assert.match(config, /disable_symlinks on;/);
+  mkdirSync(join(tmp, "logs"));
+  mkdirSync(join(tmp, "site"));
+  writeFileSync(join(tmp, "site/index.html"), "workbench");
+  const path = join(tmp, "nginx.conf");
+  const args = ["-p", tmp, "-c", path];
+  writeFileSync(
+    path,
+    `pid nginx.pid; error_log logs/error.log warn;
+    events { worker_connections 64; }
+    http { access_log off; server { listen 127.0.0.1:${listener.port}; ${config} } }`,
+  );
+  execFileSync("nginx", ["-t", ...args], { stdio: "pipe" });
+  const child = spawn(
+    "nginx",
+    [...args, "-g", "daemon off; master_process off;"],
+    { stdio: "ignore" },
+  );
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exit = once(child, "exit");
+      child.kill("SIGTERM");
+      await exit;
+    }
+  });
+  for (let tries = 0; tries < 100; tries++) {
+    try {
+      const response = await fetch(base + "/healthz");
+      if (response.ok) {
+        await response.arrayBuffer();
+        break;
+      }
+    } catch {
+      /* Await the foreground test worker only. */
+    }
+    await delay(15);
+  }
+  const indexPath =
+    "/api/v1/game-assets/index?" + new URLSearchParams(sampleTarget);
+  const image = sample.a.bundles[0]!.files[0]!;
+  const object = gameAssetObjectPath(image);
+  const load = (path: string) => fetch(base + path);
+  const reject = async (path: string) => {
+    const response = await load(path);
+    assert.equal(response.status, 404, path);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.notEqual(await response.text(), "workbench");
+  };
+  await reject(indexPath);
+  await reject(object);
+  assert.equal(
+    (await store.wait(store.start("import", "sample-a").jobId)).state,
+    "completed",
+  );
+  await reject(object);
+  store.change(1, { op: "publish", releaseId: "sample-1" });
+  store.change(2, { op: "mapping", enabled: true });
+  const r = await load(indexPath);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("cache-control"), "no-store");
+  const result = (await r.json()) as { data: unknown };
+  assert.equal(GameAssetIndexSchema.parse(result.data).releaseId, "sample-1");
+  for (const file of manifest.bundles[0]!.files) {
+    const res = await load(gameAssetObjectPath(file));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "image/" + file.format);
+    assert.equal(digest(Buffer.from(await res.arrayBuffer())), file.sha256);
+  }
+  let etag = "";
+  for (const label of ["first", "second"]) {
+    // A deliberately disallowed Origin would fail at the API if forwarded.
+    const response = await fetch(base + object, {
+      headers: {
+        cookie: "synthetic=" + label,
+        origin: "https://invalid.example.org",
+      },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.equal(
+      response.headers.get("cache-control"),
+      "public, max-age=86400, immutable",
+    );
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(
+      response.headers.get("cross-origin-resource-policy"),
+      "same-origin",
+    );
+    assert.equal(response.headers.get("set-cookie"), null);
+    assert.equal(response.headers.get("x-accel-redirect"), null);
+    assert.equal(
+      digest(Buffer.from(await response.arrayBuffer())),
+      image.sha256,
+    );
+    etag = response.headers.get("etag")!;
+    assert.ok(etag);
+  }
+  const cached = await fetch(base + object, {
+    headers: { "If-None-Match": etag },
+  });
+  assert.equal(cached.status, 304);
+  assert.equal(
+    cached.headers.get("cache-control"),
+    "public, max-age=86400, immutable",
+  );
+  const range = await fetch(base + object, { headers: { range: "bytes=0-9" } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get("cache-control"), "no-store");
+  assert.deepEqual(
+    Buffer.from(await range.arrayBuffer()),
+    sample.shared.subarray(0, 10),
+  );
+  const unsatisfied = await fetch(base + object, {
+    headers: { range: "bytes=99999999-" },
+  });
+  assert.equal(unsatisfied.status, 416);
+  assert.equal(unsatisfied.headers.get("cache-control"), "no-store");
+  const head = await fetch(base + object, { method: "HEAD" });
+  assert.equal(head.status, 200);
+  assert.equal(Number(head.headers.get("content-length")), image.bytes);
+  for (const path of [
+    object + "?x=1",
+    object.replace(".png", ".js"),
+    object.replace("/5f/", "/aa/"),
+    object.replace("/game-assets/objects/", "/_xyzw-assets/86400/"),
+    object.replace("/objects/", "//objects/"),
+    "/game-assets/",
+    "/game-assets/state/catalog.sqlite",
+    "/game-assets/releases/sample-1.json",
+    "/game-assets/quarantine/foo.png",
+    "/game-assets/staging/unused",
+  ])
+    await reject(path);
+  assert.equal((await fetch(base + object, { method: "POST" })).status, 405);
+  store.change(3, { op: "mapping", enabled: false });
+  await reject(indexPath);
+  await reject(object);
+});

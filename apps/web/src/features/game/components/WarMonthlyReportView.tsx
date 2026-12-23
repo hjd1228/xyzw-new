@@ -21,12 +21,12 @@ import {
 } from "@/features/game/api";
 import {
   ALLIANCE_BADGE_CLASS,
-  ALLIANCE_INFERENCE_DISCLAIMER,
   buildMonthlyCsvFilename,
   canExportMonthlyCsv,
   downloadMonthlyCsv,
   formatAllianceHint,
   formatNullableCount,
+  formatKillDeathRatio,
   formatSaltMatchType,
   formatWarDateSource,
   formatWarDateStatus,
@@ -172,7 +172,10 @@ function CalendarDateCard({
               <span>击杀 {formatNullableCount(entry.ownKills)}</span>
               <span>复活 {formatNullableCount(entry.ownRevives)}</span>
               {mode === "club_war" && (
-                <span>参考用丹 {formatNullableCount(entry.ownPills)}</span>
+                <>
+                  <span>参考用丹 {formatNullableCount(entry.ownPills)}</span>
+                  <span>历史总分 {formatNullableCount(entry.ownBattleScore)}</span>
+                </>
               )}
             </div>
           </div>
@@ -202,9 +205,10 @@ function CalendarDateCard({
                   <span>击杀 {formatNullableCount(entry.opponentKills)}</span>
                   <span>复活 {formatNullableCount(entry.opponentRevives)}</span>
                   {mode === "club_war" && (
-                    <span>
-                      参考用丹 {formatNullableCount(entry.opponentPills)}
-                    </span>
+                    <>
+                      <span>参考用丹 {formatNullableCount(entry.opponentPills)}</span>
+                      <span>历史总分 {formatNullableCount(entry.opponentBattleScore)}</span>
+                    </>
                   )}
                 </div>
               </>
@@ -357,10 +361,6 @@ export function WarMonthlyReportView({
         </div>
       </div>
 
-      <Alert tone="info">
-        仅读取站内已同步战报，查看月报、切换月份或角色均不连接游戏服。导出为本次响应自带的完整月报 CSV（单 UTF-8 BOM，含日历、双方俱乐部、全部成员与公告推测联盟）。{ALLIANCE_INFERENCE_DISCLAIMER}
-      </Alert>
-
       {!hasValidMonth ? (
         <div className="rounded-[12px] border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs text-[var(--ink-secondary)]">
           请先选择要查看的统计月份（格式 YYYY-MM），选择合法月份后将自动加载月报统计。
@@ -497,12 +497,16 @@ export function WarMonthlyReportView({
                           {data.mode === "club_war" && (
                             <>
                               <th className="px-2.5 py-2 text-right font-sans">阵亡</th>
+                              <th className="px-2.5 py-2 text-right font-sans">K/D</th>
                               <th className="px-2.5 py-2 text-right font-sans">攻城</th>
                             </>
                           )}
                           <th className="px-2.5 py-2 text-right font-sans">复活</th>
                           {data.mode === "club_war" && (
-                            <th className="px-2.5 py-2 text-right font-sans">参考用丹</th>
+                            <>
+                              <th className="px-2.5 py-2 text-right font-sans">参考用丹</th>
+                              <th className="px-2.5 py-2 text-right font-sans">历史总分</th>
+                            </>
                           )}
                         </tr>
                       </thead>
@@ -535,6 +539,9 @@ export function WarMonthlyReportView({
                                   {formatNullableCount(a.deaths)}
                                 </td>
                                 <td className="px-2.5 py-2 text-right">
+                                  {formatKillDeathRatio(a.killDeathRatio)}
+                                </td>
+                                <td className="px-2.5 py-2 text-right">
                                   {formatNullableCount(a.buildings)}
                                 </td>
                               </>
@@ -543,9 +550,14 @@ export function WarMonthlyReportView({
                               {formatNullableCount(a.revives)}
                             </td>
                             {data.mode === "club_war" && (
-                              <td className="px-2.5 py-2 text-right font-semibold text-[var(--ink-primary)]">
-                                {formatNullableCount(a.pills)}
-                              </td>
+                              <>
+                                <td className="px-2.5 py-2 text-right font-semibold text-[var(--ink-primary)]">
+                                  {formatNullableCount(a.pills)}
+                                </td>
+                                <td className="px-2.5 py-2 text-right">
+                                  {formatNullableCount(a.battleScore)}
+                                </td>
+                              </>
                             )}
                           </tr>
                         ))}
@@ -602,11 +614,25 @@ export function WarMonthlyReportView({
                                 </div>
                               </div>
                               <div className="rounded-[8px] bg-[var(--surface-panel)] px-2 py-1.5 text-center">
+                                <div className="text-[10px] text-[var(--ink-muted)]">K/D</div>
+                                <div className="font-semibold text-[var(--ink-primary)]">
+                                  {formatKillDeathRatio(club.killDeathRatio)}
+                                </div>
+                              </div>
+                              <div className="rounded-[8px] bg-[var(--surface-panel)] px-2 py-1.5 text-center">
                                 <div className="text-[10px] text-[var(--ink-muted)]">
                                   总攻城
                                 </div>
                                 <div className="font-semibold text-[var(--ink-primary)]">
                                   {formatNullableCount(club.buildings)}
+                                </div>
+                              </div>
+                              <div className="rounded-[8px] bg-[var(--surface-panel)] px-2 py-1.5 text-center">
+                                <div className="text-[10px] text-[var(--ink-muted)]">
+                                  历史总分
+                                </div>
+                                <div className="font-semibold text-[var(--ink-primary)]">
+                                  {formatNullableCount(club.battleScore)}
                                 </div>
                               </div>
                             </>
@@ -683,6 +709,7 @@ export function WarMonthlyReportView({
                           {data.mode === "club_war" && (
                             <>
                               <th className="px-2.5 py-2 text-right font-sans">阵亡</th>
+                              <th className="px-2.5 py-2 text-right font-sans">K/D</th>
                               <th className="px-2.5 py-2 text-right font-sans">攻城</th>
                             </>
                           )}
@@ -697,7 +724,7 @@ export function WarMonthlyReportView({
                         {pagedMembers.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={data.mode === "club_war" ? 9 : 6}
+                              colSpan={data.mode === "club_war" ? 10 : 6}
                               className="px-4 py-6 text-center font-sans text-xs text-[var(--ink-muted)]"
                             >
                               没有匹配的成员记录
@@ -738,6 +765,9 @@ export function WarMonthlyReportView({
                                   <>
                                     <td className="px-2.5 py-2 text-right">
                                       {formatNullableCount(m.deaths)}
+                                    </td>
+                                    <td className="px-2.5 py-2 text-right">
+                                      {formatKillDeathRatio(m.killDeathRatio)}
                                     </td>
                                     <td className="px-2.5 py-2 text-right">
                                       {formatNullableCount(m.buildings)}

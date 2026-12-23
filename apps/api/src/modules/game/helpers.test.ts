@@ -147,8 +147,15 @@ test("recruitment claims match active event and round budget, voyage uses Shangh
 });
 
 test("role helpers check payloads, read progress, filter arena and project only public fields", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-21T12:00:00+08:00"),
+  });
   const now = Math.floor(Date.now() / 1000);
   const role = {
+    gold: 10,
+    diamond: 0,
+    items: { 1007: 3 },
     tower: { id: 5, energy: 1 },
     hangUp: { lastTime: now - 200, hangUpTime: 600 },
     bottleHelpers: { helperStopTime: now + 100 },
@@ -210,6 +217,10 @@ test("role helpers check payloads, read progress, filter arena and project only 
             { name: "A", score: 8, extra: 1 },
           ],
         };
+      case "fight_startlevel":
+        return { version: 4 };
+      case "arena_startarea":
+        return { areaArena: { phase: 1 } };
       case "arena_getareatarget":
         return {
           list: [
@@ -226,8 +237,10 @@ test("role helpers check payloads, read progress, filter arena and project only 
           },
         };
       case "fight_startareaarena":
+        assert.equal(payload?.battleVersion, 4);
+        role.items[1007]--;
         fights.push(Number(payload?.targetId));
-        return {};
+        return { battleId: fights.length };
       default:
         throw new Error("Unexpected command");
     }

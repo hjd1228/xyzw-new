@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import {
@@ -13,7 +14,59 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { bundledH5, localH5, mountH5 } from "./h5Dev.ts";
+import { bundledH5, bundledH5ClientBuild, installH5Gestures, localH5, mountH5 } from "./h5Dev.ts";
+
+test("H5 synchronizes only the selected source canvas and releases target pointers on mode change", () => {
+  const origin = "https://example.invalid";
+  const win = new Map<string, (e: Record<string, unknown>) => void>();
+  const doc = new Map<string, (e: Record<string, unknown>) => void>();
+  const posted: Array<{ gesture: { phase: string; x: number; y: number } }> = [];
+  const delivered: Array<{ type: string; clientX: number; clientY: number }> = [];
+  const parent = { postMessage: (data: typeof posted[number], destination: string) => {
+    assert.equal(destination, origin);
+    posted.push(data);
+  } };
+  const canvas = {
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 200, height: 300 }),
+    dispatchEvent: (e: typeof delivered[number]) => delivered.push(e),
+  };
+  class Synthetic {
+    type: string;
+    constructor(type: string, init: object) { this.type = type; Object.assign(this, init); }
+  }
+  runInNewContext("(" + installH5Gestures.toString() + ")()", {
+    location: { origin }, window: { origin, parent, addEventListener: win.set.bind(win) },
+    document: { getElementById: () => canvas, addEventListener: doc.set.bind(doc) },
+    PointerEvent: Synthetic, MouseEvent: Synthetic,
+  });
+  const message = (data: object, source: object = parent, from = origin) =>
+    win.get("message")!({ data, source, origin: from });
+  const mode = (value: string) => ({ type: "xyzw-h5-sync-mode", mode: value });
+  const start = { target: canvas, isTrusted: true, clientX: 60, clientY: 170, button: 0, pointerId: 4, pointerType: "mouse" };
+  message(mode("source"), {}, origin);
+  doc.get("pointerdown")!(start);
+  assert.equal(posted.length, 0);
+  message(mode("source"));
+  doc.get("pointerdown")!({ ...start, target: {} });
+  doc.get("pointerdown")!({ ...start, isTrusted: false });
+  assert.equal(posted.length, 0);
+  doc.get("pointerdown")!(start);
+  assert.equal(posted[0]?.gesture.x, 0.25);
+  assert.equal(posted[0]?.gesture.y, 0.5);
+  message(mode("target"));
+  assert.equal(posted.at(-1)?.gesture.phase, "cancel");
+  const replay = { type: "xyzw-h5-replay-gesture", gesture: posted[0]!.gesture };
+  message(replay, parent, "https://elsewhere.invalid");
+  message({ ...replay, gesture: { ...replay.gesture, x: Infinity } });
+  assert.equal(delivered.length, 0);
+  message(replay);
+  message(replay);
+  assert.deepEqual(delivered.map(e => [e.type, e.clientX, e.clientY]), [["pointerdown",60,170], ["mousedown",60,170]]);
+  message(mode("off"));
+  assert.equal(delivered.at(-2)?.type, "pointercancel");
+  message(replay);
+  assert.equal(delivered.length, 4);
+});
 
 const internal = [
   "assets/internal/config.json",
@@ -134,6 +187,7 @@ test("H5 development mount serves one complete client layout with its platform a
         opener: { postMessage: () => assert.fail("unexpected popup message") },
         localStorage: {},
         sessionStorage: {},
+        AbortController,
         setInterval: () => 1,
         addEventListener: () => {},
       };
@@ -219,6 +273,14 @@ test("the packaged game and local server use the same complete project assets", 
     new URL("./nginx/xyzw.conf", import.meta.url),
     "utf8",
   );
+  assert.ok(nginx.includes('set $xyzw_game_cache "no-store"'));
+  const cacheable = [
+    ...nginx.matchAll(/if \(\$request_uri = "\/game\/([^"]+)"\)/g),
+  ].map((match) => match[1]);
+  assert.deepEqual(
+    cacheable.sort(),
+    [...files.keys()].filter((name) => name.endsWith(".png")).sort(),
+  );
   for (const [name, bytes] of files) {
     const response = await fetch(base + name);
     assert.equal(response.status, 200, name);
@@ -239,4 +301,1039 @@ test("the packaged game and local server use the same complete project assets", 
     "multi-game.html",
   ])
     assert.equal((await fetch(base + name)).status, 404);
+});
+
+// Run just our generated bridge and preview with a synthetic parent, clock,
+// login helper and scene. No downloaded engine, BIN or game service is used.
+function gamePage(
+  mode: "success" | "login-error" | "boot-error" | "delayed-scene" = "success",
+) {
+  const files = bundledH5();
+  const origin = "https://workbench.test";
+  const output = { hidden: true, textContent: "" };
+  const messages: { type: string; code?: string }[] = [];
+  const requests: string[] = [];
+  const heartbeatStatuses: number[] = [];
+  const parent = {
+    postMessage(message: { type: string; code?: string }, target: string) {
+      assert.equal(target, origin);
+      messages.push(message);
+    },
+  };
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  function listen(name: string, fn: (event: unknown) => void) {
+    const group = listeners.get(name) ?? new Set();
+    group.add(fn);
+    listeners.set(name, group);
+  }
+  function fire(name: string, event: unknown = {}) {
+    for (const fn of listeners.get(name) ?? []) fn(event);
+  }
+  const timers = new Map<
+    number,
+    { fn: () => void; delay: number; repeat: boolean }
+  >();
+  let seq = 0;
+  function timer(fn: () => void, delay: number, repeat: boolean) {
+    timers.set(++seq, { fn, delay, repeat });
+    return seq;
+  }
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  async function run(delay: number) {
+    const match = [...timers].find(([, task]) => task.delay === delay);
+    assert.ok(match, "missing timer " + delay);
+    if (!match[1].repeat) timers.delete(match[0]);
+    match[1].fn();
+    await flush();
+  }
+  class Script {
+    hasAttribute(key: string) {
+      return key === "data-h5-required";
+    }
+  }
+  let boots = 0;
+  let scene: object | null = mode === "delayed-scene" ? null : {};
+  const canvases = new Map<string, { id: string }>();
+  if (mode === "delayed-scene")
+    canvases.set("LoadingCanvas", { id: "LoadingCanvas" });
+  const document = {
+    readyState: "loading",
+    addEventListener: listen,
+    querySelector: () => output,
+    createElement: () => new Script(),
+    getElementById: (id: string) => canvases.get(id) ?? null,
+    head: {
+      appendChild(script: { onload(): void; onerror(): void }) {
+        if (mode === "login-error") script.onerror();
+        else script.onload();
+      },
+    },
+  };
+  const sandbox = {
+    origin,
+    location: { origin },
+    parent,
+    document,
+    HTMLScriptElement: Script,
+    addEventListener: listen,
+    removeEventListener(name: string, fn: (event: unknown) => void) {
+      listeners.get(name)?.delete(fn);
+    },
+    setTimeout: (fn: () => void, ms: number) => timer(fn, ms, false),
+    setInterval: (fn: () => void, ms: number) => timer(fn, ms, true),
+    clearTimeout: (id: number) => timers.delete(id),
+    clearInterval: (id: number) => timers.delete(id),
+    crypto,
+    atob,
+    AbortController,
+    AbortSignal,
+    localStorage: {} as Storage,
+    sessionStorage: {} as Storage,
+    cc: { director: { getScene: () => scene } },
+    async boot() {
+      boots++;
+      if (mode === "boot-error") throw new Error("synthetic failure");
+    },
+    async fetch(url: string, init: RequestInit) {
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.redirect, "error");
+      requests.push(url);
+      const context = url === "/api/h5/sessions/context";
+      const status = context ? 200 : (heartbeatStatuses.shift() ?? 200);
+      return Response.json(
+        {
+          success: status === 200,
+          data: {
+            expiresAt: Date.now() + 60000,
+            ...(context && { filename: "sample.bin", accountBase64: "AQID" }),
+          },
+        },
+        { status },
+      );
+    },
+  };
+  runInNewContext(
+    "globalThis.window=globalThis;\n" + files.get("bridge.js"),
+    sandbox,
+  );
+  function authorize(source: object = parent, from = origin) {
+    fire("message", {
+      source,
+      origin: from,
+      data: {
+        type: "xyfb-h5-session-bootstrap",
+        session: {
+          cookieName: "XYFB_H5_0123456789abcdef",
+          heartbeatIntervalSeconds: 20,
+        },
+      },
+    });
+  }
+  return {
+    authorize,
+    run,
+    timers,
+    heartbeatStatuses,
+    requests,
+    messages,
+    storage: sandbox.localStorage,
+    addGameCanvas: () => canvases.set("GameCanvas", { id: "GameCanvas" }),
+    launchScene() {
+      assert.ok(canvases.has("GameCanvas"));
+      scene = {};
+    },
+    get boots() {
+      return boots;
+    },
+    error: () => fire("error", { target: new Script() }),
+    leave: () => fire("pagehide"),
+    async parse() {
+      runInNewContext(String(files.get("preview.js")), sandbox);
+      document.readyState = "complete";
+      fire("DOMContentLoaded");
+      await flush();
+    },
+  };
+}
+
+test("a failed mandatory script stops before collection, even with a valid HTML entry", async () => {
+  const html = String(bundledH5().get("index.html"));
+  assert.match(html, /<script data-h5-required [^>]*src="game-defines[^"]+"/);
+  const page = gamePage();
+  page.authorize();
+  page.error();
+  page.error();
+  await page.parse();
+  assert.equal(page.boots, 0);
+  assert.deepEqual(page.requests, []);
+  assert.deepEqual(
+    page.messages.filter((m) => m.type === "fatal").map((m) => m.code),
+    ["load-failed"],
+  );
+  assert.equal(page.timers.size, 0);
+});
+
+test("only the parent starts the scene and a transient heartbeat error retries without collecting again", async () => {
+  const page = gamePage();
+  page.authorize({});
+  page.authorize(undefined, "https://untrusted.test");
+  await page.parse();
+  await page.run(300);
+  assert.equal(
+    page.messages.some((m) => m.type === "ready"),
+    false,
+  );
+  assert.equal(page.requests.length, 0);
+  page.authorize();
+  page.authorize();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(page.boots, 1);
+  assert.equal(page.storage.getItem("bin_data_sample"), "010203");
+  await page.run(300);
+  assert.equal(page.messages.filter((m) => m.type === "ready").length, 1);
+  page.heartbeatStatuses.push(503, 200, 401, 200, 401, 401);
+  await page.run(20000);
+  await page.run(3000);
+  assert.equal(
+    page.messages.some((m) => m.type === "fatal"),
+    false,
+  );
+  await page.run(20000);
+  await page.run(3000);
+  assert.equal(
+    page.messages.some((m) => m.type === "fatal"),
+    false,
+  );
+  await page.run(20000);
+  await page.run(3000);
+  assert.equal(page.messages.at(-1)?.code, "login-unavailable");
+  assert.equal(page.requests.filter((p) => p.endsWith("context")).length, 1);
+  assert.equal(page.storage.length, 0);
+  assert.equal(page.timers.size, 0);
+});
+
+test("login script errors, boot rejection, timeouts and early close leave no timers or credentials", async () => {
+  for (const mode of [
+    "login-error",
+    "boot-error",
+    "timeout",
+    "close",
+  ] as const) {
+    const page = gamePage(
+      mode === "timeout" || mode === "close" ? "success" : mode,
+    );
+    page.authorize();
+    if (mode === "close") page.leave();
+    await page.parse();
+    if (mode === "timeout") await page.run(45000);
+    assert.equal(page.timers.size, 0, mode);
+    assert.equal(page.storage.length, 0, mode);
+    assert.equal(
+      page.messages.some((m) => m.type === "ready"),
+      false,
+    );
+    if (mode === "close") assert.equal(page.requests.length, 0);
+    else
+      assert.equal(
+        page.messages.at(-1)?.code,
+        mode === "timeout" ? "startup-timeout" : "load-failed",
+      );
+  }
+});
+
+test("a loading canvas and an empty game canvas cannot signal scene readiness across close and reopen", async () => {
+  const open = async () => {
+    const page = gamePage("delayed-scene");
+    page.authorize();
+    await page.parse();
+    assert.equal(page.boots, 1);
+    await page.run(300);
+    assert.equal(page.messages.some((m) => m.type === "ready"), false);
+    page.addGameCanvas();
+    await page.run(300);
+    assert.equal(page.messages.some((m) => m.type === "ready"), false);
+    return page;
+  };
+  const old = await open();
+  old.leave();
+  old.launchScene();
+  assert.equal(old.timers.size, 0);
+  assert.equal(old.storage.length, 0);
+  assert.equal(old.messages.some((m) => m.type === "ready"), false);
+
+  const current = await open();
+  current.launchScene();
+  await current.run(300);
+  assert.equal(current.messages.filter((m) => m.type === "ready").length, 1);
+  assert.equal(current.requests.filter((p) => p.endsWith("context")).length, 1);
+  assert.equal(old.messages.some((m) => m.type === "ready"), false);
+  current.leave();
+  assert.equal(current.timers.size, 0);
+});
+
+// Exercise only the packaged version loader. Do not execute remote scripts,
+// bootstrap an account, or depend on a particular production code version.
+function manifestLoader() {
+  const files = bundledH5();
+  const requests: string[] = [];
+  let reply: Response;
+  const window = {
+    _CCSettings: { bundleVers: { internal: "" } as Record<string, string> },
+    async ensureBundleVers(): Promise<void> {
+      throw new Error("packaged manifest loader not installed");
+    },
+  };
+  runInNewContext(String(files.get("main.2a00e.js")), {
+    window,
+    async fetch(url: string, options: RequestInit) {
+      requests.push(url);
+      assert.equal(options.method, "POST");
+      assert.equal(options.body, "");
+      assert.equal(options.cache, "no-store");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      return reply;
+    },
+  });
+  return {
+    requests,
+    current: () => window._CCSettings.bundleVers,
+    async load(response: Response) {
+      reply = response;
+      await window.ensureBundleVers();
+    },
+  };
+}
+
+test("the packaged H5 launcher follows the example manifest channel and atomically refreshes the bundle map", async () => {
+  const client = manifestLoader();
+  const first = {
+    codeVersion: "v2.58.1",
+    launcher: "e1798",
+    game: "637cb",
+    oldBundle: "12345",
+  };
+  const second = { codeVersion: "3.0.0", launcher: "01234", game: "abcd0" };
+  await client.load(
+    Response.json({ body: { bundleVers: JSON.stringify(first) } }),
+  );
+  const pinned = client.current();
+  assert.deepEqual({ ...pinned }, { ...first, internal: "" });
+  await client.load(
+    Response.json({ body: JSON.stringify({ bundleVers: second }) }),
+  );
+  assert.deepEqual({ ...client.current() }, { ...second, internal: "" });
+  assert.deepEqual({ ...pinned }, { ...first, internal: "" });
+  const url =
+    "https://xxz-xyzw.hortorgames.com/login/manifest?platform=hortor&version=0.1.0-androidh5";
+  assert.deepEqual(client.requests, [url, url]);
+});
+
+test("a failed or incomplete manifest cannot borrow old versions or partially replace the current map", async () => {
+  const client = manifestLoader();
+  const current = { codeVersion: "v2.58.1", launcher: "e1798", game: "637cb" };
+  const wrap = (bundleVers: unknown) => Response.json({ body: { bundleVers } });
+  await client.load(wrap(current));
+  const before = client.current();
+  for (const response of [
+    new Response("unavailable", { status: 503 }),
+    new Response("<html>unavailable</html>"),
+    wrap(null),
+    wrap([]),
+    wrap("garbage"),
+    wrap({ game: "12345", codeVersion: "v3.0.0" }),
+    wrap({ launcher: "12345", codeVersion: "v3.0.0" }),
+    wrap({ launcher: "12345", game: "abcde" }),
+    wrap({ ...current, game: "../other" }),
+    wrap({ ...current, launcher: "a?other" }),
+    wrap({ ...current, codeVersion: "v2.58.1?" }),
+    wrap({ ...current, ["__proto__"]: "abcde" }),
+    wrap({ ...current, constructor: "abcde" }),
+  ]) {
+    await assert.rejects(client.load(response));
+    assert.equal(client.current(), before);
+    assert.deepEqual({ ...before }, { ...current, internal: "" });
+  }
+});
+
+test("packaged preview.js parses { ok: true, data, meta } shared asset index, hits shared objects, and falls back once on hash mismatch while keeping /api/h5/sessions/* success format", async () => {
+  const files = bundledH5();
+  const origin = "https://workbench.test";
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02, 0x03,
+  ]);
+  const pngSha = createHash("sha256").update(pngBytes).digest("hex");
+  const objectUrl = `/game-assets/objects/${pngSha.slice(0, 2)}/${pngSha}.png`;
+  const remoteUrl =
+    "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png";
+
+  const indexData = {
+    schemaVersion: 1,
+    releaseId: "rel-20261220",
+    platform: "h5web",
+    build: "1.89.8-wx",
+    manifestVersion: "0.1.0-androidh5",
+    bundles: [
+      {
+        name: "game",
+        version: "637cb",
+        files: [
+          {
+            path: "native/01/hero.png",
+            format: "png",
+            sha256: pngSha,
+            bytes: pngBytes.byteLength,
+          },
+        ],
+      },
+    ],
+  };
+
+  async function runScenario(opts: {
+    indexEnvelope: unknown;
+    objectBytes?: Uint8Array;
+  }) {
+    const messages: Array<{
+      type: string;
+      releaseId?: string;
+      hits?: number;
+      fallbacks?: number;
+    }> = [];
+    const fetchedUrls: string[] = [];
+    const origDownloadCalls: string[] = [];
+    let completedImage: unknown = null;
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const listen = (name: string, fn: (event: unknown) => void) => {
+      const group = listeners.get(name) ?? new Set();
+      group.add(fn);
+      listeners.set(name, group);
+    };
+    const fire = (name: string, event: unknown = {}) => {
+      for (const fn of listeners.get(name) ?? []) fn(event);
+    };
+    const output = { hidden: true, textContent: "" };
+    const parent = {
+      postMessage(message: { type: string }, target: string) {
+        assert.equal(target, origin);
+        messages.push(message);
+      },
+    };
+    class Script {
+      hasAttribute(key: string) {
+        return key === "data-h5-required";
+      }
+    }
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        queueMicrotask(() => this.onload?.());
+      }
+    }
+    const downloader: {
+      bundleVers: Record<string, string>;
+      download: (
+        id: string,
+        url: string,
+        ext: string,
+        options: unknown,
+        onComplete?: (err: unknown, img?: unknown) => void,
+      ) => void;
+    } = {
+      bundleVers: { game: "637cb" },
+      download(_id, url, _ext, _options, onComplete) {
+        origDownloadCalls.push(url);
+        onComplete?.(null, { fromOrigin: url });
+      },
+    };
+    const document = {
+      readyState: "loading",
+      addEventListener: listen,
+      querySelector: () => output,
+      createElement: () => new Script(),
+      getElementById: () => null,
+      head: {
+        appendChild(script: { onload(): void }) {
+          script.onload();
+        },
+      },
+    };
+    const sandbox = {
+      origin,
+      location: { origin },
+      parent,
+      document,
+      HTMLScriptElement: Script,
+      Image: MockImage,
+      Blob,
+      URLSearchParams,
+      URL: {
+        createObjectURL: () => "blob:mock-shared-image",
+        revokeObjectURL: () => {},
+      },
+      addEventListener: listen,
+      removeEventListener(name: string, fn: (event: unknown) => void) {
+        listeners.get(name)?.delete(fn);
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        if (ms === 400) queueMicrotask(fn);
+        return 1;
+      },
+      setInterval: () => 1,
+      clearTimeout: () => {},
+      clearInterval: () => {},
+      crypto,
+      atob,
+      AbortController,
+      AbortSignal,
+      localStorage: {} as Storage,
+      sessionStorage: {} as Storage,
+      PLATFORM: "h5web",
+      GAME_VERSION: "1.89.8-wx",
+      _CCSettings: { bundleVers: { game: "637cb" } },
+      cc: {
+        director: { getScene: () => ({}) },
+        assetManager: { downloader },
+      },
+      async ensureBundleVers() {},
+      installRemoteAssetLoader() {},
+      async boot() {
+        await this.ensureBundleVers();
+        this.installRemoteAssetLoader();
+      },
+      async fetch(url: string) {
+        fetchedUrls.push(url);
+        if (url === "/api/h5/sessions/context") {
+          return Response.json({
+            success: true,
+            data: {
+              expiresAt: Date.now() + 60_000,
+              filename: "sample.bin",
+              accountBase64: "AQID",
+            },
+          });
+        }
+        if (url.startsWith("/api/v1/game-assets/index?")) {
+          return Response.json(opts.indexEnvelope, { status: 200 });
+        }
+        if (url === objectUrl) {
+          return new Response(opts.objectBytes ?? pngBytes, {
+            status: 200,
+            headers: { "content-type": "image/png" },
+          });
+        }
+        return new Response("", { status: 404 });
+      },
+    };
+
+    runInNewContext(
+      "globalThis.window=globalThis;\n" + files.get("bridge.js"),
+      sandbox,
+    );
+    fire("message", {
+      source: parent,
+      origin,
+      data: {
+        type: "xyfb-h5-session-bootstrap",
+        session: {
+          cookieName: "XYFB_H5_0123456789abcdef",
+          heartbeatIntervalSeconds: 20,
+        },
+      },
+    });
+    runInNewContext(String(files.get("preview.js")), sandbox);
+    document.readyState = "complete";
+    fire("DOMContentLoaded");
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+
+    await new Promise<void>((resolve) => {
+      downloader.download("hero", remoteUrl, ".png", {}, (_err, img) => {
+        completedImage = img;
+        resolve();
+      });
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 15));
+
+    return { messages, fetchedUrls, origDownloadCalls, completedImage };
+  }
+
+  // 1. Valid Fastify { ok: true, data, meta } envelope hits shared object without calling origin downloader
+  const hitRun = await runScenario({
+    indexEnvelope: {
+      ok: true,
+      data: indexData,
+      meta: {
+        requestId: "req-h5-1",
+        timestamp: "2026-12-20T10:00:00.000Z",
+      },
+    },
+  });
+  assert.equal(
+    hitRun.fetchedUrls.filter((u) => u === objectUrl).length,
+    1,
+    "shared object should be fetched once",
+  );
+  assert.equal(hitRun.origDownloadCalls.length, 0);
+  assert.ok(hitRun.completedImage);
+  const lastHitStatus = hitRun.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(lastHitStatus?.releaseId, "rel-20261220");
+  assert.equal(lastHitStatus?.hits, 1);
+  assert.equal(lastHitStatus?.fallbacks, 0);
+
+  // 2. Hash mismatch on shared object falls back to origin downloader exactly once
+  const corrupted = new Uint8Array(pngBytes);
+  corrupted[corrupted.length - 1] ^= 0xff;
+  const fallbackRun = await runScenario({
+    indexEnvelope: {
+      ok: true,
+      data: indexData,
+      meta: {
+        requestId: "req-h5-2",
+        timestamp: "2026-12-20T10:00:01.000Z",
+      },
+    },
+    objectBytes: corrupted,
+  });
+  assert.equal(
+    fallbackRun.fetchedUrls.filter((u) => u === objectUrl).length,
+    1,
+  );
+  assert.deepEqual(fallbackRun.origDownloadCalls, [remoteUrl]);
+  const lastFallbackStatus = fallbackRun.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(lastFallbackStatus?.hits, 0);
+  assert.equal(lastFallbackStatus?.fallbacks, 1);
+
+  // 3. Wrong { success: true } envelope on /api/v1/game-assets/index is ignored cleanly
+  const wrongEnvelopeRun = await runScenario({
+    indexEnvelope: {
+      success: true,
+      data: indexData,
+    },
+  });
+  assert.equal(
+    wrongEnvelopeRun.fetchedUrls.filter((u) => u === objectUrl).length,
+    0,
+  );
+  assert.deepEqual(wrongEnvelopeRun.origDownloadCalls, [remoteUrl]);
+});
+
+async function runFeatureScenario(options: {
+  scripts: string[];
+  featurePlan?: unknown;
+  pendingDownload?: string;
+  loginDelay?: number;
+  bundles: Record<
+    string,
+    { status: number; body?: string; contentType?: string }
+  >;
+}) {
+  const files = bundledH5();
+  const origin = "https://workbench.test";
+  let now = Date.now();
+  let expire: (() => void) | undefined;
+  const messages: Array<Record<string, unknown>> = [];
+  const requests: Array<{
+    url: string;
+    cookie: string | null;
+    device: string | null;
+    build: string | null;
+  }> = [];
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const listen = (name: string, fn: (event: unknown) => void) => {
+    const group = listeners.get(name) ?? new Set();
+    group.add(fn);
+    listeners.set(name, group);
+  };
+  const fire = (name: string, event: unknown = {}) => {
+    for (const fn of listeners.get(name) ?? []) fn(event);
+  };
+  const parent = {
+    postMessage(message: Record<string, unknown>, target: string) {
+      assert.equal(target, origin);
+      messages.push(structuredClone(message));
+    },
+  };
+  class Script {
+    hasAttribute() {
+      return false;
+    }
+    onload() {}
+    onerror() {}
+  }
+  const output = { hidden: true, textContent: "" };
+  let boots = 0;
+  const sandbox: Record<string, unknown> = {
+    origin,
+    Date: { now: () => now },
+    location: { origin },
+    parent,
+    document: {
+      readyState: "complete",
+      addEventListener: listen,
+      querySelector: () => output,
+      createElement: () => new Script(),
+      getElementById: () => null,
+      head: {
+        appendChild(script: Script) {
+          now += options.loginDelay ?? 0;
+          script.onload();
+        },
+      },
+    },
+    HTMLScriptElement: Script,
+    addEventListener: listen,
+    removeEventListener(name: string, fn: (event: unknown) => void) {
+      listeners.get(name)?.delete(fn);
+    },
+    setTimeout(fn: () => void, ms: number) {
+      if (ms === 10_000) {
+        expire = fn;
+        return 2;
+      }
+      return 1;
+    },
+    setInterval: () => 1,
+    clearTimeout(id: number) {
+      if (id === 2) expire = undefined;
+    },
+    clearInterval: () => {},
+    crypto,
+    atob,
+    AbortController,
+    AbortSignal,
+    localStorage: {},
+    sessionStorage: {},
+    cc: { director: { getScene: () => ({}) } },
+    __initCount: 0,
+    __cleanupCount: 0,
+    async boot() {
+      boots += 1;
+    },
+    async fetch(url: string, init: RequestInit) {
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.cache, "no-store");
+      assert.equal(init.redirect, "error");
+      const hdrs = (init.headers ?? {}) as Record<string, string>;
+      requests.push({
+        url,
+        cookie: hdrs["X-H5-Cookie"] ?? null,
+        device: hdrs["X-H5-Device"] ?? null,
+        build: hdrs["X-H5-Client-Build"] ?? null,
+      });
+      if (url === "/api/h5/sessions/context") {
+        return Response.json({
+          success: true,
+          data: {
+            filename: "sample.bin",
+            accountBase64: "AQID",
+            scripts: options.scripts,
+            featurePlan: options.featurePlan,
+            expiresAt: Date.now() + 60_000,
+          },
+        });
+      }
+      const match = /^\/api\/h5\/features\/([^/]+)\/bundle$/.exec(url);
+      if (match) {
+        const name = decodeURIComponent(match[1]!);
+        if (name === options.pendingDownload) {
+          return new Promise<Response>((_, reject) => {
+            init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+          });
+        }
+        const spec = options.bundles[name];
+        if (!spec) {
+          return new Response("Not Found", {
+            status: 404,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(spec.body ?? "", {
+          status: spec.status,
+          headers: {
+            "content-type":
+              spec.contentType ?? "text/javascript; charset=utf-8",
+          },
+        });
+      }
+      return Response.json({
+        success: true,
+        data: { expiresAt: Date.now() + 60_000 },
+      });
+    },
+  };
+  runInNewContext(
+    "globalThis.window=globalThis;\n" + files.get("bridge.js"),
+    sandbox,
+  );
+  runInNewContext(String(files.get("preview.js")), sandbox);
+
+  fire("message", {
+    source: parent,
+    origin,
+    data: {
+      type: "xyfb-h5-session-bootstrap",
+      session: {
+        cookieName: "XYFB_H5_0123456789abcdef",
+        heartbeatIntervalSeconds: 20,
+        scripts: options.scripts,
+      },
+    },
+  });
+  for (let i = 0; i < 12; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return {
+    sandbox,
+    messages,
+    requests,
+    get boots() {
+      return boots;
+    },
+    leave: () => fire("pagehide"),
+    expire() {
+      assert.ok(expire);
+      expire();
+    },
+    status: () => messages.filter((m) => m.type === "xyfb-h5-features-status").at(-1),
+  };
+}
+
+test("H5 bridge loads approved feature bundles once with matching headers, cleans up on teardown, skips empty manifests, and never re-collects BIN on bundle failures", async () => {
+  // 1. Empty manifest makes zero bundle requests
+  const emptyRun = await runFeatureScenario({ scripts: [], bundles: {} });
+  assert.equal(
+    emptyRun.requests.filter((r) => r.url.includes("/api/h5/features/")).length,
+    0,
+  );
+  assert.equal(
+    emptyRun.requests.filter((r) => r.url === "/api/h5/sessions/context").length,
+    1,
+  );
+  assert.equal(emptyRun.boots, 1);
+  const emptyStatus = emptyRun.messages
+    .filter((m) => m.type === "xyfb-h5-features-status")
+    .at(-1);
+  assert.deepEqual(emptyStatus, {
+    type: "xyfb-h5-features-status",
+    phase: "settled",
+    available: [],
+    loaded: [],
+    failed: [],
+  });
+
+  // 2. Approved read-only sample script loads once with exact context cookie/device, initializes once, and runs cleanup on pagehide
+  const sampleScript = `
+    globalThis.__initCount += 1;
+    window.__xyzwH5FeatureRuntime.onCleanup(() => {
+      globalThis.__cleanupCount += 1;
+    });
+  `;
+  const okRun = await runFeatureScenario({
+    scripts: ["d1.js", "d1.js", "../evil.js"],
+    bundles: {
+      "d1.js": { status: 200, body: sampleScript },
+    },
+  });
+  const contextReq = okRun.requests.find(
+    (r) => r.url === "/api/h5/sessions/context",
+  );
+  const bundleReqs = okRun.requests.filter((r) =>
+    r.url.startsWith("/api/h5/features/"),
+  );
+  assert.equal(bundleReqs.length, 1);
+  assert.equal(bundleReqs[0]?.url, "/api/h5/features/d1.js/bundle");
+  assert.equal(bundleReqs[0]?.cookie, contextReq?.cookie);
+  assert.equal(bundleReqs[0]?.device, contextReq?.device);
+  assert.equal(contextReq?.build, bundledH5ClientBuild);
+  assert.equal(okRun.sandbox.__initCount, 1);
+  assert.equal(okRun.sandbox.__cleanupCount, 0);
+  assert.equal(okRun.boots, 1);
+  const okStatus = okRun.messages
+    .filter((m) => m.type === "xyfb-h5-features-status")
+    .at(-1);
+  assert.deepEqual(okStatus, {
+    type: "xyfb-h5-features-status",
+    phase: "settled",
+    available: ["d1.js"],
+    loaded: ["d1.js"],
+    failed: [],
+  });
+  okRun.leave();
+  assert.equal(okRun.sandbox.__cleanupCount, 1);
+  assert.equal(okRun.sandbox.__xyzwH5FeatureRuntime, undefined);
+
+  // 3. Unpublished (404), runtime error, and valid script in one manifest: never re-fetches BIN and reports exact failures
+  const mixedRun = await runFeatureScenario({
+    scripts: ["d1.js", "f1.js", "e1.js"],
+    bundles: {
+      "d1.js": { status: 404, body: '{"ok":false}', contentType: "application/json" },
+      "f1.js": { status: 200, body: 'throw new Error("boom");' },
+      "e1.js": { status: 200, body: "globalThis.__initCount += 1;" },
+    },
+  });
+  assert.equal(
+    mixedRun.requests.filter((r) => r.url === "/api/h5/sessions/context").length,
+    1,
+    "bundle failures must never re-fetch /api/h5/sessions/context",
+  );
+  assert.equal(mixedRun.sandbox.__initCount, 1);
+  assert.equal(mixedRun.boots, 1);
+  const mixedStatus = mixedRun.messages
+    .filter((m) => m.type === "xyfb-h5-features-status")
+    .at(-1);
+  assert.deepEqual(mixedStatus, {
+    type: "xyfb-h5-features-status",
+    phase: "settled",
+    available: ["d1.js", "f1.js", "e1.js"],
+    loaded: ["e1.js"],
+    failed: [
+      { name: "d1.js", reason: "not-found" },
+      { name: "f1.js", reason: "runtime-error" },
+    ],
+  });
+});
+
+test("H5 bridge skips incompatible and dependent bundles while still starting independent extensions and the game", async () => {
+  const sample = "globalThis.__initCount += 1;";
+  const run = await runFeatureScenario({
+    scripts: ["d1.js", "d2.js", "d3.js", "d4.js", "d5.js"],
+    featurePlan: {
+      requires: { "d2.js": ["d1.js"], "d4.js": ["d3.js"] },
+      blocked: [{ name: "d3.js", reason: "incompatible-build" }],
+    },
+    bundles: {
+      "d1.js": { status: 200, body: "throw Error('initialization');" },
+      "d2.js": { status: 200, body: sample },
+      "d3.js": { status: 200, body: sample },
+      "d4.js": { status: 200, body: sample },
+      "d5.js": { status: 200, body: sample },
+    },
+  });
+  assert.deepEqual(run.requests.filter((r) => r.url.includes("/bundle")).map((r) => r.url), [
+    "/api/h5/features/d1.js/bundle", "/api/h5/features/d5.js/bundle",
+  ]);
+  assert.deepEqual(run.status()?.failed, [
+    { name: "d1.js", reason: "runtime-error" },
+    { name: "d2.js", reason: "dependency-failed" },
+    { name: "d3.js", reason: "incompatible-build" },
+    { name: "d4.js", reason: "dependency-failed" },
+  ]);
+  assert.equal(run.sandbox.__initCount, 1);
+  assert.equal(run.boots, 1);
+});
+
+test("feature promises settle in order, clean up on failure and keep prior scripts alive", async () => {
+  const run = await runFeatureScenario({
+    scripts: ["d1.js", "d2.js", "d3.js"],
+    bundles: {
+      "d1.js": {
+        status: 200,
+        body: `(async () => {
+          await Promise.resolve();
+          globalThis.__initCount++;
+          return () => globalThis.__cleanupCount++;
+        })()`,
+      },
+      "d2.js": {
+        status: 200,
+        body: `__xyzwH5FeatureRuntime.onCleanup(() => globalThis.__cleanupCount++);
+          Promise.reject(new Error("async init failed"))`,
+      },
+      "d3.js": {
+        status: 200,
+        body: 'if (__initCount !== 1 || __cleanupCount !== 1) throw Error("order");',
+      },
+    },
+  });
+  assert.equal(run.boots, 1);
+  assert.deepEqual(run.status(), {
+    type: "xyfb-h5-features-status",
+    phase: "settled",
+    available: ["d1.js", "d2.js", "d3.js"],
+    loaded: ["d1.js", "d3.js"],
+    failed: [{ name: "d2.js", reason: "runtime-error" }],
+  });
+  assert.equal(run.sandbox.__cleanupCount, 1);
+  run.leave();
+  assert.equal(run.sandbox.__cleanupCount, 2);
+});
+
+for (const pending of ["download", "initialization"] as const) {
+  test("a pending " + pending + " cannot exhaust game startup or fetch another BIN", async () => {
+    const run = await runFeatureScenario({
+      scripts: ["d1.js", "d2.js", "d3.js"],
+      pendingDownload: pending === "download" ? "d2.js" : undefined,
+      bundles: {
+        "d1.js": { status: 200, body: "() => globalThis.__cleanupCount++" },
+        "d2.js": {
+          status: 200,
+          body: `globalThis.scope = __xyzwH5FeatureRuntime.signal;
+            new Promise(resolve => { globalThis.finishLate = resolve; })`,
+        },
+      },
+    });
+    assert.equal(run.boots, 0);
+    run.expire();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(run.boots, 1);
+    assert.deepEqual(run.requests.map((request) => request.url), [
+      "/api/h5/sessions/context",
+      "/api/h5/features/d1.js/bundle",
+      "/api/h5/features/d2.js/bundle",
+    ]);
+    const status = run.status();
+    assert.equal(status?.phase, "settled");
+    assert.deepEqual(status?.loaded, ["d1.js"]);
+    assert.deepEqual(status?.failed, [
+      { name: "d2.js", reason: "aborted" },
+      { name: "d3.js", reason: "aborted" },
+    ]);
+    assert.equal(run.sandbox.__cleanupCount, 0);
+    if (pending === "initialization") {
+      assert.equal((run.sandbox.scope as AbortSignal).aborted, true);
+      runInNewContext("finishLate(() => globalThis.__cleanupCount++)", run.sandbox);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(run.sandbox.__cleanupCount, 1);
+      assert.equal(run.status(), status);
+    }
+    run.leave();
+    assert.equal(run.sandbox.__cleanupCount, pending === "download" ? 1 : 2);
+  });
+}
+
+test("closing during initialization aborts the extension without reporting ready", async () => {
+  const run = await runFeatureScenario({
+    scripts: ["d1.js"],
+    bundles: {
+      "d1.js": {
+        status: 200,
+        body: `__xyzwH5FeatureRuntime.onCleanup(() => globalThis.__cleanupCount++);
+          new Promise(() => {})`,
+      },
+    },
+  });
+  run.leave();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(run.boots, 0);
+  assert.equal(run.sandbox.__cleanupCount, 1);
+  assert.equal(run.sandbox.__xyzwH5FeatureRuntime, undefined);
+  assert.equal(run.status()?.phase, "loading");
+});
+
+test("a late login skips optional scripts to preserve scene startup time", async () => {
+  const run = await runFeatureScenario({
+    scripts: ["d1.js"],
+    loginDelay: 25_000,
+    bundles: { "d1.js": { status: 200, body: "globalThis.__initCount++" } },
+  });
+  assert.deepEqual(run.requests.map((r) => r.url), ["/api/h5/sessions/context"]);
+  assert.deepEqual(run.status()?.failed, [{ name: "d1.js", reason: "aborted" }]);
+  assert.equal(run.sandbox.__initCount, 0);
+  assert.equal(run.boots, 1);
+  run.leave();
 });

@@ -43,10 +43,11 @@ test("B4 player identity, ties, unknown ranks, zero scores and exact power", () 
       rank: 3,
       score: 0,
       power: 9007199254740993n,
+      red: 0,
       private: "omit",
     },
-    { roleId: "14", rank: 3 },
-    { roleId: 15, rank: 1 },
+    { roleId: "14", rank: 3, red: "22" },
+    { roleId: 15, rank: 1, red: "bad" },
   ];
   const players = parsePlayerRanking(
     { list: { 1: list[0], 2: list[1], 3: list[2], 4: list[3] } },
@@ -62,8 +63,10 @@ test("B4 player identity, ties, unknown ranks, zero scores and exact power", () 
     name: null,
     power: "9007199254740993",
     score: 0,
+    redQuench: 0,
     rank: 3,
   });
+  assert.deepEqual(players.map((p) => p.redQuench), [null, 0, 22, null]);
   for (const data of [
     { rankType: 2, list },
     { list: [{ id: 10 }] },
@@ -76,8 +79,9 @@ test("B4 player identity, ties, unknown ranks, zero scores and exact power", () 
 });
 test("B4 gold and club containers are distinct and group echoes cannot redirect ranks", () => {
   const range = { startRank: 101, endRank: 200 };
-  const legionList = [{ legionId: 8, score: 0, rank: 101 }];
+  const legionList = [{ legionId: 8, score: 0, rank: 101, redQuench: "19" }];
   assert.equal(parseClubRanking({ legionList }, range)[0]?.clubId, "8");
+  assert.equal(parseClubRanking({ legionList }, range)[0]?.redQuench, 19);
   assert.throws(() => parseClubRanking({ legionList }));
   for (const data of [
     { list: legionList },
@@ -89,6 +93,10 @@ test("B4 gold and club containers are distinct and group echoes cannot redirect 
   ])
     assert.throws(() => parseClubRanking(data, range));
   assert.equal(parseClubRanking({ list: [{ id: 7 }] })[0]?.rank, null);
+  assert.equal(
+    parseClubRanking({ list: [{ id: 7, redQuench: 0 }] })[0]?.redQuench,
+    0,
+  );
 });
 test("B4 tower scores join by current member ID, preserving zero and unknown separately", () => {
   const group = parseClubRoster({
@@ -154,19 +162,21 @@ test("B4 duel summary drops private data and rejects inconsistent participants o
       private: "omit",
     },
   };
-  const row = parseDuel({ battleData }, 2, at);
+  const row = parseDuel({ battleData }, "1", 2, at);
   assert.equal(row.result, "loss");
   assert.equal(row.powerOpponent, "0");
   assert.equal(row.powerSelf, "9007199254740993");
   assert.equal(row.duel.selfDefeated, 1);
   assert.equal(row.duel.opponentDefeated, null);
   assert.equal(row.duel.targetVerified, true);
+  assert.equal(row.duel.selfVerified, true);
   assert.ok(!JSON.stringify(row).includes("omit"));
   const flat = parseDuel(
     {
       result: JSON.stringify({ accept: { roleId: 2 }, isWin: true }),
       created: 1736013600,
     },
+    "1",
     2,
     at,
   );
@@ -174,11 +184,13 @@ test("B4 duel summary drops private data and rejects inconsistent participants o
   assert.equal(flat.result, "win");
   const sparse = parseDuel(
     { battleData: { result: { accept: { name: "乙" } } } },
+    "1",
     2,
     at,
   );
   assert.equal(sparse.result, null);
   assert.equal(sparse.duel.targetVerified, false);
+  assert.equal(sparse.duel.selfVerified, false);
   for (const bad of [
     { battleData, isWin: true },
     { battleData, oppositeId: 3 },
@@ -186,7 +198,8 @@ test("B4 duel summary drops private data and rejects inconsistent participants o
     { battleData: { result: {} } },
     { list: [battleData, battleData] },
   ])
-    assert.throws(() => parseDuel(bad, 2, at));
+    assert.throws(() => parseDuel(bad, "1", 2, at));
+  assert.throws(() => parseDuel({ battleData }, "3", 2, at));
 });
 
 test("B4 opponent lookup checks all available owner IDs and distinguishes legacy replies", () => {

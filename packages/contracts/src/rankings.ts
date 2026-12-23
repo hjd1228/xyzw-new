@@ -21,6 +21,7 @@ const ranked = {
   ...identity,
   rank: z.int().positive().nullable(),
   score: z.int().nullable(),
+  redQuench: count.nullable().optional(),
 };
 const player = z.strictObject({ ...ranked, playerId: gameId });
 const club = z.strictObject({
@@ -94,6 +95,7 @@ export type Ranking = z.infer<typeof RankingSchema>;
 export const DuelSummarySchema = z.strictObject({
   targetId: gameId,
   targetVerified: z.boolean(),
+  selfVerified: z.boolean().optional(),
   selfName: name,
   selfServer: gameId.nullable(),
   selfDefeated: count.max(5).nullable(),

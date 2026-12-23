@@ -1,3 +1,4 @@
+import { automationApprovals } from "../../db/schema/game.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import type { GameProtocolAdapter } from "@xyzw/shared";
@@ -12,11 +13,13 @@ import {
   isNotNull,
   desc,
   asc,
+  count,
   inArray,
   or,
 } from "drizzle-orm";
 import type { Db } from "../../db/client.js";
 import { roles, type Role } from "../../db/schema/roles.js";
+import { settings as roleSettings } from "../../db/schema/persistence.js";
 import { identity, iso } from "../../plugins/auth.js";
 import {
   ApiError,
@@ -37,6 +40,7 @@ import {
 import { lastResources } from "../game/resources.js";
 import { safeAvatarUrl } from "./avatar.js";
 import { displayGameRoleId } from "./profile.js";
+import { invalidateAutomation } from "./automationApproval.js";
 import type { Env } from "../../config/env.js";
 import type { Sessions } from "../../plugins/auth.js";
 import { importRoutes } from "./import.routes.js";
@@ -116,11 +120,17 @@ export function roleRoutes(
     asc(roles.createdAt),
     asc(roles.id),
   ];
-  function summaries(userId: string, id?: string, trash = false) {
-    return db
+  function summaries(
+    userId: string,
+    id?: string,
+    trash = false,
+    page?: { limit: number; offset: number } | { ids: string[] },
+  ) {
+    const query = db
       .select({
         role: roles,
         scannedId: scannedRoles.gameRoleId,
+        scannedServerId: scannedRoles.serverId,
         sample: samples,
       })
       .from(roles)
@@ -131,16 +141,45 @@ export function roleRoutes(
           eq(roles.userId, userId),
           id ? eq(roles.id, id) : undefined,
           trash ? isNotNull(roles.deletedAt) : isNull(roles.deletedAt),
+          page && "ids" in page ? inArray(roles.id, page.ids) : undefined,
         ),
       )
-      .orderBy(...(trash ? [desc(roles.deletedAt)] : ordered))
+      .orderBy(...(trash ? [desc(roles.deletedAt)] : ordered));
+    return page && "limit" in page
+      ? query.limit(page.limit).offset(page.offset).all()
+      : query.all();
+  }
+  function searchRoleIds(userId: string, keyword: string) {
+    const candidates = db
+      .select({
+        role: roles,
+        scannedId: scannedRoles.gameRoleId,
+        groupLabel: roleSettings.groupLabel,
+      })
+      .from(roles)
+      .leftJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
+      .leftJoin(roleSettings, eq(roleSettings.roleId, roles.id))
+      .where(and(eq(roles.userId, userId), isNull(roles.deletedAt)))
+      .orderBy(...ordered)
       .all();
+    return candidates.flatMap(({ role, scannedId, groupLabel }) => {
+      if (
+        [role.name, role.id, role.server, groupLabel].some((value) =>
+          value?.toLowerCase().includes(keyword),
+        )
+      )
+        return [role.id];
+      // Some legacy imports expose the game ID only in their saved credential.
+      const gameRoleId = displayGameRoleId(key, role, scannedId);
+      return gameRoleId?.toLowerCase().includes(keyword) ? [role.id] : [];
+    });
   }
   type SummaryRow = ReturnType<typeof summaries>[number];
-  function toSummary({ role, scannedId, sample }: SummaryRow) {
+  function toSummary({ role, scannedId, scannedServerId, sample }: SummaryRow) {
     return c.RoleSummarySchema.parse({
       ...role,
       gameRoleId: displayGameRoleId(key, role, scannedId),
+      serverId: scannedServerId ?? undefined,
       avatarUrl: safeAvatarUrl(role.avatarUrl),
       lastResources: lastResources(sample),
       tokenMasked: "********",
@@ -177,10 +216,45 @@ export function roleRoutes(
   }
   app.get(
     path,
-    { schema: { response: response(c.RoleListSchema) } },
+    {
+      schema: {
+        querystring: c.RoleListQuerySchema,
+        response: response(c.RoleListSchema),
+      },
+    },
     async (req) => {
-      const rows = summaries(identity(req).user.id);
-      return success(req, { items: rows.map(toSummary) });
+      const owner = identity(req).user.id;
+      if (!Object.keys(req.query).length)
+        return success(req, { items: summaries(owner).map(toSummary) });
+      const keyword = req.query.q?.toLowerCase();
+      const page = Number(req.query.page ?? 1);
+      const pageSize = Number(req.query.pageSize ?? 50);
+      const offset = (page - 1) * pageSize;
+      const result = db.transaction(() => {
+        const matches = keyword ? searchRoleIds(owner, keyword) : undefined;
+        const total =
+          matches?.length ??
+          db
+            .select({ total: count() })
+            .from(roles)
+            .where(and(eq(roles.userId, owner), isNull(roles.deletedAt)))
+            .get()!.total;
+        const pageSelection = matches
+          ? { ids: matches.slice(offset, offset + pageSize) }
+          : { limit: pageSize, offset };
+        const rows =
+          offset < total ? summaries(owner, undefined, false, pageSelection) : [];
+        return {
+          items: rows.map(toSummary),
+          pagination: {
+            page,
+            pageSize,
+            total,
+            totalPages: Math.ceil(total / pageSize),
+          },
+        };
+      });
+      return success(req, result);
     },
   );
   app.post(
@@ -229,7 +303,7 @@ export function roleRoutes(
       );
       inserted.forEach(tasks.roleChanged);
       const items = inserted.map((role) =>
-        toSummary({ role, scannedId: null, sample: null }),
+        toSummary({ role, scannedId: null, scannedServerId: null, sample: null }),
       );
       return success(req, {
         items,
@@ -299,6 +373,7 @@ export function roleRoutes(
           if (reset) {
             db.delete(bindings).where(eq(bindings.roleId, id)).run();
             db.delete(scannedRoles).where(eq(scannedRoles.roleId, id)).run();
+            invalidateAutomation(db, current);
             db.delete(dailyOutcomes).where(eq(dailyOutcomes.roleId, id)).run();
             db.delete(dailySnapshots)
               .where(eq(dailySnapshots.roleId, id))
@@ -481,6 +556,9 @@ export function roleRoutes(
             .returning()
             .get();
           if (!row) throw missing();
+          db.delete(automationApprovals)
+            .where(eq(automationApprovals.roleId, id))
+            .run();
           tasks.syncConfig(row);
         },
         { behavior: "immediate" },

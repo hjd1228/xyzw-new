@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ImageDown, RefreshCw, Search, Shield, Users } from "lucide-react";
 import type { z } from "zod";
 import type { WarReportSchema } from "@xyzw/contracts";
+import { UnorderedHeroGrid } from "@/features/game/components/LineupFormationBoard";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -9,12 +10,13 @@ import { Input } from "@/components/ui/Input";
 import { Tabs } from "@/components/ui/Tabs";
 import { fetchPeachLineup } from "@/features/game/api";
 import { exportWarReportPng } from "@/features/game/reportCanvasExport";
+import { PeachDuelSeries } from "./DuelSeriesControls";
 import {
   ALLIANCE_BADGE_CLASS,
-  ALLIANCE_INFERENCE_DISCLAIMER,
   createEmptyPeachLineupState,
   createPeachLineupController,
   formatAllianceHint,
+  formatKillDeathRatio,
   formatLosslessPower,
   formatShanghaiDateTime,
   formatWarAnnouncementSummary,
@@ -65,14 +67,27 @@ function SummaryStatCard({
   }
 
   const allianceMeta = formatAllianceHint(side.alliance);
+  const isOwn = tone === "accent";
 
   return (
-    <div className="min-w-0 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-fill)]/45 p-3 space-y-2">
+    <div
+      className={`min-w-0 space-y-2 rounded-[12px] border p-3 ${
+        isOwn
+          ? "border-[var(--border-strong)] bg-[var(--accent-primary-soft)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]/45"
+          : "border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-fill)]/45"
+      }`}
+    >
       <div className="flex flex-wrap items-start justify-between gap-1.5">
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="text-[11px] text-[var(--ink-muted)]">{title}</div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+            <span
+              className={`truncate text-[14px] font-bold ${
+                isOwn
+                  ? "text-[var(--accent-primary)] dark:text-[var(--ink-primary)]"
+                  : "text-[var(--status-warn)] dark:text-[var(--ink-primary)]"
+              }`}
+            >
               {side.name ?? "未命名俱乐部"}
             </span>
             {side.id && (
@@ -82,9 +97,13 @@ function SummaryStatCard({
             )}
           </div>
         </div>
-        <Badge tone={tone} className="shrink-0 tabular-nums">
+        <span
+          className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white tabular-nums ${
+            isOwn ? "bg-[var(--accent-primary)]" : "bg-[var(--status-warn)]"
+          }`}
+        >
           参战 {side.memberCount} 人
-        </Badge>
+        </span>
       </div>
 
       {/* Alliance inference & announcement plain text */}
@@ -133,6 +152,14 @@ function SummaryStatCard({
             <div className="text-[10px] text-[var(--ink-muted)]">阵亡</div>
             <div className="font-semibold text-[var(--ink-primary)]">
               {side.deaths}
+            </div>
+          </div>
+        )}
+        {mode === "club_war" && (
+          <div className="rounded-[8px] bg-[var(--surface-panel)] px-2 py-1.5 text-center">
+            <div className="text-[10px] text-[var(--ink-muted)]">K/D</div>
+            <div className="font-semibold text-[var(--ink-primary)]">
+              {formatKillDeathRatio(side.killDeathRatio)}
             </div>
           </div>
         )}
@@ -234,6 +261,9 @@ function MemberTable({
                 {hasDeaths && (
                   <th className="px-2.5 py-2 text-right font-medium">阵亡</th>
                 )}
+                {mode === "club_war" && (
+                  <th className="px-2.5 py-2 text-right font-medium">K/D</th>
+                )}
                 {hasBuildings && (
                   <th className="px-2.5 py-2 text-right font-medium">攻城</th>
                 )}
@@ -287,6 +317,11 @@ function MemberTable({
                     {hasDeaths && (
                       <td className="px-2.5 py-2 text-right text-[var(--ink-secondary)]">
                         {m.deaths ?? "—"}
+                      </td>
+                    )}
+                    {mode === "club_war" && (
+                      <td className="px-2.5 py-2 text-right text-[var(--ink-secondary)]">
+                        {formatKillDeathRatio(m.killDeathRatio)}
                       </td>
                     )}
                     {hasBuildings && (
@@ -451,8 +486,8 @@ export function WarStandingsDetail({
   };
 
   return (
-    <div className="min-w-0 max-w-full rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-3.5 space-y-3 text-[12px]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="min-w-0 max-w-full space-y-3 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--surface-tinted)] p-3.5 text-[12px] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[var(--accent-primary)] pb-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone="accent">
             {report.mode === "peach" ? "蟠桃园" : "盐场军团战"}
@@ -492,12 +527,9 @@ export function WarStandingsDetail({
         </div>
       </div>
 
-      <p className="text-[11px] leading-[16px] text-[var(--ink-muted)]">
-        {ALLIANCE_INFERENCE_DISCLAIMER}
-        {allowPeachLineupQuery &&
-          " 对手成员支持按需点击「查询当前阵容」（会连接游戏服，可能顶号，仅展示实时当前阵容，不代表比赛当日历史阵容）。"}
-      </p>
-
+      {report.mode === "peach" && report.opponent && (
+        <PeachDuelSeries roleId={report.roleId} date={report.date} reportId={report.id} opponent={report.opponent} />
+      )}
       {/* Both sides aggregate scoreboard */}
       <div className="grid gap-2.5 sm:grid-cols-2">
         <SummaryStatCard
@@ -598,16 +630,9 @@ export function WarStandingsDetail({
                         )}
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono">
-                      {effectiveLineupState.data.team.heroes.map((heroId) => (
-                        <Badge key={heroId} tone="accent">
-                          武将 #{heroId}
-                        </Badge>
-                      ))}
-                    </div>
-                    <p className="text-[10px] text-[var(--ink-muted)]">
-                      英雄 ID 按升序展示，不代表实际站位；仅用于查看，不执行战斗或写回历史战报。
-                    </p>
+                    <UnorderedHeroGrid
+                      heroIds={effectiveLineupState.data.team.heroes}
+                    />
                   </div>
                 )}
               </div>

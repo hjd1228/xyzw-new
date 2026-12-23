@@ -47,6 +47,13 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
     failAt: 0,
     writeCount: 0,
     loss: 0,
+    freeUsed: undefined as number | undefined,
+    freezeFree: false,
+    freezeFish: false,
+    chargeFree: false,
+    fishGroups: [] as number[],
+    recruitGroups: [] as number[],
+    battleId: undefined as number | undefined,
     badRead: false,
     missingProgress: false,
     partial: false,
@@ -80,6 +87,12 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
               gold: 0,
               diamond: 0,
               items: state.badRead ? {} : { ...items },
+              ...(state.freeUsed !== undefined && {
+                statistics: {
+                  "artifact:normal:lottery:time": Math.floor(Date.now() / 1000),
+                  "ar:normal:lo:cnt": state.freeUsed,
+                },
+              }),
             },
           };
           break;
@@ -95,20 +108,38 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
           spend(Number(payload?.itemId), Number(payload?.number));
           break;
         case "hero_recruit":
+          assert.equal(payload?.byClub, false);
+          state.recruitGroups.push(Number(payload?.recruitNumber));
           spend(1001, Number(payload?.recruitNumber));
           break;
         case "artifact_lottery": {
           const n = Number(payload?.lotteryNumber);
-          spend(payload?.type === 1 ? 1011 : 1012, n);
-          state.fish += state.partial ? 1 : n;
+          state.fishGroups.push(n);
+          if (
+            payload?.type === 1 &&
+            state.freeUsed !== undefined &&
+            state.freeUsed < 3
+          ) {
+            if (!state.freezeFree) state.freeUsed++;
+            spend(1011, state.chargeFree ? 1 : 0);
+          } else spend(payload?.type === 1 ? 1011 : 1012, n);
+          if (!state.freezeFish) state.fish += state.partial ? 1 : n;
           break;
         }
+        case "fight_startlevel":
+          data = { version: 7 };
+          break;
+        case "arena_startarea":
+          data = { areaArena: { phase: 1 } };
+          break;
         case "arena_getareatarget":
           data = { list: [{ roleId: 45 }] };
           break;
         case "fight_startareaarena":
           spend(1007, 1);
+          assert.deepEqual(payload, { targetId: 45, battleVersion: 7 });
           state.arena++;
+          data = { battleId: state.battleId ?? state.arena };
           break;
         case "presetteam_getinfo":
           data = { presetTeamInfo: { useTeamId: state.team } };
@@ -234,10 +265,9 @@ test(
       });
       await a.call(base + "/" + first.batchId + "/verify", 409, {});
       await a.call(
-        "/game/roles/" + roleId + "/resources",
+        "/game/roles/" + roleId + "/resources/refresh",
         409,
-        undefined,
-        "GET",
+        {},
       );
       const stopping = await stop(first.batchId);
       assert.equal(stopping.status, "stopping");
@@ -600,6 +630,11 @@ test("C3 requires explicit inventory and rejects ambiguous item counts and rod a
   for (const items of [
     {},
     { 1001: { num: 8, count: 7 } },
+    { 2001: { itemId: 1001, quantity: 8 } },
+    [
+      { id: 1001, num: 4 },
+      { id: 1001, num: 4 },
+    ],
     [
       { id: 1001, num: 4 },
       { id: 1001, num: 6 },
@@ -617,6 +652,12 @@ test("C3 requires explicit inventory and rejects ambiguous item counts and rod a
   assert.deepEqual(readBatchBalances(bag({ 1001: 0 }), ["recruit-token"]), [
     { key: "recruit-token", value: 0 },
   ]);
+  assert.throws(() =>
+    readBatchBalances(
+      { role: { ...bag({ 1001: 10 }).role, inventory: { 1001: 11 } } },
+      ["recruit-token"],
+    ),
+  );
 });
 
 test(
@@ -709,4 +750,251 @@ test("C3 maximum monthly plan preserves 272 ordered operations and both balances
     sequences,
     Array.from({ length: 272 }, (_, i) => 272 - i),
   );
+});
+
+const fishAction = { actionId: "fish", type: 1, count: 3 } as const;
+test("three proven free casts work with zero rods, verification is read-only and the request ID is stable", async (t) => {
+  const { state, items, start, end, read, base, a } = await setup(t);
+  items[1011] = 0;
+  state.freeUsed = 0;
+  const batch = await end((await start(fishAction)).batchId);
+  assert.equal(batch.status, "completed");
+  const line = batch.lines[0]!;
+  assert.deepEqual(
+    [line.before, line.balance, line.completed, line.unconfirmed],
+    [0, 0, 3, 0],
+  );
+  assert.deepEqual(line.fishing, {
+    date: "2026-12-16",
+    freeBefore: 3,
+    freeCompleted: 3,
+    freeRemaining: 0,
+    rodsUsed: 0,
+    progressBefore: 307,
+    progress: 310,
+  });
+  assert.deepEqual(await start(fishAction, batch.requestId), batch);
+  const result = c.ResourceBatchVerificationSchema.parse(
+    await a.call(base + "/" + batch.batchId + "/verify"),
+  );
+  assert.deepEqual(result.fishing, {
+    date: "2026-12-16",
+    freeRemaining: 0,
+    progress: 310,
+  });
+  assert.equal(result.progress, null);
+  assert.deepEqual(await read(batch.batchId), batch);
+  assert.deepEqual(state.fishGroups, [1, 1, 1]);
+  for (const mutation of [
+    { freeBefore: 1 },
+    { freeCompleted: 2 },
+    { rodsUsed: 3 },
+    { date: "2026-12-17" },
+    { freeRemaining: 2 },
+    { progress: 311 },
+  ]) {
+    assert.ok(
+      !c.ResourceBatchSchema.safeParse({
+        ...batch,
+        lines: [{ ...line, fishing: { ...line.fishing, ...mutation } }],
+      }).success,
+    );
+  }
+});
+
+test("ordinary and monthly rods separate free casts, actual rods, progress and the last partial paid group", async (t) => {
+  const { state, items, start, end } = await setup(t);
+  state.freeUsed = 1;
+  items[1011] = 11;
+  const batch = await end((await start(monthly)).batchId);
+  assert.equal(batch.status, "completed");
+  assert.deepEqual(state.fishGroups, [1, 1, 10, 1]);
+  const row = batch.lines[0]!;
+  assert.equal(row.completed, 13);
+  assert.deepEqual(row.fishing, {
+    date: "2026-12-16",
+    freeBefore: 2,
+    freeCompleted: 2,
+    freeRemaining: 0,
+    rodsUsed: 11,
+    progressBefore: 307,
+    progress: 320,
+  });
+  assert.deepEqual(batch.progress, { fish: 320, arena: 240 });
+  assert.equal(items[1011], 0);
+  state.freeUsed = 2;
+  const second = await end((await start(fishAction)).batchId);
+  assert.equal(second.reason, "insufficient_balance");
+  assert.equal(second.lines[0]!.completed, 1);
+  assert.equal(second.lines[0]!.remaining, 2);
+  assert.equal(second.lines[0]!.fishing?.freeCompleted, 1);
+  assert.equal(state.writeCount, 7);
+});
+
+test("unchanged free counter, unexpected charge or stale progress leave exactly one cast uncertain", async (t) => {
+  const { state, items, start, end } = await setup(t);
+  for (const mode of ["freezeFree", "chargeFree", "freezeFish"] as const) {
+    state.freeUsed = 1;
+    state[mode] = true;
+    const batch = await end((await start(fishAction)).batchId);
+    const line = batch.lines[0]!;
+    assert.equal(
+      batch.reason,
+      mode === "chargeFree" ? "balance_mismatch" : "progress_mismatch",
+    );
+    assert.deepEqual(
+      [line.unconfirmed, line.completed, line.remaining],
+      [1, 0, 2],
+    );
+    state[mode] = false;
+  }
+  assert.equal(items[1011], 79);
+  assert.deepEqual(state.fishGroups, [1, 1, 1]);
+});
+
+test("missing free evidence cannot turn an unchanged inventory into a free cast", async (t) => {
+  const { state, items, start, end } = await setup(t);
+  items[1011] = 0;
+  assert.equal(
+    (await end((await start(fishAction)).batchId)).reason,
+    "insufficient_balance",
+  );
+  items[1011] = 10;
+  state.loss = 1;
+  const result = await end((await start({ ...fishAction, count: 1 })).batchId);
+  assert.equal(result.reason, "balance_mismatch");
+  assert.equal(result.lines[0]!.unconfirmed, 1);
+  assert.equal(result.lines[0]!.fishing, undefined);
+  assert.deepEqual(state.fishGroups, [1]);
+});
+
+test("free fishing across Shanghai midnight halts without charging later casts", async (t) => {
+  const { start, end, state } = await setup(t, "2026-12-16T23:59:59+08:00");
+  state.freeUsed = 0;
+  state.hook = async (command) => {
+    if (command === "artifact_lottery") t.mock.timers.tick(1000);
+  };
+  const batch = await end((await start(fishAction)).batchId);
+  assert.equal(batch.reason, "period_changed");
+  assert.equal(batch.lines[0]?.unconfirmed, 1);
+  assert.equal(batch.lines[0]?.fishing?.freeCompleted, 0);
+  assert.deepEqual(state.fishGroups, [1]);
+});
+
+test("lost free reply never replays, even after a confirmed counter and progress readback", async (t) => {
+  const { start, end, state } = await setup(t);
+  state.freeUsed = 0;
+  state.failAt = 1;
+  const batch = await end((await start(fishAction)).batchId);
+  assert.equal(batch.reason, "upstream_error");
+  assert.equal(batch.lines[0]?.completed, 1);
+  assert.equal(batch.lines[0]?.fishing?.freeCompleted, 1);
+  assert.equal(batch.lines[0]?.remaining, 2);
+  assert.deepEqual(state.fishGroups, [1]);
+});
+
+test("recruitment sends ten then singles and stops at the first unconfirmed inventory", async (t) => {
+  const { state, start, end } = await setup(t);
+  const action = { actionId: "recruit" as const, count: 17 };
+  const result = await end((await start(action)).batchId);
+  assert.equal(result.status, "completed");
+  assert.deepEqual(state.recruitGroups, [10, 1, 1, 1, 1, 1, 1, 1]);
+  state.loss = 1;
+  const failed = await end((await start({ ...action, count: 7 })).batchId);
+  assert.equal(failed.reason, "balance_mismatch");
+  assert.equal(failed.lines[0]?.unconfirmed, 1);
+  assert.equal(state.recruitGroups.length, 9);
+});
+
+test("arena rejects missing or repeated battle IDs, leaves the last fight pending and restores the team", async (t) => {
+  const { state, start, end, calls } = await setup(t);
+  state.battleId = 0;
+  const invalid = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(invalid.reason, "upstream_error");
+  assert.equal(invalid.lines[0]?.unconfirmed, 1);
+  assert.equal(invalid.lines[0]?.completed, 0);
+  state.battleId = 99;
+  state.arena = 237;
+  const repeated = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(repeated.reason, "upstream_error");
+  assert.equal(repeated.lines[0]?.completed, 1);
+  assert.equal(repeated.lines[0]?.unconfirmed, 1);
+  assert.equal(repeated.lines[0]?.remaining, 1);
+  assert.equal(state.writeCount, 3);
+  assert.equal(state.team, 2);
+  assert.equal(calls.filter((c) => c === "arena_startarea").length, 2);
+  assert.equal(calls.filter((c) => c === "fight_startlevel").length, 2);
+});
+
+test("a lost arena response remains pending even if inventory and progress happen to agree", async (t) => {
+  const { state, start, end } = await setup(t);
+  state.failAt = 1;
+  const batch = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(batch.reason, "upstream_error");
+  assert.equal(batch.lines[0]?.completed, 0);
+  assert.equal(batch.lines[0]?.unconfirmed, 1);
+  assert.equal(batch.progress?.arena, 239);
+  assert.equal(batch.lines[0]?.balance, 5);
+  assert.equal(state.writeCount, 1);
+  assert.equal(state.team, 2);
+});
+
+test("synchronous normal fishing uses free evidence and stops on stale inventory before the next write", async (t) => {
+  const { state, a, roleId, items } = await setup(t);
+  state.freeUsed = 1;
+  items[1011] = 10;
+  const path = "/game/roles/" + roleId + "/actions";
+  const ok = c.ActionResponseSchema.parse(
+    await a.call(path, 200, { ...fishAction, count: 12 }),
+  );
+  assert.equal(ok.count, 12);
+  assert.ok(ok.batchId);
+  const persisted = c.ResourceBatchSchema.parse(
+    await a.call(`/game/roles/${roleId}/resource-batches/${ok.batchId}`, 200, undefined, "GET"),
+  );
+  assert.equal(persisted.status, "completed");
+  assert.deepEqual(state.fishGroups, [1, 1, 10]);
+  assert.equal(items[1011], 0);
+  await a.call(path, 409, fishAction);
+  state.loss = 1;
+  await a.call(path, 502, { actionId: "recruit", count: 9 });
+  assert.deepEqual(state.recruitGroups, [1]);
+});
+
+test("ordinary arena batches stop after settling the active fight and reuse the request id", async (t) => {
+  const { start, stop, end, state, items } = await setup(t);
+  const entered = latch(), released = latch();
+  t.after(released.release);
+  state.hook = async (command) => {
+    if (command === "fight_startareaarena") {
+      entered.release();
+      await released.wait;
+    }
+  };
+  const input = { actionId: "arena", count: 3 } as const;
+  const requestId = randomUUID();
+  const batch = await start(input, requestId);
+  await entered.wait;
+  const stopping = await stop(batch.batchId);
+  assert.equal(stopping.status, "stopping");
+  assert.equal(stopping.lines[0]?.unconfirmed, 1);
+  released.release();
+  const done = await end(batch.batchId);
+  assert.equal(done.reason, "user_stop");
+  assert.equal(done.lines[0]?.completed, 1);
+  assert.equal(done.lines[0]?.remaining, 2);
+  assert.equal(items[1007], 5);
+  assert.deepEqual(await start(input, requestId), done);
+  assert.equal(state.writeCount, 1);
+});
+
+test("ordinary arena preserves avoid conditions and reports no eligible opponent without spending", async (t) => {
+  const { start, end, state, items } = await setup(t);
+  const batch = await start({ actionId: "arena", count: 2, avoid: { roleIds: [45] } });
+  const done = await end(batch.batchId);
+  assert.equal(done.reason, "no_eligible_target");
+  assert.equal(done.lines[0]?.remaining, 2);
+  assert.equal(done.lines[0]?.unconfirmed, 0);
+  assert.equal(items[1007], 6);
+  assert.equal(state.writeCount, 0);
 });

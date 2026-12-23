@@ -34,7 +34,7 @@ export function settingsRecord(
 export function writeSettings(
   db: Db,
   role: Pick<Role, "id" | "createdAt">,
-  patch: UpdateRoleSettingsRequest,
+  patch: Omit<UpdateRoleSettingsRequest, "expectedUpdatedAt">,
 ) {
   const current = readSettings(db, role);
   const next = RoleSettingsSchema.parse({

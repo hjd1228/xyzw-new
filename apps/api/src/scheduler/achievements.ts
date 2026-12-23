@@ -1,3 +1,4 @@
+import { gameTableVersion, readGameTable } from "../config/gameTables.js";
 import { z } from "zod";
 import type { Send } from "../modules/game/actions.js";
 import {
@@ -34,22 +35,12 @@ const state = z.object({
   }),
 });
 const version = z.object({
-  dataBundleVer: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+  dataBundleVer: gameTableVersion,
 });
-const host = "xxz-xyzw-res.hortorgames.com";
 type Definitions = Map<number, z.infer<typeof step>[]>;
 let cached: { version: string; value: Promise<Definitions> } | undefined;
 async function definitions(ver: string, transport: WechatTransport) {
-  const response = await transport({
-    url: new URL(`https://${host}/data/${ver}/config_ap.json`),
-    allowHosts: [host],
-    timeoutMs: 10000,
-    maxBytes: 8 * 1024 * 1024,
-    redirects: 0,
-  });
-  if (response.status !== 200)
-    throw new Error("Missing achievement definitions");
-  const config = table.parse(JSON.parse(response.body.toString("utf8")));
+  const config = table.parse(await readGameTable(ver, "config_ap", transport));
   const groups: Definitions = new Map();
   for (const row of config.AchievementTaskList) {
     const list = groups.get(row.AchievementId) ?? [];

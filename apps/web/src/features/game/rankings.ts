@@ -107,6 +107,40 @@ export function formatPowerDisplay(power: string | null | undefined): string {
   return power;
 }
 
+/**
+ * Formats integer power string into Monster-style Chinese units (兆 / 亿 / 万)
+ * using lossless BigInt division (2 decimal places for scaled units).
+ */
+export function formatPowerCompact(
+  power: string | number | null | undefined
+): string {
+  if (power === null || power === undefined) return "未知";
+  const raw = String(power).trim();
+  if (!raw) return "未知";
+  if (!/^\d+$/.test(raw)) return raw;
+  try {
+    const val = BigInt(raw);
+    const formatScaled = (divisor: bigint, unit: string) => {
+      const scaled = (val * 100n + divisor / 2n) / divisor;
+      const whole = scaled / 100n;
+      const frac = String(scaled % 100n).padStart(2, "0");
+      return `${whole.toString()}.${frac}${unit}`;
+    };
+    if (val >= 1_000_000_000_000n) {
+      return formatScaled(1_000_000_000_000n, "兆");
+    }
+    if (val >= 100_000_000n) {
+      return formatScaled(100_000_000n, "亿");
+    }
+    if (val >= 10_000n) {
+      return formatScaled(10_000n, "万");
+    }
+    return val.toString();
+  } catch {
+    return raw;
+  }
+}
+
 /** Formats weird tower progress; `null` explicitly means no matched score (never inferred as unjoined). */
 export function formatTowerProgress(progress: TowerProgress | null): string {
   if (!progress) return "无匹配成绩";
@@ -274,6 +308,7 @@ export interface OpponentLineupData {
   targetId: number;
   verified: boolean;
   heroes: OpponentHero[];
+  selfHeroes?: OpponentHero[];
   executedAt: string;
 }
 
@@ -328,6 +363,7 @@ export function validateOpponentActionResponse(
       roleId: data.opponentTarget.roleId,
       targetId: data.opponentTarget.targetId,
       verified: data.opponentTarget.verified,
+      ...(data.selfHeroes && { selfHeroes: data.selfHeroes }),
       heroes,
       executedAt: data.executedAt,
     },
