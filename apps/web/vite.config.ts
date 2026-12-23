@@ -4,7 +4,7 @@ import { defineConfig, type Connect } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
-// Keep missing client files out of the workbench HTML fallback, as in Nginx.
+// 与生产 Nginx 行为保持一致：/game/ 下缺失的文件不回退到工作台 SPA 的 index.html
 const gameAssets: Connect.NextHandleFunction = (req, _res, next) => {
   if (req.url?.startsWith("/game/")) req.headers.accept = "application/octet-stream";
   next();
@@ -14,6 +14,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    // 内置 H5 游戏客户端静态资源插件：构建时输出到 dist/game/，开发与预览时拦截处理 /game/ 请求
     {
       name: "game-static-files",
       generateBundle() {
@@ -32,12 +33,14 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
+      // 将 @ 映射到前端源码目录 apps/web/src
       "@": path.resolve(__dirname, "./src"),
     },
   },
   build: {
     rollupOptions: {
       output: {
+        // 按第三方依赖拆分公共 chunk，提升浏览器缓存命中率
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (
@@ -65,6 +68,7 @@ export default defineConfig({
       },
     },
   },
+  // 本地开发服务器配置：将 /api 与 /ws 代理至本地后端（127.0.0.1:3001）
   server: {
     port: 5173,
     proxy: {

@@ -1,5 +1,7 @@
+# 编辑器基础格式规范（以当前仓库根目录为顶层配置）
 root = true
 
+# 默认规则：UTF-8 编码、LF 换行、2 空格缩进、文件末尾保留空行并清除行尾空格
 [*]
 charset = utf-8
 end_of_line = lf
@@ -8,5 +10,6 @@ indent_size = 2
 insert_final_newline = true
 trim_trailing_whitespace = true
 
+# Markdown 文件保留行尾空格（避免破坏双空格软换行语法）
 [*.md]
 trim_trailing_whitespace = false
