@@ -1768,7 +1768,7 @@ export function TokenImportCenterDialog({
         {mode === "wxqrcode" && (
           <div className="space-y-4">
             <Alert tone="info">
-              微信直连扫码会自动保存并关联对应角色的登录 BIN，支持同区最多 3 个分号独立展示与导入。仅当服务端启用微信直连且重新扫码提交已核验身份、H5 就绪的同一角色时，才会跳过重复建角并同步更新其加密游戏凭证（保留原角色编号、自定义名称、任务设置与资源基线，同时补存缺失 BIN）；外部代理或未核验路径仅跳过重复建角而不会更新凭证。仅打开二维码、查状态、导 BIN 或切服不会触发凭证更新。
+              微信直连扫码会自动保存并关联对应角色的登录 BIN，支持同区最多 3 个分号独立展示与导入。凭证到期前或过期后重新扫码提交同一已核验且 H5 就绪的角色，将直接覆盖更新其加密游戏凭证、战力/头像与对应扫码 BIN（保留原名称、任务设置与资源基线，手动上传的 BIN 会保留；仅打开二维码、导 BIN 或切服不触发覆盖）。
             </Alert>
             <div className="flex flex-col items-center gap-3 rounded-[14px] bg-[var(--surface-fill)]/60 p-6 text-center">
               {scanSession && scanStatus === "pending" ? (

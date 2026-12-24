@@ -11,7 +11,10 @@ import { commands, type CommandName } from "@xyzw/protocol";
 import { account, fixture, key } from "../../test/client.js";
 import { openDatabase } from "../../db/client.js";
 import { resourceBatches } from "../../db/schema/game.js";
-import { newResourceBatch } from "./resourceBatchExecution.js";
+import {
+  executeResourceBatch,
+  newResourceBatch,
+} from "./resourceBatchExecution.js";
 import { interruptAbandonedBatches } from "./resourceBatches.js";
 import { readBatchBalances } from "./resources.js";
 
@@ -997,4 +1000,89 @@ test("ordinary arena preserves avoid conditions and reports no eligible opponent
   assert.equal(done.lines[0]?.unconfirmed, 0);
   assert.equal(items[1007], 6);
   assert.equal(state.writeCount, 0);
+});
+
+test("resource batches apply Monster pacing (2500ms chest / 1112ms arena) and enforce arena level >= 401", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-16T10:00:00+08:00"),
+  });
+  let wood = 30;
+  let tickets = 5;
+  let levelId = 401;
+  let battleSeq = 0;
+  const send: import("./actions.js").Send = async (command, payload) => {
+    switch (command) {
+      case "role_getroleinfo":
+        return {
+          role: {
+            levelId,
+            gold: 0,
+            diamond: 0,
+            items: { 2001: wood, 1007: tickets },
+          },
+        };
+      case "item_openbox":
+        wood -= Number(payload?.number);
+        return { success: true };
+      case "fight_startlevel":
+        return { version: 7 };
+      case "arena_startarea":
+        return { areaArena: { phase: 1 } };
+      case "arena_getareatarget":
+        return { list: [{ roleId: 45 }] };
+      case "fight_startareaarena":
+        tickets--;
+        return { battleId: ++battleSeq };
+      default:
+        throw new Error("Unexpected command: " + command);
+    }
+  };
+  const chestWaits: number[] = [];
+  const chestBatch = newResourceBatch(randomUUID(), randomUUID(), {
+    requestId: randomUUID(),
+    action: { actionId: "chest", itemId: 2001, count: 25 },
+  });
+  const chestReason = await executeResourceBatch(
+    send,
+    chestBatch,
+    () => {},
+    undefined,
+    async (ms) => {
+      chestWaits.push(ms);
+    },
+  );
+  assert.equal(chestReason, null);
+  assert.deepEqual(chestWaits, [2500, 2500]);
+
+  const arenaWaits: number[] = [];
+  const arenaBatch = newResourceBatch(randomUUID(), randomUUID(), {
+    requestId: randomUUID(),
+    action: { actionId: "arena", count: 2 },
+  });
+  const arenaReason = await executeResourceBatch(
+    send,
+    arenaBatch,
+    () => {},
+    undefined,
+    async (ms) => {
+      arenaWaits.push(ms);
+    },
+  );
+  assert.equal(arenaReason, null);
+  assert.deepEqual(arenaWaits, [1112]);
+
+  levelId = 400;
+  const blockedBatch = newResourceBatch(randomUUID(), randomUUID(), {
+    requestId: randomUUID(),
+    action: { actionId: "arena", count: 1 },
+  });
+  const blockedReason = await executeResourceBatch(
+    send,
+    blockedBatch,
+    () => {},
+    undefined,
+    async () => {},
+  );
+  assert.equal(blockedReason, "arena_closed");
 });

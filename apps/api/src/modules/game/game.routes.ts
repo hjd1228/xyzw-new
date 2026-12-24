@@ -52,10 +52,10 @@ import { resourceBatchService } from "./resourceBatches.js";
 import { verifyBatch } from "./resourceBatchExecution.js";
 import { lastResources, sample } from "./resources.js";
 import { action, type Send } from "./actions.js";
+import type { PaceWait } from "./battles.js";
 import { monthlyPeriod, monthlyStatus } from "./monthly.js";
 import { h5RequestConfig, h5Cookie } from "./h5Auth.routes.js";
 import { H5_TTL_SECONDS } from "./h5Runtime.js";
-
 import { currentLineups, readLineupAssets } from "./lineupAssets.js";
 import { previewLineup, stale } from "./lineupReview.js";
 import { applyReviewedLineup } from "./lineupApply.js";
@@ -64,7 +64,7 @@ export function gameRoutes(
   instance: FastifyInstance,
   db: Db,
   tasks: Scheduler,
-  options: { secureCookies?: boolean } = {},
+  options: { secureCookies?: boolean; wait?: PaceWait } = {},
 ) {
   const app = instance.withTypeProvider<ZodTypeProvider>();
   const headers = c.CsrfHeaderSchema.loose(),
@@ -92,9 +92,7 @@ export function gameRoutes(
       reply.raw.off("close", cancel);
     }
   }
-  const batches = resourceBatchService(db, tasks, () =>
-    app.log.error("资源批次终态写入失败"),
-  );
+  const batches = resourceBatchService(db, tasks, () => app.log.error("资源批次终态写入失败"), options.wait);
   app.addHook("onClose", batches.close);
   const applications = createLineupApplications(db);
   const collection = base + "/resource-batches";

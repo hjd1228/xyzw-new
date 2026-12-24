@@ -7,6 +7,7 @@ import { iso } from "../../plugins/auth.js";
 import { conflict, missing } from "../../plugins/errorHandler.js";
 import type { Scheduler } from "../../scheduler/tasks.js";
 import { operationBatch } from "../task-control/operationLogs.js";
+import { defaultPaceWait, type PaceWait } from "./battles.js";
 import {
   executeResourceBatch,
   newResourceBatch,
@@ -49,6 +50,7 @@ export function resourceBatchService(
   db: Db,
   tasks: Scheduler,
   reportFailure: () => void,
+  wait: PaceWait = defaultPaceWait,
 ) {
   const running = new Map<
     string,
@@ -105,6 +107,8 @@ export function resourceBatchService(
               receipts.wrap(send, input.action.actionId),
               batch,
               () => save(batch),
+              controller.signal,
+              wait,
             ),
           controller.signal,
           {

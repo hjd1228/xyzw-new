@@ -110,16 +110,21 @@ export function resolveImportedRolesBinSummary(params: {
   };
 }): ImportedRolesBinSummary {
   const { result, bins } = params;
-  const createdRoleIds = new Set(result.items.map((role) => role.id));
-  const unresolvedCount =
-    Math.max(0, result.skippedCount) +
-    Math.max(0, result.importedCount - createdRoleIds.size);
+  const verifiedRoleIds = new Set(result.items.map((role) => role.id));
+  for (const outcome of result.outcomes ?? []) {
+    verifiedRoleIds.add(outcome.roleId);
+  }
+  const expectedTargets = Math.max(
+    verifiedRoleIds.size,
+    Math.max(0, result.importedCount) + Math.max(0, result.skippedCount)
+  );
+  const unresolvedCount = Math.max(0, expectedTargets - verifiedRoleIds.size);
 
   let linkedMatchedCount = 0;
   let linkedAttentionCount = 0;
   let missingCount = 0;
 
-  for (const roleId of createdRoleIds) {
+  for (const roleId of verifiedRoleIds) {
     const linked = bins.items.filter((bin) => bin.roleId === roleId);
     if (linked.length === 0) {
       missingCount += 1;
@@ -134,11 +139,11 @@ export function resolveImportedRolesBinSummary(params: {
   }
 
   const otherScannedMissingCount = bins.scannedRolesWithoutBin.filter(
-    (item) => !createdRoleIds.has(item.roleId)
+    (item) => !verifiedRoleIds.has(item.roleId)
   ).length;
 
   return {
-    totalTargets: createdRoleIds.size + unresolvedCount,
+    totalTargets: verifiedRoleIds.size + unresolvedCount,
     linkedMatchedCount,
     linkedAttentionCount,
     missingCount,
@@ -191,7 +196,25 @@ export function formatWxImportFeedback(
   const counts = `新增 ${res.importedCount} 个角色，跳过 ${res.skippedCount} 个已有角色`;
 
   let base: string;
-  if (res.skippedCount > 0) {
+  if (!isBinImport && res.outcomes && res.outcomes.length > 0) {
+    const renewedCount = res.outcomes.filter(
+      (item) => item.status === "renewed"
+    ).length;
+    const skippedOnlyCount = res.outcomes.filter(
+      (item) => item.status === "skipped"
+    ).length;
+    if (renewedCount > 0) {
+      const segments = [`新增 ${res.importedCount} 个角色`, `覆盖更新 ${renewedCount} 个已有角色`];
+      if (skippedOnlyCount > 0) {
+        segments.push(`跳过 ${skippedOnlyCount} 个未续期角色`);
+      }
+      base = `${prefix}：${segments.join("，")}（已更新加密游戏凭证与对应扫码 BIN，保留原名称、任务设置与资源基线）`;
+    } else if (skippedOnlyCount > 0) {
+      base = `${prefix}：新增 ${res.importedCount} 个角色，跳过 ${skippedOnlyCount} 个已有角色（未触发凭证覆盖；仅微信直连重扫已核验且 H5 就绪的同身份角色时会覆盖更新）`;
+    } else {
+      base = `${prefix}：${counts}`;
+    }
+  } else if (res.skippedCount > 0) {
     base = isBinImport
       ? `${prefix}：${counts}（已跳过重复建角；已有角色保留原配置并在缺失时补存 BIN，不会更新游戏凭证）`
       : `${prefix}：${counts}（已跳过重复建角；本次响应仅确认新增与跳过数量，仅微信直连重扫已核验且 H5 就绪的同一身份角色时才会同步更新游戏凭证并保留原名称、任务设置与资源基线，外部代理或未核验路径仅跳过重复建角）`;

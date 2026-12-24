@@ -236,7 +236,8 @@ export function FullLineupRestore({
             <details
               key={stage}
               open={
-                stage === "placement" ||
+                stage === "team" ||
+                stage === "battle" ||
                 stage === "growth" ||
                 stage === "research"
               }

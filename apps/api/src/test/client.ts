@@ -44,7 +44,13 @@ export function fixture(
   const source = options.env ?? env();
   const config = readEnv(source);
   const db = options.db ?? openDatabase(config.DB_PATH);
-  const app = buildApp({ deliver, ...options, env: source, db });
+  const app = buildApp({
+    wait: async () => {},
+    deliver,
+    ...options,
+    env: source,
+    db,
+  });
   beforeReady?.(app);
   let address: string | undefined;
   t.after(() => app.close());

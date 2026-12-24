@@ -37,12 +37,8 @@ import {
   readSettings,
   recordLoginConflict,
 } from "../modules/roles/settings.js";
-import {
-  action,
-  apexProgress,
-  push,
-  type Send,
-} from "../modules/game/actions.js";
+import { action, apexProgress, push, type Send } from "../modules/game/actions.js";
+import type { PaceWait } from "../modules/game/battles.js";
 import { daily } from "./daily.js";
 import { operationBatch } from "../modules/task-control/operationLogs.js";
 import type { gameData } from "../config/gameData.js";
@@ -114,6 +110,7 @@ export function createScheduler(
   battlefieldEnabled: boolean,
   definitions: Definitions = automationDefinitions(),
   renew?: DirectRenewal,
+  wait?: PaceWait,
 ) {
   const jobs = new Map<string, Job>();
   async function connectGame(current: Role, battlefield?: BattlefieldTarget) {
@@ -440,7 +437,7 @@ export function createScheduler(
               (message, level) => log(job, message, level),
               assets.answers,
               definitions,
-              readOptions,
+              readOptions, wait,
             );
             await runExtras(db, current, send, definitions, (message, level) =>
               log(job, message, level),

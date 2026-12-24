@@ -26,6 +26,7 @@ import { exchange, type Exchange } from "./modules/roles/remote.js";
 import { settingsRoutes } from "./modules/roles/settings.routes.js";
 import { gameAssetRoutes } from "./modules/game-assets/gameAssets.routes.js";
 import { gameRoutes } from "./modules/game/game.routes.js";
+import type { PaceWait } from "./modules/game/battles.js";
 import { gameOperationRoutes } from "./modules/game/operations/operations.routes.js";
 import { duelSeriesRoutes } from "./modules/game/duelSeries.js";
 import { h5AuthRoutes } from "./modules/game/h5Auth.routes.js";
@@ -56,6 +57,7 @@ export function buildApp(
     exchange?: Exchange;
     wechatTransport?: typeof secureTransport;
     dailyConfigTransport?: typeof secureTransport;
+    wait?: PaceWait;
   } = {},
 ) {
   const env = readEnv(options.env);
@@ -134,6 +136,7 @@ export function buildApp(
         env.GAME_WS_ENDPOINT === "wss://xxz-xyzw.hortorgames.com/agent"
         ? directRenewal(db, env.TOKEN_ENCRYPTION_KEY, adapter, wechat)
         : undefined,
+      options.wait,
     );
     taskRoutes(api, db, tasks, options.dailyConfigTransport);
     shareRoutes(api, db, env.JWT_REFRESH_SECRET);
@@ -143,6 +146,7 @@ export function buildApp(
     duelSeriesRoutes(api, db, tasks, auth);
     gameRoutes(api, db, tasks, {
       secureCookies: env.NODE_ENV === "production",
+      wait: options.wait,
     });
     api.get(
       "/api/v1/game/h5/features",

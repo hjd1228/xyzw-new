@@ -205,7 +205,13 @@ test("one full lineup confirmation restores a collected legacy slot and is scope
   assert.deepEqual(await a.call(path, 200, input), result);
   await a.call(path, 409, { ...input, requestId: randomUUID() });
   await a.call(path, 409, { ...input, previewHash: "f".repeat(64) });
-  assert.equal(result.stages[0]?.writes, 2);
+  assert.deepEqual(
+    result.stages.map((s) => [s.stage, s.writes]),
+    [
+      ["team", 1],
+      ["battle", 1],
+    ],
+  );
   await b.call(receipt, 404, undefined, "GET");
 });
 
@@ -325,8 +331,8 @@ test("full restoration verifies live growth, technology, crystals and skill swap
   const result = await run(await prepare());
   assert.equal(result.status, "applied", JSON.stringify(result));
   assert.deepEqual(writes, [
-    "hero_batchsetlevel",
     "legion_research",
+    "hero_batchsetlevel",
     "trump_change",
     "pearl_exchangeskill",
   ]);
@@ -417,4 +423,94 @@ test("peach sparring verifies the stored opponent roster before sending battles"
   assert.deepEqual(battles, []);
   assert.equal((await run([2, 3])).status, "completed");
   assert.deepEqual(battles, [2, 3]);
+});
+
+test("full lineup unloads current toy with weaponId=0 before equipping target and runs toy before battle", async (t) => {
+  let active = 1;
+  let hero = 101;
+  let lordWeaponId = 8;
+  const writes: Array<[string, Record<string, unknown> | undefined]> = [];
+  const client = fixture(t, undefined, {
+    adapter: {
+      ...createStubProtocolAdapter(),
+      getStatus: () => "disconnected",
+      async sendCommand(_, { command, payload }) {
+        let data: unknown = { success: true };
+        if (command === "presetteam_getinfo") {
+          data = {
+            presetTeamInfo: {
+              useTeamId: active,
+              presetTeamInfo: {
+                1: { teamInfo: { 0: { id: 102 } }, weapon: { weaponId: 8 } },
+                2: {
+                  teamInfo: { 0: { id: hero } },
+                  weapon: { weaponId: lordWeaponId },
+                },
+              },
+            },
+          };
+        } else if (command === "role_getroleinfo") {
+          data = {
+            role: {
+              heroes: { 101: {}, 102: {} },
+              lordWeaponId,
+              lordWeapon: { 8: { weaponId: 8 }, 9: { weaponId: 9 } },
+            },
+          };
+        } else if (command === "presetteam_saveteam") {
+          writes.push([command, payload]);
+          active = Number(payload?.teamId);
+        } else if (command === "lordweapon_changedefaultweapon") {
+          writes.push([command, payload]);
+          lordWeaponId = Number(payload?.weaponId);
+        } else if (command === "hero_gointobattle") {
+          writes.push([command, payload]);
+          hero = Number(payload?.heroId);
+        } else {
+          throw new Error(command);
+        }
+        return { ok: true, command, data };
+      },
+    },
+  });
+  const a = await client();
+  await a.call("register", 200, account());
+  const role = c.RoleSummarySchema.parse(
+    await a.call("/roles", 200, { name: "ToyOrder", server: "1", rawToken: key() }),
+  );
+  const base = "/game/roles/" + role.id + "/lineups";
+  lordWeaponId = 9;
+  const saved = c.CloudLineupSchema.parse(
+    await a.call(base, 200, { teamId: 2, name: "玩具顺序", scenario: "推图" }),
+  );
+  lordWeaponId = 8;
+  hero = 102;
+  const path = base + "/" + saved.id + "/restore";
+  const preview = c.FullLineupPreviewSchema.parse(
+    await a.call(path + "/preview", 200, { expectedUpdatedAt: saved.updatedAt }),
+  );
+  assert.deepEqual(
+    preview.stages.map((s) => s.stage),
+    ["team", "toy", "battle"],
+  );
+  const requestId = randomUUID();
+  await a.call(path, 200, {
+    requestId,
+    previewHash: preview.previewHash,
+    updatedAt: preview.updatedAt,
+  });
+  const result = await until(
+    async () =>
+      c.FullLineupReceiptSchema.parse(
+        await a.call(base + "/restores/" + requestId, 200, undefined, "GET"),
+      ),
+    (r) => r.status !== "running",
+  );
+  assert.equal(result.status, "applied", result.message ?? "");
+  assert.deepEqual(writes, [
+    ["presetteam_saveteam", { teamId: 2 }],
+    ["lordweapon_changedefaultweapon", { weaponId: 0 }],
+    ["lordweapon_changedefaultweapon", { weaponId: 9 }],
+    ["hero_gointobattle", { heroId: 101, slot: 0 }],
+  ]);
 });

@@ -164,6 +164,9 @@ export async function saltMap(send: Send, enter: EnterBattlefield) {
     })
     .parse(await send("legion_getbattlefield"));
   if (!info) return { saltMap: null };
+  // Align with Monster battlefield snapshot order: resolve current club info on
+  // the main channel before switching to the battlefield channel.
+  await send("legion_getinfo").catch(() => null);
   await enter(info);
   const snapshot = await send("war_getbattlefieldinfo", {
     battlefieldId: info.battlefieldId,

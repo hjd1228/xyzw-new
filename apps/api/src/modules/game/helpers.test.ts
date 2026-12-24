@@ -13,6 +13,7 @@ import { recruitWeek } from "./recruitWeek.js";
 
 test("battlefield map summarises clubs, ignores private fields and closes the channel", async (t) => {
   let entered = false;
+  const trace: string[] = [];
   const adapter: GameProtocolAdapter = {
     ...createStubProtocolAdapter(),
     getStatus: () => "disconnected",
@@ -24,12 +25,17 @@ test("battlefield map summarises clubs, ignores private fields and closes the ch
     },
     async sendCommand(_, req) {
       const { command } = req;
+      trace.push(command);
       if (command === "legion_getbattlefield")
         return {
           command,
           ok: true,
           data: { info: { sid: 1, battlefieldId: "field" } },
         };
+      if (command === "legion_getinfo") {
+        assert.equal(entered, false);
+        return { command, ok: true, data: { legion: { id: 7, name: "A" } } };
+      }
       assert.ok(entered);
       if (command === "war_enterbattlefield")
         return { ok: true, command, data: {} };
@@ -73,6 +79,12 @@ test("battlefield map summarises clubs, ignores private fields and closes the ch
     );
     assert.equal(entered, false);
     if (enabled) {
+      assert.deepEqual(trace.slice(-4), [
+        "legion_getbattlefield",
+        "legion_getinfo",
+        "war_enterbattlefield",
+        "war_getbattlefieldinfo",
+      ]);
       const { saltMap } = c.ActionResponseSchema.parse(data);
       assert.equal(saltMap?.clubs[0]?.score, 15);
       assert.equal(saltMap?.clubs[0]?.online, 1);

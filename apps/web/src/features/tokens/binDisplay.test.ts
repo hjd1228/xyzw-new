@@ -468,3 +468,85 @@ test("formatBinSourceLabel and formatBinIdentityStatusMeta format BE-04 BIN meta
   });
   assert.equal(formatBinIdentityStatusMeta(undefined), null);
 });
+
+test("formatWxImportFeedback and resolveImportedRolesBinSummary use server outcomes to confirm direct rescan renewal and BIN linkage", () => {
+  const directBin = makeBin({
+    id: BIN_2,
+    roleId: ROLE_DIRECT_1,
+    roleName: "1001服-咸鱼大王",
+    fileRoleId: "440462810",
+    identityStatus: "matched",
+  });
+
+  const renewedRes = {
+    importedCount: 0,
+    skippedCount: 1,
+    items: [],
+    outcomes: [
+      {
+        candidateId: "440462810",
+        roleId: ROLE_DIRECT_1,
+        status: "renewed" as const,
+      },
+    ],
+  };
+
+  const renewedSummary = resolveImportedRolesBinSummary({
+    result: renewedRes,
+    bins: { items: [directBin], scannedRolesWithoutBin: [] },
+  });
+  assert.deepEqual(renewedSummary, {
+    totalTargets: 1,
+    linkedMatchedCount: 1,
+    linkedAttentionCount: 0,
+    missingCount: 0,
+    unresolvedCount: 0,
+    otherScannedMissingCount: 0,
+  });
+
+  const renewedMsg = formatWxImportFeedback(renewedRes, {
+    source: "wx_scan",
+    binSummary: renewedSummary,
+  });
+  assert.match(renewedMsg, /新增 0 个角色，覆盖更新 1 个已有角色/);
+  assert.match(renewedMsg, /已更新加密游戏凭证与对应扫码 BIN/);
+  assert.match(renewedMsg, /已在「BIN 仓库」查到本次 1 个角色的已关联登录 BIN（身份已核实）/);
+  assert.doesNotMatch(renewedMsg, /未能确认本次涉及角色的 BIN 关联状态/);
+  assert.equal(
+    resolveWxImportFeedbackTone({ source: "wx_scan", binSummary: renewedSummary }),
+    "ok"
+  );
+
+  // Proxy / non-renewed outcome reports skipped accurately without claiming credential renewal
+  const skippedOutcomeRes = {
+    importedCount: 0,
+    skippedCount: 1,
+    items: [],
+    outcomes: [
+      {
+        candidateId: "a",
+        roleId: ROLE_PROXY_1,
+        status: "skipped" as const,
+      },
+    ],
+  };
+  const skippedOutcomeSummary = resolveImportedRolesBinSummary({
+    result: skippedOutcomeRes,
+    bins: { items: [], scannedRolesWithoutBin: [] },
+  });
+  assert.deepEqual(skippedOutcomeSummary, {
+    totalTargets: 1,
+    linkedMatchedCount: 0,
+    linkedAttentionCount: 0,
+    missingCount: 1,
+    unresolvedCount: 0,
+    otherScannedMissingCount: 0,
+  });
+  const skippedOutcomeMsg = formatWxImportFeedback(skippedOutcomeRes, {
+    source: "wx_scan",
+    binSummary: skippedOutcomeSummary,
+  });
+  assert.match(skippedOutcomeMsg, /跳过 1 个已有角色（未触发凭证覆盖/);
+  assert.match(skippedOutcomeMsg, /1 个角色暂无关联 BIN/);
+  assert.doesNotMatch(skippedOutcomeMsg, /覆盖更新 \d+ 个/);
+});

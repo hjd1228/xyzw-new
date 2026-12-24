@@ -8,6 +8,7 @@ import { ne } from "drizzle-orm";
 import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
 import { formation } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
+import type { PaceWait } from "../modules/game/battles.js";
 import type { Db } from "../db/client.js";
 import { dailyActions } from "../db/schema/game.js";
 import { gameDate, runScheduledResource, type Send } from "../modules/game/actions.js";
@@ -79,6 +80,7 @@ export async function daily(
   answers: ReadonlyMap<string, number> = new Map(),
   definitions: Definitions = automationDefinitions(),
   options: ReadOptions = () => ({}),
+  wait?: PaceWait,
 ) {
   const initial = await send("role_getroleinfo");
   const data = z.object({ role: state.optional() }).parse(initial ?? {}).role;
@@ -217,6 +219,7 @@ export async function daily(
           return send(cmd, payload);
         },
         { actionId: "chest", itemId, count: remaining(7, 3) },
+        wait,
       );
     },
     remaining(7, 3) > 0,
@@ -242,6 +245,7 @@ export async function daily(
             return send(cmd, payload);
           },
           { actionId: "recruit", count },
+          wait,
         );
     },
     remaining(4, Number(v["daily.recruitTimes"])) > 0,
@@ -262,6 +266,7 @@ export async function daily(
             return send(cmd, payload);
           },
           { actionId: "arena", count: 1 },
+          wait,
         ),
       ),
     remaining(13, 1) > 0 && monthlyPeriod().arenaOpen,
@@ -282,6 +287,7 @@ export async function daily(
           return send(cmd, payload);
         },
         { actionId: "fish", type: 1, count: 1 },
+        wait,
       ),
     !!current && !v["living.normalFishMonthly"],
   );
@@ -295,6 +301,7 @@ export async function daily(
           enabled: () => settings()["living.normalFishMonthly"],
           reserve: () => reserve("living.normalFishMonthly"),
         },
+        wait,
       );
       log(
         "月度钓鱼已确认 " +
@@ -550,7 +557,7 @@ export async function daily(
         }
       };
       try {
-        await weirdTower(send, settings, formation, step);
+        await weirdTower(send, settings, formation, step, { wait });
         await step("dungeon.weirdTowerPass", async (confirm) =>
           current
             ? claimTowerPass(

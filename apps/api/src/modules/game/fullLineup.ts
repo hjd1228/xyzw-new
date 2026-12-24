@@ -15,15 +15,28 @@ import {
 import { research } from "./operations/research.js";
 
 const stageOrder: c.FullLineupStage[] = [
-  "placement",
+  "team",
+  "research",
+  "pearl_unload",
+  "enchant_unload",
+  "toy",
   "equipment",
   "growth",
-  "research",
-  "faces",
-  "enchants",
-  "pearls",
-  "artifacts",
+  "battle",
+  "quench",
+  "enchant_restore",
+  "trump",
+  "artifact",
+  "pearl_restore",
 ];
+const postBattleStages = new Set<c.FullLineupStage>([
+  "battle",
+  "quench",
+  "enchant_restore",
+  "trump",
+  "artifact",
+  "pearl_restore",
+]);
 const changed = (message: string): never => {
   throw stale(message);
 };
@@ -55,11 +68,12 @@ export function fullLineupPreview(target: Target, obs: LineupObservation) {
   const goals = new Map<c.FullLineupStage, string[]>();
   const add = (stage: c.FullLineupStage, value: string) =>
     goals.set(stage, [...(goals.get(stage) ?? []), value]);
+  add("team", `切换至 ${slot.teamId} 号卡槽`);
+  if (saved.toyId) add("toy", "切换玩具至 " + saved.toyId);
   add(
-    "placement",
-    `${slot.teamId} 号槽 · ${saved.heroes.map((h) => h.heroId + "@" + h.position).join("、")}`,
+    "battle",
+    `${slot.teamId} 号槽站位 · ${saved.heroes.map((h) => h.heroId + "@" + h.position).join("、")}`,
   );
-  if (saved.toyId) add("artifacts", "使用玩具 " + saved.toyId);
   for (const h of saved.heroes) {
     if (h.gearFingerprint)
       add("equipment", `恢复 ${h.heroId} 的装备归属，必要时与源武将互换`);
@@ -68,19 +82,25 @@ export function fullLineupPreview(target: Target, obs: LineupObservation) {
         "growth",
         `${h.heroId} → ${h.growth.level} 级 / ${h.growth.order} 阶；降阶可能下阵重生`,
       );
-    if (h.crystal || h.quench)
-      add("faces", `恢复 ${h.heroId} 已记录的水晶或洗练面`);
-    if (h.blessings)
-      add("enchants", `恢复 ${h.heroId} 的 ${h.blessings.length} 条赐福关系`);
-    if (h.pearls?.skillId !== undefined)
-      add(
-        "pearls",
-        `鱼珠 ${h.pearls.id} → 技能 ${h.pearls.skillId}，可消耗已拥有技能`,
-      );
+    if (h.quench) add("quench", `恢复 ${h.heroId} 已记录的装备洗练面`);
+    if (h.crystal) add("trump", `恢复 ${h.heroId} 已记录的水晶面`);
+    if (h.blessings) {
+      add("enchant_unload", `清理 ${h.heroId} 冲突赐福`);
+      add("enchant_restore", `恢复 ${h.heroId} 的 ${h.blessings.length} 条赐福关系`);
+    }
+    if (h.pearls?.skillId !== undefined) {
+      if (h.pearls.skillId === 0)
+        add("pearl_unload", `清空鱼珠 ${h.pearls.id} 的技能`);
+      else
+        add(
+          "pearl_restore",
+          `鱼珠 ${h.pearls.id} → 技能 ${h.pearls.skillId}，可消耗已拥有技能`,
+        );
+    }
     const loadout = selection(h);
     if (loadout)
       add(
-        "artifacts",
+        "artifact",
         `${h.heroId} → 鱼灵 ${loadout.fish ?? "空"} / 鱼珠 ${loadout.pearlId ?? "空"}`,
       );
   }
@@ -153,7 +173,17 @@ function nextMove(
   const saved = target.snapshot;
   const slot = slotOf(target, obs);
   const actor = obs.actor;
-  if (!actor && ["equipment", "growth", "pearls", "enchants"].includes(stage))
+  if (
+    !actor &&
+    [
+      "equipment",
+      "growth",
+      "pearl_unload",
+      "pearl_restore",
+      "enchant_unload",
+      "enchant_restore",
+    ].includes(stage)
+  )
     throw stale("缺少核实角色身份或资产的资料，无法继续恢复");
   if (stage === "research" && saved.clubTech) {
     if (!slot.clubTech) throw stale("未取得当前俱乐部科技");
@@ -180,17 +210,52 @@ function nextMove(
           mode: saved.clubTech[id] === config.researchMaxLevel ? "max" : "one",
         });
   }
-  if (stage === "artifacts" && saved.toyId && slot.toyId !== saved.toyId) {
+  if (stage === "toy" && saved.toyId && slot.toyId !== saved.toyId) {
     if (
       !Object.values(obs.role?.lordWeapon ?? {}).some(
         (w) => w.weaponId === saved.toyId,
       )
     )
       throw stale("目标玩具尚未解锁");
+    if (slot.toyId && slot.toyId > 0) return { kind: "toy", weaponId: 0 };
     return { kind: "toy", weaponId: saved.toyId };
   }
   for (const h of saved.heroes) {
     const live = slot.heroes.find((row) => row.heroId === h.heroId);
+    if (stage === "pearl_unload" && h.pearls?.skillId === 0 && actor) {
+      const current = pearlOf(actor, h.pearls.id);
+      if (current.skillId !== 0)
+        return op({ kind: "pearl.unloadSkill", pearlId: h.pearls.id });
+    }
+    if (stage === "enchant_unload" && h.blessings) {
+      const current = obs.gear?.blessings.get(h.heroId);
+      if (!current) throw stale("当前赐福关系不完整");
+      const extra = current.find(
+        (row) => !h.blessings!.some((w) => isDeepStrictEqual(w, row)),
+      );
+      if (extra)
+        return op({
+          kind: "equipment.cancelEnchant",
+          heroId: extra.sourceHeroId,
+          part: extra.part,
+          face: extra.face,
+        });
+      const missing = h.blessings.find(
+        (w) => !current.some((row) => isDeepStrictEqual(row, w)),
+      );
+      if (missing) {
+        const occupied = [...obs.gear!.blessings.values()].some((list) =>
+          list.some((row) => isDeepStrictEqual(row, missing)),
+        );
+        if (occupied)
+          return op({
+            kind: "equipment.cancelEnchant",
+            heroId: missing.sourceHeroId,
+            part: missing.part,
+            face: missing.face,
+          });
+      }
+    }
     if (stage === "equipment" && h.gearFingerprint) {
       if (obs.gear?.fingerprints.get(h.heroId) === h.gearFingerprint) continue;
       const matches = [...(obs.gear?.fingerprints ?? [])].filter(
@@ -211,8 +276,6 @@ function nextMove(
           return { kind: "bench", heroId: h.heroId, position: live.position };
         return op({ kind: "hero.rebirth", heroId: h.heroId });
       }
-      if (!live)
-        return { kind: "deploy", heroId: h.heroId, position: h.position };
       if (current.level !== desired.level)
         return op({
           kind: "hero.setLevels",
@@ -221,17 +284,7 @@ function nextMove(
       if (current.order < desired.order)
         return op({ kind: "hero.upgradeOrder", heroId: h.heroId });
     }
-    if (stage === "faces") {
-      if (h.crystal && !isDeepStrictEqual(h.crystal, live?.crystal)) {
-        if (
-          !saved.crystalIdentity ||
-          !isDeepStrictEqual(saved.crystalIdentity, slot.crystalIdentity) ||
-          live?.crystal?.reserveId !== h.crystal.activeId ||
-          live.crystal.activeId !== h.crystal.reserveId
-        )
-          throw stale("水晶双面与快照不匹配");
-        return op({ kind: "crystal.switch", heroId: h.heroId });
-      }
+    if (stage === "quench") {
       for (const part of [1, 2, 3, 4] as const) {
         const wanted = h.quench?.[part],
           current = live?.quench?.[part];
@@ -245,7 +298,7 @@ function nextMove(
         return op({ kind: "equipment.switchQuench", heroId: h.heroId, part });
       }
     }
-    if (stage === "enchants" && h.blessings) {
+    if (stage === "enchant_restore" && h.blessings) {
       const current = obs.gear?.blessings.get(h.heroId);
       if (!current) throw stale("当前赐福关系不完整");
       const extra = current.find(
@@ -281,7 +334,19 @@ function nextMove(
         });
       }
     }
-    if (stage === "pearls" && h.pearls?.skillId !== undefined && actor) {
+    if (stage === "trump") {
+      if (h.crystal && !isDeepStrictEqual(h.crystal, live?.crystal)) {
+        if (
+          !saved.crystalIdentity ||
+          !isDeepStrictEqual(saved.crystalIdentity, slot.crystalIdentity) ||
+          live?.crystal?.reserveId !== h.crystal.activeId ||
+          live.crystal.activeId !== h.crystal.reserveId
+        )
+          throw stale("水晶双面与快照不匹配");
+        return op({ kind: "crystal.switch", heroId: h.heroId });
+      }
+    }
+    if (stage === "pearl_restore" && h.pearls?.skillId !== undefined && actor) {
       const wanted = h.pearls;
       const current = pearlOf(actor, wanted.id);
       if (current.skillId === wanted.skillId) continue;
@@ -309,7 +374,7 @@ function nextMove(
             skillId: wanted.skillId,
           });
     }
-    if (stage === "artifacts") {
+    if (stage === "artifact") {
       const wanted = selection(h);
       if (!wanted) continue;
       const actual =
@@ -382,7 +447,16 @@ export async function runFullLineup(
   const saved = target.snapshot;
   for (const stage of stages) {
     progress(stage, null);
-    if (stage === "placement") {
+    if (stage === "team") {
+      if (obs.state.active !== saved.teamId) {
+        progress(stage, "切换卡槽");
+        await send("presetteam_saveteam", { teamId: saved.teamId });
+        obs = await readLineupAssets(send);
+        if (obs.state.active !== saved.teamId)
+          throw stale("未确认目标卡槽切换，已停止后续恢复");
+        progress(stage, null);
+      }
+    } else if (stage === "battle") {
       const slot = slotOf(target, obs);
       const plan: c.LineupStep[] = [];
       await applyLineup(send, saved, slot, obs.state.active, {
@@ -421,7 +495,7 @@ export async function runFullLineup(
       for (;;) {
         if (
           obs.state.active !== saved.teamId ||
-          (stage !== "growth" && !same(slotOf(target, obs), saved))
+          (postBattleStages.has(stage) && !same(slotOf(target, obs), saved))
         )
           throw stale("当前卡槽或站位已变化");
         const move = nextMove(stage, target, obs, tech);
@@ -441,12 +515,15 @@ export async function runFullLineup(
         const label =
           move.kind === "operation"
             ? c.gameOperationCatalog[move.op.kind][0]
-            : {
-                toy: "装配玩具",
-                fish: "装配鱼灵与鱼珠",
-                bench: "临时下阵",
-                deploy: "恢复站位",
-              }[move.kind];
+            : move.kind === "toy"
+              ? move.weaponId === 0
+                ? "卸载当前玩具"
+                : "装配玩具"
+              : {
+                  fish: "装配鱼灵与鱼珠",
+                  bench: "临时下阵",
+                  deploy: "恢复站位",
+                }[move.kind];
         progress(stage, label);
         if (move.kind === "operation") await apply(move.op);
         else {
@@ -476,7 +553,10 @@ export async function runFullLineup(
         const current = slotOf(target, obs);
         if (
           obs.state.active !== saved.teamId ||
-          (move.kind === "toy" && current.toyId !== move.weaponId) ||
+          (move.kind === "toy" &&
+            (move.weaponId === 0
+              ? (current.toyId ?? 0) !== 0
+              : current.toyId !== move.weaponId)) ||
           (move.kind === "fish" &&
             (!obs.holders.get(move.itemId)?.includes(move.heroId) ||
               (current.heroes.find((h) => h.heroId === move.heroId)?.pearls
@@ -498,7 +578,10 @@ export async function runFullLineup(
     !same(slotOf(target, obs), saved) ||
     obs.state.active !== saved.teamId ||
     stages.some(
-      (stage) => stage !== "placement" && nextMove(stage, target, obs, tech),
+      (stage) =>
+        stage !== "team" &&
+        stage !== "battle" &&
+        nextMove(stage, target, obs, tech),
     )
   )
     throw stale("最终游戏状态与阵容快照不符");

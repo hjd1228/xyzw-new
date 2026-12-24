@@ -12,7 +12,16 @@ import {
   type Send,
 } from "./actions.js";
 import { formation, FormationUnconfirmed } from "./formation.js";
-import { arenaSession } from "./battles.js";
+import {
+  ARENA_HELPER_PACE_MS,
+  arenaLevelAllowed,
+  arenaSession,
+  defaultPaceWait,
+  MONTHLY_ARENA_PACE_MS,
+  MONTHLY_FISH_PACE_MS,
+  RESOURCE_CONSUME_PACE_MS,
+  type PaceWait,
+} from "./battles.js";
 import { monthlyPeriod, readFishingProgress, readProgress } from "./monthly.js";
 import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
 import { shanghaiDay } from "./reports.js";
@@ -91,6 +100,8 @@ export async function executeResourceBatch(
   send: Send,
   batch: ResourceBatch,
   persist: () => void,
+  signal?: AbortSignal,
+  wait: PaceWait = defaultPaceWait,
 ): Promise<ResourceBatchReason | null> {
   const { action } = batch;
   const monthly = action.actionId === "monthly.fill";
@@ -110,6 +121,7 @@ export async function executeResourceBatch(
       value: readBatchBalances(role, [line.key])[0]!.value,
       free:
         line.key === "normal-fishing-rod" ? freeFishingRemaining(role) : null,
+      arenaLevelOk: arenaLevelAllowed(role),
     };
   }
   const prepareArena = arenaSession(send, () => check(true));
@@ -206,6 +218,19 @@ export async function executeResourceBatch(
       line.unconfirmed = 0;
       persist();
       if (failed) throw new Halt("upstream_error");
+      if (line.remaining) {
+        check(arena);
+        const paceMs = arena
+          ? monthly
+            ? MONTHLY_ARENA_PACE_MS
+            : ARENA_HELPER_PACE_MS
+          : free
+            ? 0
+            : monthly
+              ? MONTHLY_FISH_PACE_MS
+              : RESOURCE_CONSUME_PACE_MS;
+        if (paceMs > 0) await wait(paceMs, signal);
+      }
     }
   }
   try {
@@ -240,6 +265,7 @@ export async function executeResourceBatch(
       }
       persist();
       check(arena);
+      if (arena && !initial.arenaLevelOk) throw new Halt("arena_closed");
       if (arena && line.balance < 1) throw new Halt("insufficient_balance");
       if (arena && action.actionId === "monthly.fill" && action.teamId)
         await formation(

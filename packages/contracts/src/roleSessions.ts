@@ -79,25 +79,35 @@ export const DuelSeriesLookupSchema = z.strictObject({
 export type DuelSeries = z.infer<typeof DuelSeriesSchema>;
 
 export const FullLineupStageSchema = z.enum([
-  "placement",
+  "team",
+  "research",
+  "pearl_unload",
+  "enchant_unload",
+  "toy",
   "equipment",
   "growth",
-  "research",
-  "artifacts",
-  "faces",
-  "enchants",
-  "pearls",
+  "battle",
+  "quench",
+  "enchant_restore",
+  "trump",
+  "artifact",
+  "pearl_restore",
 ]);
 export type FullLineupStage = z.infer<typeof FullLineupStageSchema>;
 export const fullLineupStageLabels: Record<FullLineupStage, string> = {
-  placement: "卡槽与站位",
+  team: "卡槽切换",
+  research: "俱乐部科技",
+  pearl_unload: "鱼珠清空",
+  enchant_unload: "赐福卸载",
+  toy: "玩具切换",
   equipment: "装备归属",
   growth: "武将成长",
-  research: "俱乐部科技",
-  artifacts: "玩具与鱼灵装配",
-  faces: "洗练与水晶",
-  enchants: "装备赐福",
-  pearls: "鱼珠技能",
+  battle: "站位恢复",
+  quench: "洗练面恢复",
+  enchant_restore: "赐福恢复",
+  trump: "水晶面恢复",
+  artifact: "鱼灵装卸",
+  pearl_restore: "鱼珠技能恢复",
 };
 export const FullLineupPreviewSchema = z.strictObject({
   roleId: z.uuid(),
@@ -111,7 +121,7 @@ export const FullLineupPreviewSchema = z.strictObject({
         targets: z.array(z.string().min(1).max(160)).max(256),
       }),
     )
-    .max(8),
+    .max(13),
   notes: z.array(z.string().min(1).max(180)).max(12),
 });
 export const ConfirmFullLineupSchema = FullLineupPreviewSchema.pick({
@@ -132,7 +142,7 @@ export const FullLineupReceiptSchema = z.strictObject({
         writes: z.int().nonnegative(),
       }),
     )
-    .max(8),
+    .max(13),
   pending: z.string().max(160).nullable(),
   message: z.string().max(180).nullable(),
 });

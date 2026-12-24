@@ -59,27 +59,52 @@ const request = {
   arena: 240,
   teamId: 4,
 } as const;
-test("month length, batch caps and arena lineup restoration", async (t) => {
+const noWait = async () => {};
+test("month length, batch caps, Monster pacing and arena lineup restoration", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],
     now: Date.parse("2028-02-29T06:00:00+08:00"),
   });
   const { state, calls, send } = setup();
+  const waits: number[] = [];
   assert.deepEqual(monthlyPeriod(), {
     day: 29,
     days: 29,
     date: "2028-02-29",
     arenaOpen: true,
   });
-  const result = await fillMonthly(send, request);
+  const result = await fillMonthly(send, request, undefined, async (ms) => {
+    waits.push(ms);
+  });
   assert.deepEqual(result.completed, { fish: 18, arena: 2 });
+  assert.deepEqual(waits, [700, 1000]);
   assert.equal(result.stoppedReason, undefined);
   assert.equal(state.active, 2);
   assert.equal(calls.filter((c) => c === "presetteam_saveteam").length, 2);
   assert.equal(calls.filter((c) => c === "artifact_lottery").length, 2);
   calls.length = 0;
-  await fillMonthly(send, request);
+  await fillMonthly(send, request, undefined, noWait);
   assert.deepEqual(calls, ["activity_get"]);
+});
+test("monthly arena enforces level >= 401 gate before entering arena", async (t) => {
+  t.mock.timers.enable({
+    apis: ["Date"],
+    now: Date.parse("2026-12-14T12:00:00+08:00"),
+  });
+  const { calls, send } = setup();
+  const result = await fillMonthly(
+    async (cmd, payload) => {
+      if (cmd === "role_getroleinfo") {
+        return { role: { levelId: 400, items: { 1011: 0, 1007: 5 }, gold: 0, diamond: 0 } };
+      }
+      return send(cmd, payload);
+    },
+    { ...request, fish: 0 },
+    undefined,
+    noWait,
+  );
+  assert.equal(result.stoppedReason, "arena_closed");
+  assert.equal(calls.includes("arena_startarea"), false);
 });
 test("partial progress is reported once without resending or switching teams", async (t) => {
   t.mock.timers.enable({
@@ -172,7 +197,12 @@ test("monthly fishing combines zero-cost singles and paid inventory, then stops 
     fish += n;
     return {};
   };
-  const result = await fillMonthly(send, { ...request, fish: 14, arena: 0 });
+  const result = await fillMonthly(
+    send,
+    { ...request, fish: 14, arena: 0 },
+    undefined,
+    noWait,
+  );
   assert.deepEqual(groups, [1, 1, 10, 2]);
   assert.equal(result.completed.fish, 12);
   assert.equal(result.stoppedReason, "balance_mismatch");

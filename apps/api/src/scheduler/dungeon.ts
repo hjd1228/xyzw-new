@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { parseBattleId } from "@xyzw/protocol";
 import type { RoleSettingValues } from "@xyzw/contracts";
@@ -133,8 +134,38 @@ const tower = z.object({
     towerId: z.int().nonnegative(),
     energy: z.int().nonnegative().optional(),
     rewardTowerId: z.int().nonnegative().optional(),
+    taskMap: z.record(z.string(), z.unknown()).optional(),
+    taskClaimMap: z.record(z.string(), z.unknown()).optional(),
   }),
 });
+const TOWER_DAILY_TARGETS = [
+  [1, 3],
+  [2, 6],
+  [3, 10],
+] as const;
+function claimableDailyTasks(state: z.infer<typeof tower>["evoTower"]) {
+  if (!state.taskMap) return [] as Array<1 | 2 | 3>;
+  const dayKey = Object.keys(state.taskMap)
+    .filter((k) => /^\d{6,}$/.test(k))
+    .sort()
+    .at(-1);
+  if (!dayKey) return [];
+  const rawProgress = state.taskMap[dayKey];
+  const rawClaimed = state.taskClaimMap?.[dayKey];
+  const progress =
+    rawProgress && typeof rawProgress === "object"
+      ? (rawProgress as Record<string, unknown>)
+      : {};
+  const claimed =
+    rawClaimed && typeof rawClaimed === "object"
+      ? (rawClaimed as Record<string, unknown>)
+      : {};
+  return TOWER_DAILY_TARGETS.filter(
+    ([id, target]) =>
+      Number(progress[String(id)] ?? 0) >= target &&
+      Number(claimed[String(id)] ?? 0) <= 0,
+  ).map(([id]) => id);
+}
 export const weirdTowerSteps = {
   "dungeon.weirdTowerBox": "章节宝箱",
   "dungeon.weirdTowerClimb": "爬塔",
@@ -160,7 +191,9 @@ export async function weirdTower(
   settings: Settings,
   formation: Formation,
   step: TowerStepRunner,
+  options: { wait?: (ms: number) => Promise<void> } = {},
 ) {
+  const wait = options.wait ?? ((ms: number) => delay(ms));
   const day = shanghaiDay();
   const active = () =>
     settings()["dungeon.weirdTowerEnable"] && shanghaiDay() === day;
@@ -171,17 +204,33 @@ export async function weirdTower(
   const collect = () =>
     step("dungeon.weirdTowerBox", async (confirm) => {
       const state = await observe();
+      let didClaim = false;
       const cleared = Math.floor(state.towerId / 10);
       const claimed = state.rewardTowerId;
-      if (claimed === undefined) return "宝箱领取进度未知";
-      if (claimed >= cleared) return "没有可领取的章节宝箱";
-      if (!active() || !settings()["dungeon.weirdTowerBox"])
-        return "设置或日期已变化";
-      await send("evotower_claimreward");
-      current = await read();
-      if ((current.rewardTowerId ?? 0) <= claimed)
-        throw new Error("Tower reward not confirmed");
-      confirm();
+      if (claimed !== undefined && claimed < cleared) {
+        if (!active() || !settings()["dungeon.weirdTowerBox"])
+          return "设置或日期已变化";
+        await send("evotower_claimreward");
+        current = await read();
+        if ((current.rewardTowerId ?? 0) <= claimed)
+          throw new Error("Tower reward not confirmed");
+        confirm();
+        didClaim = true;
+      }
+      for (const taskId of claimableDailyTasks(current ?? state)) {
+        if (!active() || !settings()["dungeon.weirdTowerBox"])
+          return "设置或日期已变化";
+        await send("evotower_claimtask", { taskId });
+        current = await read();
+        if (claimableDailyTasks(current).includes(taskId))
+          throw new Error("Tower daily task not confirmed");
+        confirm();
+        didClaim = true;
+      }
+      if (!didClaim) {
+        if (claimed === undefined) return "宝箱领取进度未知";
+        return "没有可领取的章节宝箱";
+      }
     });
   await collect();
   const slot = settings()["dungeon.weirdTowerFormation"];
@@ -206,6 +255,13 @@ export async function weirdTower(
         if (!canClimb()) return;
         await send("evotower_fight", { battleNum: 1, winNum: 1, isSkip: false });
         current = await read();
+        if (
+          current.energy === before.energy &&
+          current.towerId === before.towerId
+        ) {
+          await wait(500);
+          current = await read();
+        }
         if (before.energy === undefined || current.energy !== before.energy - 1)
           throw new Error("Tower energy not confirmed");
         if (current.towerId === before.towerId) {
@@ -220,4 +276,5 @@ export async function weirdTower(
     });
     return reason;
   });
+  await collect();
 }

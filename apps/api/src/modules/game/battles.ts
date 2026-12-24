@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { ArenaAvoid } from "@xyzw/contracts";
 import {
   checkArenaArea,
@@ -7,6 +8,31 @@ import {
   parseOpponent,
 } from "@xyzw/protocol";
 import type { Send } from "./actions.js";
+
+export const RESOURCE_CONSUME_PACE_MS = 2500;
+export const ARENA_HELPER_PACE_MS = 1112;
+export const MONTHLY_FISH_PACE_MS = 700;
+export const MONTHLY_ARENA_PACE_MS = 1000;
+export const ARENA_MIN_LEVEL = 401;
+
+export type PaceWait = (ms: number, signal?: AbortSignal) => Promise<void>;
+export const defaultPaceWait: PaceWait = async (ms, signal) => {
+  if (ms <= 0) return;
+  await delay(ms, undefined, { signal });
+};
+
+export function arenaLevelAllowed(roleData: unknown): boolean {
+  if (!roleData || typeof roleData !== "object") return true;
+  const root = roleData as Record<string, unknown>;
+  const role =
+    root.role && typeof root.role === "object"
+      ? (root.role as Record<string, unknown>)
+      : root;
+  const raw = role.levelId ?? role.currLevel ?? role.level;
+  if (raw === undefined || raw === null) return true;
+  const level = Number(raw);
+  return !Number.isFinite(level) || level >= ARENA_MIN_LEVEL;
+}
 
 export async function readBattleVersion(send: Send) {
   return parseBattleVersion(await send("fight_startlevel"));

@@ -34,7 +34,15 @@ import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
 import { readBatchBalances } from "./resources.js";
 import { ApiError, conflict } from "../../plugins/errorHandler.js";
 import { readProfileRoleId } from "../wechat/direct.js";
-import { arenaSession, readBattleVersion } from "./battles.js";
+import {
+  ARENA_HELPER_PACE_MS,
+  arenaLevelAllowed,
+  arenaSession,
+  defaultPaceWait,
+  readBattleVersion,
+  RESOURCE_CONSUME_PACE_MS,
+  type PaceWait,
+} from "./battles.js";
 import { pushLineupSession, PushStopped } from "./pushLineups.js";
 import { recruitWeek } from "./recruitWeek.js";
 
@@ -181,6 +189,7 @@ export function consumeResourceGroup(
 export async function runScheduledResource(
   send: Send,
   input: Exclude<c.ResourceAction, { actionId: "monthly.fill" }>,
+  wait: PaceWait = defaultPaceWait,
 ) {
   const date = gameDate();
   const { key } = c.resourceBatchPlan(input, null)[0]!;
@@ -195,18 +204,21 @@ export async function runScheduledResource(
     return {
       balance: readBatchBalances(data, [key])[0]!.value,
       free: normal ? freeFishingRemaining(data) : null,
+      arenaLevelOk: arenaLevelAllowed(data),
     };
   }
   check();
   let before = await read();
+  if (arena && !before.arenaLevelOk) throw conflict();
   let progress = before.free ? await readFishingProgress(send) : undefined;
   const prepare = arenaSession(send, check);
   for (let left = input.count; left > 0; ) {
-    const n = arena || before.free
+    const wasFree = (before.free ?? 0) > 0;
+    const n = arena || wasFree
       ? 1
       : resourceGroupSize(left, input.actionId === "recruit");
     check();
-    if (!before.free && before.balance < n) throw conflict();
+    if (!wasFree && before.balance < n) throw conflict();
     if (input.actionId === "arena") {
       const fight = await prepare(input.avoid);
       if (!fight) return { count: input.count - left, arenaStopped: "no_eligible_target" as const };
@@ -234,6 +246,14 @@ export async function runScheduledResource(
     if (gameDate() !== date) throw conflict();
     left -= n;
     before = after;
+    if (left > 0) {
+      const paceMs = arena
+        ? ARENA_HELPER_PACE_MS
+        : wasFree
+          ? 0
+          : RESOURCE_CONSUME_PACE_MS;
+      if (paceMs > 0) await wait(paceMs);
+    }
   }
   return { count: input.count };
 }

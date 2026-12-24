@@ -1,7 +1,14 @@
 import { z } from "zod";
 import type { RoleAction, MonthlyStopSchema } from "@xyzw/contracts";
 import type { Send } from "./actions.js";
-import { arenaSession } from "./battles.js";
+import {
+  arenaLevelAllowed,
+  arenaSession,
+  defaultPaceWait,
+  MONTHLY_ARENA_PACE_MS,
+  MONTHLY_FISH_PACE_MS,
+  type PaceWait,
+} from "./battles.js";
 import { fishingBalance, checkFishingBalance } from "./fishing.js";
 import { readBatchBalances } from "./resources.js";
 import { formation } from "./formation.js";
@@ -53,6 +60,7 @@ export async function fillMonthly(
   send: Send,
   input: Fill,
   scheduled?: ScheduledFishing,
+  wait: PaceWait = defaultPaceWait,
 ) {
   const period = monthlyPeriod();
   const month = period.date.slice(0, 7);
@@ -70,9 +78,13 @@ export async function fillMonthly(
     ? Math.ceil((320 * period.day) / period.days)
     : 320;
   const prepareArena = arenaSession(send);
-  const tickets = async () =>
-    readBatchBalances(await send("role_getroleinfo"), ["arena-ticket"])[0]!
-      .value;
+  const readArenaRole = async () => {
+    const data = await send("role_getroleinfo");
+    return {
+      tickets: readBatchBalances(data, ["arena-ticket"])[0]!.value,
+      levelOk: arenaLevelAllowed(data),
+    };
+  };
   let fishing: ReturnType<typeof fishingBalance> | undefined;
   let ticketCount: number | undefined;
   let reserved = false;
@@ -131,21 +143,32 @@ export async function fillMonthly(
         if (reason) return reason;
         fishing = next;
       } else {
-        const next = await tickets();
+        const next = (await readArenaRole()).tickets;
         if (crossedMonth()) return "period_changed";
         if (ticketCount! - next !== 1) return "balance_mismatch";
         ticketCount = next;
       }
       completed[key] += gain;
       if (gain !== n) return "progress_mismatch";
+      if (progress[key] < goal && completed[key] < input[key]) {
+        const paceMs =
+          key === "arena"
+            ? MONTHLY_ARENA_PACE_MS
+            : free
+              ? 0
+              : MONTHLY_FISH_PACE_MS;
+        if (paceMs > 0) await wait(paceMs);
+      }
     }
   }
   const reason = await fill("fish");
   if (reason || !input.arena || progress.arena >= 240) return finish(reason);
   if (!monthlyPeriod().arenaOpen) return finish("arena_closed");
-  ticketCount = await tickets();
+  const arenaRole = await readArenaRole();
   if (crossedMonth()) return finish("period_changed");
-  if (!monthlyPeriod().arenaOpen) return finish("arena_closed");
+  if (!monthlyPeriod().arenaOpen || !arenaRole.levelOk)
+    return finish("arena_closed");
+  ticketCount = arenaRole.tickets;
   if (!ticketCount) return finish("insufficient_balance");
   const stop = input.teamId
     ? await formation(send, input.teamId, () => fill("arena"))

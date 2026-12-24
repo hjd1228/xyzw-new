@@ -64,7 +64,7 @@ export const commands = {
   },
   lordweapon_changedefaultweapon: {
     title: "切换玩具",
-    payload: z.strictObject({ weaponId: id }),
+    payload: z.strictObject({ weaponId: z.int().nonnegative() }),
     response,
   },
   artifact_load: {
