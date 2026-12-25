@@ -238,43 +238,78 @@ export function parsePeach(
     outcome: pair.outcome,
   };
 }
+const optionalMemberName = z
+  .string()
+  .trim()
+  .max(100)
+  .nullish()
+  .transform((v) => (v ? v : undefined));
 const member = z.object({
-  roleId: uint.optional(),
-  id: uint.optional(),
-  name: name.optional(),
-  mirror: z.boolean().default(false),
+  roleId: uint.nullish(),
+  id: uint.nullish(),
+  name: optionalMemberName,
+  mirror: z
+    .boolean()
+    .nullish()
+    .transform((v) => v === true),
 });
-const members = z
-  .union([
-    z.array(member),
-    z.record(z.string(), member).transform(Object.values),
-  ])
-  .pipe(z.array(member).max(100));
+const members = z.union([
+  z
+    .array(member)
+    .max(100)
+    .transform((rows) =>
+      rows.map((row) => ({ key: undefined as string | undefined, row })),
+    ),
+  z
+    .record(z.string(), member)
+    .refine((map) => Object.keys(map).length <= 100)
+    .transform((map) =>
+      Object.entries(map).map(([key, row]) => ({ key, row })),
+    ),
+]);
 export function campTargets(data: unknown) {
   const { club } = z
     .object({
       club: z.object({
-        members,
+        members: members.nullish(),
         oppoMap: z
-          .record(z.string(), z.object({ defenders: members.optional() }))
-          .optional(),
+          .record(
+            z.string(),
+            z.object({ defenders: members.nullish() }).nullish(),
+          )
+          .nullish(),
       }),
     })
     .parse(data);
-  const [enemy] = Object.values(club.oppoMap ?? {});
-  const targets = (rows: z.infer<typeof members>, attack: boolean) =>
-    rows.map((m) => ({
-      targetId: z
-        .int()
-        .positive()
-        .parse(m.roleId ?? m.id),
-      targetIsMirror: m.mirror,
-      attack,
-      name: m.name,
-    }));
+  const oppoEntries = Object.entries(club.oppoMap ?? {})
+    .sort(([a], [b]) => Number(b) - Number(a))
+    .map(([, entry]) => entry)
+    .filter((entry): entry is { defenders?: { key: string | undefined; row: z.infer<typeof member> }[] | null } => Boolean(entry));
+  const enemy =
+    oppoEntries.find((entry) => (entry.defenders?.length ?? 0) > 0) ??
+    oppoEntries[0];
+  const targets = (
+    rows: Array<{ key: string | undefined; row: z.infer<typeof member> }>,
+    attack: boolean,
+  ) =>
+    rows.flatMap(({ key, row }) => {
+      const fallbackKey =
+        key && /^[1-9]\d{0,15}$/.test(key) ? Number(key) : undefined;
+      const rawId = row.roleId ?? row.id ?? fallbackKey;
+      const parsedId = z.int().positive().safeParse(rawId);
+      if (!parsedId.success) return [];
+      return [
+        {
+          targetId: parsedId.data,
+          targetIsMirror: row.mirror,
+          attack,
+          name: row.name,
+        },
+      ];
+    });
   return [
     ...targets(enemy?.defenders ?? [], true),
-    ...targets(club.members, false),
+    ...targets(club.members ?? [], false),
   ];
 }
 

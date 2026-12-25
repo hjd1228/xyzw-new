@@ -23,6 +23,7 @@ import {
 } from "@xyzw/protocol";
 import { iso } from "../../plugins/auth.js";
 import { conflict, missing } from "../../plugins/errorHandler.js";
+import { GameFailure } from "../../scheduler/gameFailure.js";
 import { readProfileRoleId } from "../wechat/direct.js";
 import { z } from "zod";
 import type { Send } from "./actions.js";
@@ -87,28 +88,48 @@ export async function campRecords(
   const { kind } = request;
   const finish = (rows: object) =>
     CampRecordsSchema.parse({ roleId, checkedAt: iso(), kind, ...rows });
+  const rejected = (error: unknown) =>
+    error instanceof GameFailure && error.rejected;
   switch (kind) {
     case "attack":
-      return finish({
-        items: parseCampAttacks(await send("club_getattackrecord")),
-      });
-    case "draw": {
-      const data = await send("club_getdrawrecord", {
-        replace: false,
-        page: request.page,
-      });
-      return finish({ page: request.page, ...parseCampDraws(data) });
-    }
+      try {
+        return finish({
+          items: parseCampAttacks(await send("club_getattackrecord")),
+        });
+      } catch (error) {
+        if (rejected(error)) return finish({ items: [] });
+        throw error;
+      }
+    case "draw":
+      try {
+        const data = await send("club_getdrawrecord", {
+          replace: false,
+          page: request.page,
+        });
+        return finish({ page: request.page, ...parseCampDraws(data) });
+      } catch (error) {
+        if (rejected(error))
+          return finish({ page: request.page, last: true, items: [] });
+        throw error;
+      }
     case "group":
     case "player":
-      return finish(
-        parseCampRanking(
-          await send(
-            kind === "group" ? "club_getgrouprank" : "club_getrolerank",
+      try {
+        return finish(
+          parseCampRanking(
+            await send(
+              kind === "group" ? "club_getgrouprank" : "club_getrolerank",
+            ),
+            kind,
           ),
-          kind,
-        ),
-      );
+        );
+      } catch (error) {
+        if (rejected(error))
+          return finish(
+            kind === "player" ? { myRank: null, items: [] } : { items: [] },
+          );
+        throw error;
+      }
   }
 }
 

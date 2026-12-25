@@ -1,12 +1,109 @@
-import type {
-  GameAssetCleanup,
-  GameAssetJob,
-  GameAssetState,
+import {
+  GameAssetIdSchema,
+  type GameAssetCleanup,
+  type GameAssetJob,
+  type GameAssetState,
 } from "@xyzw/contracts";
 
 export interface GameAssetNotice {
   tone: "info" | "ok" | "warn" | "danger";
   message: string;
+}
+
+const STRUCTURED_RELEASE_RE =
+  /^v([a-zA-Z0-9._-]+)-(delta|full)(?:-(etc1s|uastc))?-\d{14}-[0-9a-f]{4}$/;
+const LEGACY_AUTO_RELEASE_RE = /^rel-\d{14}-[0-9a-f]{4}$/i;
+
+export interface GameAssetReleaseDisplayMeta {
+  /** Short human-readable title, e.g. `v2.59.6` when encoded in `releaseId`. */
+  codeVersion: string | null;
+  modeLabel: "增量" | "整包" | null;
+  ktx2Label: "ETC1S" | "UASTC" | null;
+  /** True for legacy backend-generated `rel-YYYYMMDDHHmmss-xxxx` IDs. */
+  isLegacyAutoId: boolean;
+}
+
+function randomHex4(): string {
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    const bytes = new Uint8Array(2);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return Math.floor(Math.random() * 0x10000)
+    .toString(16)
+    .padStart(4, "0");
+}
+
+/**
+ * Builds a schema-valid `releaseId` that embeds the upstream `codeVersion`,
+ * sync mode, and optional KTX2 encoding so versions are immediately readable
+ * in the releases table without changing backend storage schemas.
+ */
+export function buildRemoteSyncReleaseId(params: {
+  codeVersion: string;
+  mode: "full" | "delta";
+  ktx2Encoding: "none" | "etc1s" | "uastc";
+  now?: Date;
+  suffix?: string;
+}): string | undefined {
+  const cleanedVersion = params.codeVersion
+    .trim()
+    .replace(/^v+/i, "")
+    .replace(/[^a-zA-Z0-9_.-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  if (!cleanedVersion) return undefined;
+
+  const stamp = (params.now ?? new Date())
+    .toISOString()
+    .replace(/[-:.TZ]/g, "")
+    .slice(0, 14);
+  const suffix = (params.suffix ?? randomHex4())
+    .toLowerCase()
+    .replace(/[^0-9a-f]/g, "")
+    .slice(0, 4)
+    .padStart(4, "0");
+
+  const parts = [`v${cleanedVersion}`, params.mode];
+  if (params.ktx2Encoding !== "none") parts.push(params.ktx2Encoding);
+  parts.push(stamp, suffix);
+
+  const candidate = parts.join("-");
+  return GameAssetIdSchema.safeParse(candidate).success ? candidate : undefined;
+}
+
+export function describeGameAssetReleaseId(
+  releaseId: string | null | undefined,
+): GameAssetReleaseDisplayMeta {
+  if (!releaseId) {
+    return {
+      codeVersion: null,
+      modeLabel: null,
+      ktx2Label: null,
+      isLegacyAutoId: false,
+    };
+  }
+  const structured = STRUCTURED_RELEASE_RE.exec(releaseId);
+  if (structured) {
+    const [, rawVersion, rawMode, rawKtx2] = structured;
+    return {
+      codeVersion: rawVersion ? `v${rawVersion}` : null,
+      modeLabel: rawMode === "delta" ? "增量" : "整包",
+      ktx2Label:
+        rawKtx2 === "etc1s"
+          ? "ETC1S"
+          : rawKtx2 === "uastc"
+            ? "UASTC"
+            : null,
+      isLegacyAutoId: false,
+    };
+  }
+  return {
+    codeVersion: null,
+    modeLabel: null,
+    ktx2Label: null,
+    isLegacyAutoId: LEGACY_AUTO_RELEASE_RE.test(releaseId),
+  };
 }
 
 export function formatGameAssetBytes(bytes: number): string {

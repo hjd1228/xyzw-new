@@ -527,7 +527,7 @@ export function H5GameHost() {
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <H5PlaybackControls key={currentSession.launchSeq}
+              <H5PlaybackControls key={currentSession.launchSeq} roleId={currentSession.roleId}
                 frame={frameMapRef.current.get(currentSession.roleId)}
                 onError={text => setMediaNotice({ tone: "warn", text })} />
               <Button

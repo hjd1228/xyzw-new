@@ -25,6 +25,7 @@ import { roleRoutes } from "./modules/roles/roles.routes.js";
 import { exchange, type Exchange } from "./modules/roles/remote.js";
 import { settingsRoutes } from "./modules/roles/settings.routes.js";
 import { gameAssetRoutes } from "./modules/game-assets/gameAssets.routes.js";
+import { pruneArenaHistory } from "./modules/game/arena/store.js";
 import { gameRoutes } from "./modules/game/game.routes.js";
 import type { PaceWait } from "./modules/game/battles.js";
 import { gameOperationRoutes } from "./modules/game/operations/operations.routes.js";
@@ -35,6 +36,7 @@ import { directRenewal } from "./modules/wechat/renewal.js";
 import { accountRoutes } from "./modules/account/account.routes.js";
 import { binRoutes } from "./modules/bins/bins.routes.js";
 import { adminRoutes } from "./modules/admin/admin.routes.js";
+import { h5DebugRoutes } from "./modules/admin/h5Debug.routes.js";
 import { releaseRoutes } from "./modules/admin/releases.routes.js";
 import { randomUUID } from "node:crypto";
 import { lte } from "drizzle-orm";
@@ -98,7 +100,9 @@ export function buildApp(
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   installErrors(app);
+  pruneArenaHistory(db);
   const cleanup = setInterval(() => {
+    pruneArenaHistory(db);
     for (const table of [sessions, challenges, resets, taskShares])
       db.delete(table).where(lte(table.expiresAt, iso())).run();
   }, 3600000).unref();
@@ -194,6 +198,7 @@ export function buildApp(
       hub,
       readMaintenance,
     );
+    h5DebugRoutes(api, env.DB_PATH);
     api.addHook("onResponse", async (req) => {
       if (
         req.method === "POST" &&

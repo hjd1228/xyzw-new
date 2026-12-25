@@ -4,6 +4,14 @@ export { battlefieldHost } from "./transport/client.js";
 export { decodeFrame, decodeLoginFrame } from "./transport/frame.js";
 export * from "./commands/reports.js";
 export * from "./commands/battles.js";
+export { parseArenaRecords } from "./commands/arena/records.js";
+export {
+  parseArenaArea,
+  parseArenaCandidates,
+  parseArenaRanking,
+  parseArenaStatistics,
+  parseArenaTeam,
+} from "./commands/arena/players.js";
 export { parseFishingCounters } from "./commands/fishing.js";
 export * from "./commands/campRecords.js";
 export * from "./commands/warGroups.js";

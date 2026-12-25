@@ -19,13 +19,14 @@ import {
   conflict,
   ApiError,
 } from "../../plugins/errorHandler.js";
-import type { EnterBattlefield } from "@xyzw/shared";
+import { gameAccess } from "./sessions/interactive.js";
 import {
   shanghaiDay,
   saltMap,
   liveAlliances,
   withSaltKillDeathRatios,
 } from "./reports.js";
+import { arenaRoutes } from "./arena/arena.routes.js";
 import { readRanking } from "./rankings.js";
 import {
   campRecords,
@@ -73,26 +74,11 @@ export function gameRoutes(
   const base = "/api/v1/game/roles/:roleId",
     path = base + "/lineups",
     one = path + "/:id";
-  const own = (req: FastifyRequest & { params: z.infer<typeof params> }) =>
-    tasks.role(identity(req).user.id, req.params.roleId);
-  async function interactive<T>(
-    reply: FastifyReply,
-    role: ReturnType<typeof own>,
-    work: (send: Send, enter: EnterBattlefield) => Promise<T>,
-  ) {
-    const controller = new AbortController();
-    const cancel = () => {
-      if (!reply.raw.writableFinished) controller.abort();
-    };
-    reply.raw.once("close", cancel);
-    try {
-      if (reply.raw.destroyed) throw conflict();
-      return await tasks.withGame(role, work, controller.signal);
-    } finally {
-      reply.raw.off("close", cancel);
-    }
-  }
-  const batches = resourceBatchService(db, tasks, () => app.log.error("资源批次终态写入失败"), options.wait);
+  const { own, interactive } = gameAccess(tasks);
+  arenaRoutes(instance, db, { own, interactive });
+  const batches = resourceBatchService(
+    db, tasks, () => app.log.error("资源批次终态写入失败"), options.wait,
+  );
   app.addHook("onClose", batches.close);
   const applications = createLineupApplications(db);
   const collection = base + "/resource-batches";
@@ -106,7 +92,8 @@ export function gameRoutes(
   app.post(
     collection,
     {
-      config,
+      bodyLimit: 160 * 1024,
+      config: { ...config, recheckAfterBody: true },
       schema: {
         params,
         headers,

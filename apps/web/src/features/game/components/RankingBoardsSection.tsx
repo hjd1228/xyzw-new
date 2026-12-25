@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Tabs } from "@/components/ui/Tabs";
 import { fetchRanking } from "@/features/game/api";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   buildRankingRequest,
   buildRankingScopeKey,
@@ -43,6 +44,7 @@ export interface RankingBoardsSectionProps {
   /** Called ONLY for valid player rows with lossless safe integer playerId. Must NOT auto-start a duel. */
   onFillDuelTarget?: (targetId: string, playerName: string | null) => void;
   compact?: boolean;
+  autoLoad?: boolean;
   /** Optional preloaded state for unit/SSR component tests. */
   initialState?: RankingQueryState;
   initialGoldGroup?: GoldGroup;
@@ -55,6 +57,7 @@ export function RankingBoardsSection({
   showBoardSelector = false,
   onFillDuelTarget,
   compact = false,
+  autoLoad = false,
   initialState,
   initialGoldGroup = 1,
 }: RankingBoardsSectionProps) {
@@ -103,6 +106,8 @@ export function RankingBoardsSection({
   const handleQuery = () => {
     void controllerRef.current?.query(activeRequest);
   };
+
+  useAutoFetch(autoLoad && !initialState ? scopeKey : null, handleQuery);
 
   const matchedData =
     state.status === "success" &&

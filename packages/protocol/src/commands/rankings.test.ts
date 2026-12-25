@@ -67,6 +67,10 @@ test("B4 player identity, ties, unknown ranks, zero scores and exact power", () 
     rank: 3,
   });
   assert.deepEqual(players.map((p) => p.redQuench), [null, 0, 22, null]);
+  assert.equal(
+    parsePlayerRanking({ list: [{ roleId: 9, rank: 1, score: 1850.99991 }] }, "peak")[0]?.score,
+    1850,
+  );
   for (const data of [
     { rankType: 2, list },
     { list: [{ id: 10 }] },

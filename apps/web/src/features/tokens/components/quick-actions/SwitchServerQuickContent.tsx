@@ -14,7 +14,7 @@ import type { QuickActionProps } from "./quickActionShared";
 
 export function SwitchServerContent({ role, onClose }: QuickActionProps) {
   const setActiveRole = useWorkspaceStore((s) => s.setActiveRole);
-  const serversQuery = useRoleServersQuery(role.id, false);
+  const serversQuery = useRoleServersQuery(role.id, true);
   const switchMutation = useSwitchRoleServerMutation(role.id);
   const [selectedTarget, setSelectedTarget] = useState<{
     id: string;
@@ -103,6 +103,12 @@ export function SwitchServerContent({ role, onClose }: QuickActionProps) {
       <Alert tone="info">
         支持外部授权角色及同账号已核验的微信直连扫码角色直接切换；若目标为尚未导入的新区服，请先在同一登录会话中重新微信扫码授权后再拉取区服列表。切区保留原角色与现有配置，无扣费、无重置。
       </Alert>
+
+      {serversQuery.isFetching && items.length === 0 && (
+        <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 text-center text-[12px] text-[var(--ink-muted)]">
+          正在拉取同账号区服列表...
+        </div>
+      )}
 
       {items.length > 0 && (
         <div className="space-y-2">

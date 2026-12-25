@@ -4,6 +4,7 @@ import type { ResourceKey } from "@xyzw/contracts";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import { useRoleActionMutation } from "@/features/game/api";
 import {
   ResourceBatchCard,
@@ -34,8 +35,9 @@ const CHEST_OPTIONS: ReadonlyArray<{
 
 export function ResourceConsumeContent({ role, onClose }: QuickActionProps) {
   const actionMutation = useRoleActionMutation(role.id);
-  const { effectiveResources, isRefreshing, handleRefresh } =
+  const { effectiveResources, isRefreshing, refreshError, handleRefresh } =
     useRoleResourceRefresh({ role });
+  useAutoFetch(role.id, handleRefresh);
   const [chestItemId, setChestItemId] = useState<number>(2001);
   const [chestCount, setChestCount] = useState("10");
   const [fishType, setFishType] = useState<1 | 2>(1);
@@ -214,6 +216,7 @@ export function ResourceConsumeContent({ role, onClose }: QuickActionProps) {
         </div>
       </div>
 
+      {refreshError && <Alert tone="danger">{refreshError}</Alert>}
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
 
       {/* Card 2: 快捷执行 / 工具操作 */}

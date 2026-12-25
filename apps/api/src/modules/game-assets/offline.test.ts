@@ -370,3 +370,61 @@ test("manifest review compares bundle names exactly and preserves failed and sti
     inspectManifest(before, { codeVersion: "v3", bundleVers: {} }),
   );
 });
+
+test("inventory flags same-config changes and different revisions without exposing failed or gone payloads", (t) => {
+  const a = temp(t),
+    b = temp(t);
+  state(a);
+  state(b, true);
+  function stamp(root: string, value: string) {
+    const path = join(root, "versions.json");
+    const raw = JSON.parse(readFileSync(path, "utf8")) as { savedAt: string };
+    put(root, "versions.json", JSON.stringify({ ...raw, savedAt: value }));
+  }
+  stamp(a, "2026-12-01T00:00:00.000Z");
+  stamp(b, "2026-12-02T00:00:00.000Z");
+  for (const name of ["IntroB", "IntroC"]) {
+    const path = "bundles/" + name + ".json";
+    const raw = readFileSync(join(b, path), "utf8");
+    put(b, path, raw.replace('"414a2"', '"71d89"'));
+  }
+  const previous = inventorySnapshot(a),
+    current = inventorySnapshot(b);
+  const report = inventoryReview(previous, current);
+  assert.deepEqual(report.evidence, {
+    captureOrder: "forward",
+    sameApi: true,
+    sameCode: false,
+    hasFailed: true,
+    hasGone: true,
+    adjacencyVerified: false,
+  });
+  assert.deepEqual(report.flags, [
+    {
+      name: "IntroA",
+      previous: null,
+      current: { incomplete: false, failed: 0, gone: 1 },
+    },
+    {
+      name: "icons",
+      previous: null,
+      current: { incomplete: true, failed: 1, gone: 0 },
+    },
+  ]);
+  assert.deepEqual(report.sameConfigChanges, ["IntroA", "IntroB", "IntroC"]);
+  assert.equal(previous.summary.collidingShortHashes, 1);
+  assert.equal(report.sameIdOtherRevision, 1);
+  assert.equal(report.sharedElsewhere, 0);
+  assert.equal(report.unreferenced, 0);
+  assert.equal(report.automaticDeletions, 0);
+  assert.equal(report.publishable, false);
+  assert.doesNotMatch(JSON.stringify(report), /unverified|opaque|414a2|71d89/);
+  const reverse = inventoryReview(current, previous);
+  assert.equal(reverse.evidence.captureOrder, "reversed");
+  assert.ok(reverse.flags.every((f) => f.previous && !f.current));
+  const repeated = inventoryReview(previous, previous);
+  assert.equal(repeated.evidence.sameCode, true);
+  assert.equal(repeated.evidence.captureOrder, "same_time");
+  assert.equal(repeated.evidence.adjacencyVerified, false);
+  assert.deepEqual(repeated.requireInspection, []);
+});

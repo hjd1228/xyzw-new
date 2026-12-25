@@ -1,14 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { PeachDuelSeries } from "./DuelSeriesControls";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Flag,
-  Gift,
-  RefreshCw,
-  Swords,
-  Users,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Flag, Gift, RefreshCw, Swords, Users } from "lucide-react";
 import { formatHeroLabel } from "@xyzw/shared";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
@@ -16,12 +7,9 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Panel } from "@/components/ui/Panel";
 import { Tabs } from "@/components/ui/Tabs";
-import {
-  fetchCampRecordsRaw,
-  fetchGameContactsRaw,
-  fetchPeachLiveRaw,
-  fetchSaltGroupsRaw,
-} from "@/features/game/api";
+import { useAutoFetch } from "@/lib/useAutoFetch";
+import { PeachDuelSeries } from "./DuelSeriesControls";
+import { fetchCampRecordsRaw, fetchGameContactsRaw, fetchPeachLiveRaw, fetchSaltGroupsRaw } from "@/features/game/api";
 import { isAbortError } from "@/features/game/campPreview";
 import {
   buildCampRecordsRequest,
@@ -59,10 +47,12 @@ import {
 export function CampRecordsCard({
   roleId,
   compact = false,
+  autoLoad = false,
   initialData,
 }: {
   roleId: string;
   compact?: boolean;
+  autoLoad?: boolean;
   initialData?: CampRecords | null;
 }) {
   const [kind, setKind] = useState<CampRecordsKind>(
@@ -126,6 +116,7 @@ export function CampRecordsCard({
     }
   };
 
+  useAutoFetch(autoLoad && !initialData ? `${roleId}:${kind}` : null, () => runQuery(kind, 1));
   const matchedData =
     data && data.roleId === roleId && data.kind === kind ? data : null;
   const Wrapper = compact ? "section" : Panel;
@@ -449,11 +440,13 @@ export function CampRecordsCard({
 export function SaltGroupsCard({
   roleId,
   compact = false,
+  autoLoad = false,
   initialData,
   todayShanghai,
 }: {
   roleId: string;
   compact?: boolean;
+  autoLoad?: boolean;
   initialData?: SaltGroups | null;
   todayShanghai?: string;
 }) {
@@ -514,6 +507,7 @@ export function SaltGroupsCard({
     }
   };
 
+  useAutoFetch(autoLoad && !initialData ? `${roleId}:${date}` : null, handleQuery);
   const matchedData =
     data && data.roleId === roleId && data.date === date ? data : null;
   const Wrapper = compact ? "section" : Panel;
@@ -667,10 +661,12 @@ export function SaltGroupsCard({
 export function PeachLiveCard({
   roleId,
   compact = false,
+  autoLoad = false,
   initialData,
 }: {
   roleId: string;
   compact?: boolean;
+  autoLoad?: boolean;
   initialData?: PeachLive | null;
 }) {
   const [loading, setLoading] = useState(false);
@@ -719,6 +715,7 @@ export function PeachLiveCard({
     }
   };
 
+  useAutoFetch(autoLoad && !initialData ? roleId : null, handleQuery);
   const matchedData = data && data.roleId === roleId ? data : null;
   const Wrapper = compact ? "section" : Panel;
 
@@ -836,11 +833,13 @@ export function PeachLiveCard({
 export function GameContactsCard({
   roleId,
   compact = false,
+  autoLoad = false,
   onFillDuelTarget,
   initialData,
 }: {
   roleId: string;
   compact?: boolean;
+  autoLoad?: boolean;
   onFillDuelTarget?: (targetId: string, playerName: string | null) => void;
   initialData?: GameContacts | null;
 }) {
@@ -911,6 +910,7 @@ export function GameContactsCard({
     }
   };
 
+  useAutoFetch(autoLoad && !initialData ? `${roleId}:${source}` : null, () => fetchContacts(source));
   const matchedData =
     data && data.roleId === roleId && data.source === source ? data : null;
   const visibleContacts = (matchedData?.items ?? []).filter(item => {

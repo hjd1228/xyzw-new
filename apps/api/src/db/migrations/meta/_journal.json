@@ -190,6 +190,13 @@
       "when": 1797935955961,
       "tag": "0026_role_session_workflows",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1798111328179,
+      "tag": "0027_arena_workspace",
+      "breakpoints": true
     }
   ]
 }

@@ -74,8 +74,15 @@ export const itemIds: Partial<Record<ResourceKey, number>> = {
   "platinum-chest": 2004,
   "diamond-chest": 2005,
 };
-function inspectAssets(data: unknown, required: BatchResource[] = []) {
-  const role = z.object({ role: inventory }).parse(data).role;
+const partialInventory = inventory.partial({ diamond: true, gold: true });
+function inspectAssets(
+  data: unknown,
+  required: BatchResource[] = [],
+  partial = false,
+) {
+  const role = z
+    .object({ role: partial ? partialInventory : inventory })
+    .parse(data).role;
   const sources = [
     role.items,
     role.itemList,
@@ -94,7 +101,7 @@ function inspectAssets(data: unknown, required: BatchResource[] = []) {
   return primary;
 }
 function inspectInventory(
-  role: z.infer<typeof inventory>,
+  role: z.infer<typeof partialInventory>,
   items: z.infer<typeof bag>,
   required: BatchResource[],
 ) {
@@ -189,8 +196,8 @@ function inspectInventory(
     "fish-pearl": bead.source,
   });
   const result: Record<string, number | null> = {
-    diamond: role.diamond,
-    gold: role.gold,
+    diamond: role.diamond ?? null,
+    gold: role.gold ?? null,
     "salty-fish-coin": coin.value,
     "nightmare-crystal":
       counts.get(1016) ??
@@ -232,6 +239,15 @@ function inspectInventory(
     .record(ResourceKeySchema, z.int().nonnegative().nullable())
     .parse(result);
   return { latest, sources };
+}
+// An overview can show a partial role profile. A missing or conflicting
+// ticket count is unknown, never inferred as zero or used to authorize play.
+export function readArenaTickets(data: unknown) {
+  try {
+    return inspectAssets(data, ["arena-ticket"], true).latest["arena-ticket"];
+  } catch {
+    return null;
+  }
 }
 export function readBatchBalances(data: unknown, keys: BatchResource[]) {
   const { latest } = inspectAssets(data, keys);

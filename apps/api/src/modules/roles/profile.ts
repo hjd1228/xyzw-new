@@ -6,7 +6,7 @@ import type { Db } from "../../db/client.js";
 import { saveDailySnapshot } from "../task-control/dailyStatus.js";
 import { roles, type Role } from "../../db/schema/roles.js";
 import {
-  checkLoginServer,
+  checkProfileServer,
   readProfileRoleId,
   rolePower,
 } from "../wechat/direct.js";
@@ -62,7 +62,10 @@ export function saveRoleProfile(
     throw mismatch();
   if (known.scannedServerId !== null) {
     try {
-      checkLoginServer(data, known.scannedServerId);
+      const verifiedRoleId = Boolean(
+        id && (!known.scannedGameRoleId || known.scannedGameRoleId === id),
+      );
+      checkProfileServer(data, known.scannedServerId, verifiedRoleId);
     } catch {
       throw mismatch();
     }

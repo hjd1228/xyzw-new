@@ -26,12 +26,31 @@ const uint = z.union([
     .pipe(z.int().nonnegative()),
 ]);
 const identity = z.object({ name, serverId: id.nullish(), power });
+const score = z
+  .union([
+    z
+      .number()
+      .finite()
+      .min(Number.MIN_SAFE_INTEGER)
+      .max(Number.MAX_SAFE_INTEGER)
+      .transform(Math.trunc),
+    z
+      .bigint()
+      .min(BigInt(Number.MIN_SAFE_INTEGER))
+      .max(BigInt(Number.MAX_SAFE_INTEGER))
+      .transform(Number),
+    z
+      .string()
+      .trim()
+      .regex(/^-?\d{1,16}(?:\.\d+)?$/)
+      .transform((v) => Math.trunc(Number(v))),
+  ])
+  .pipe(z.int())
+  .nullish()
+  .transform((v) => v ?? null);
 const ranked = identity.extend({
   rank: uint.nullish().transform((v) => v || null),
-  score: z
-    .int()
-    .nullish()
-    .transform((v) => v ?? null),
+  score,
 });
 const redCount = uint.nullish().catch(undefined);
 const player = ranked.extend({ roleId: id, red: redCount });

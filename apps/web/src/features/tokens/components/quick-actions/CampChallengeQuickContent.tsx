@@ -4,6 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Tabs } from "@/components/ui/Tabs";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import { useRoleActionMutation } from "@/features/game/api";
 import { CampPreviewCard } from "@/features/game/components/CampPreviewCard";
 import { CampStrategyCard } from "@/features/game/components/CampStrategyCard";
@@ -24,14 +25,16 @@ export function CampChallengeContent({ role, onClose }: QuickActionProps) {
   } | null>(null);
   const actionMutation = useRoleActionMutation(role.id);
 
-  const handleSync = async () => {
+  const handleSync = async (silentSuccess = false) => {
     setNotice(null);
     try {
       const res = await actionMutation.mutateAsync({ actionId: "camp" });
-      setNotice({
-        tone: "ok",
-        message: `已同步营地战报（${res.count ?? 0} 条）`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message: `已同步营地战报（${res.count ?? 0} 条）`,
+        });
+      }
     } catch (error) {
       setNotice({
         tone: "danger",
@@ -40,6 +43,8 @@ export function CampChallengeContent({ role, onClose }: QuickActionProps) {
       });
     }
   };
+
+  useAutoFetch(role.id, () => handleSync(true));
 
   return (
     <div className="space-y-3.5">
@@ -100,10 +105,21 @@ export function CampChallengeContent({ role, onClose }: QuickActionProps) {
         />
       )}
 
-      {campTab === "records" && <CampRecordsCard roleId={role.id} compact />}
+      {campTab === "records" && (
+        <CampRecordsCard
+          roleId={role.id}
+          compact
+          autoLoad={!actionMutation.isPending}
+        />
+      )}
 
       {campTab === "preview" && (
-        <CampPreviewCard roleId={role.id} roleName={role.name} compact />
+        <CampPreviewCard
+          roleId={role.id}
+          roleName={role.name}
+          compact
+          autoLoad={!actionMutation.isPending}
+        />
       )}
 
       {campTab === "strategy" && (

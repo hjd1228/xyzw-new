@@ -44,6 +44,7 @@ import {
   approvedSources,
   buildIndex,
   diffBundles,
+  hasAssetVariant,
   type Approval,
 } from "./manifest.js";
 import { checkOffline } from "./offline.js";
@@ -506,7 +507,9 @@ export class GameAssetStore {
           file.path +
           "." +
           variant.format;
-        const priorV = prior ? inherited.get(vName) : undefined;
+        // A content hash alone does not bind a variant to this image.
+        const priorV = prior && hasAssetVariant(originals.get(bundle)?.get(file.path), variant)
+          ? inherited.get(vName) : undefined;
         if (priorV && priorV.bytes === variant.bytes) {
           check(this.intact(vName, variant.bytes), "integrity");
           const knownV = refs.get(vName);

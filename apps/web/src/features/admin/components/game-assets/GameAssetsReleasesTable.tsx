@@ -7,6 +7,7 @@ import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
 import {
   RELEASE_STATUS_META,
   canPublishGameAssetRelease,
+  describeGameAssetReleaseId,
   formatGameAssetBytes,
 } from "./gameAssetsViewModel";
 
@@ -58,11 +59,22 @@ export function GameAssetsReleasesTable({
               {releases.map((rel) => {
                 const meta = RELEASE_STATUS_META[rel.status];
                 const isCurrent = currentReleaseId === rel.releaseId;
+                const display = describeGameAssetReleaseId(rel.releaseId);
                 return (
                   <tr key={rel.releaseId}>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5 font-mono font-semibold text-[var(--ink-primary)]">
-                        <span>{rel.releaseId}</span>
+                        <span>{display.codeVersion ?? rel.releaseId}</span>
+                        {display.modeLabel && (
+                          <Badge tone="neutral" className="font-sans">
+                            {display.modeLabel}
+                          </Badge>
+                        )}
+                        {display.ktx2Label && (
+                          <Badge tone="accent" className="font-sans">
+                            {display.ktx2Label}
+                          </Badge>
+                        )}
                         <Badge tone={meta.tone} className="font-sans">
                           {meta.label}
                         </Badge>
@@ -73,6 +85,8 @@ export function GameAssetsReleasesTable({
                         )}
                       </div>
                       <div className="mt-0.5 font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                        {display.codeVersion && `${rel.releaseId} · `}
+                        {display.isLegacyAutoId && "未记录上游版本号 · "}
                         创建于 {formatShanghaiDateTime(rel.createdAt)}
                         {rel.baseReleaseId
                           ? ` · 基线 ${rel.baseReleaseId}`

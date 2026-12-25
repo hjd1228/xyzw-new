@@ -51,6 +51,7 @@ import {
   JOB_STATE_META,
   buildCleanupFinishedNotice,
   buildJobFinishedNotice,
+  describeGameAssetReleaseId,
   formatGameAssetBytes,
   isGameAssetJobActive,
   resolveGameAssetError,
@@ -309,6 +310,8 @@ export function GameAssetsAdminSection({
   };
 
   const busy = busyAction !== null;
+  const currentMeta = describeGameAssetReleaseId(state?.current);
+  const previousMeta = describeGameAssetReleaseId(state?.previous);
   const activePct =
     activeJob && activeJob.total > 0
       ? Math.min(100, Math.round((activeJob.completed / activeJob.total) * 100))
@@ -408,11 +411,16 @@ export function GameAssetsAdminSection({
                 <div className="font-sans text-[11px] text-[var(--ink-muted)]">
                   当前版本
                 </div>
-                <div className="font-semibold text-[var(--ink-primary)]">
-                  {state.current ?? "未发布"}
+                <div className="font-semibold text-[var(--ink-primary)] break-all">
+                  {currentMeta.codeVersion ?? state.current ?? "未发布"}
                 </div>
-                <div className="text-[11px] text-[var(--ink-secondary)]">
-                  上一版：{state.previous ?? "—"}
+                {currentMeta.codeVersion && state.current && (
+                  <div className="text-[10px] text-[var(--ink-muted)] break-all">
+                    {state.current}
+                  </div>
+                )}
+                <div className="text-[11px] text-[var(--ink-secondary)] break-all">
+                  上一版：{previousMeta.codeVersion ?? state.previous ?? "—"}
                 </div>
               </div>
               <div className="rounded-[12px] bg-[var(--surface-fill)]/55 p-3 space-y-1">

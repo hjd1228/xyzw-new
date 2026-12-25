@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ArenaActionSchema, ArenaBatchActionSchema } from "./arena/arenaWorkspace.js";
 import { DuelSummarySchema, TowerProgressSchema } from "./rankings.js";
 import {
   AllianceHintSchema,
@@ -14,6 +15,7 @@ import {
   TaskRunSummarySchema,
 } from "./workbench.js";
 import {
+  TeamIdSchema,
   LineupPresetSchema,
   SaveLineupPresetRequestSchema,
   BattleReportSummarySchema,
@@ -35,7 +37,7 @@ export {
   type ResourceKey,
   type ResourcesSnapshot,
 };
-export const TeamIdSchema = z.int().min(1).max(6);
+export { TeamIdSchema };
 const numericMap = z
   .record(z.string().regex(/^\d{1,10}$/), z.int().nonnegative())
   .refine((v) => Object.keys(v).length <= 256);
@@ -792,27 +794,15 @@ export const OpponentHeroSchema = z.object({
 const target = z.int().positive();
 const count = z.int().min(1).max(100);
 const heroId = z.int().min(101).max(599);
-const distinct = <T>(items: T[]) => new Set(items).size === items.length;
-export const ArenaAvoidSchema = z
-  .strictObject({
-    roleIds: z.array(target).min(1).max(100).refine(distinct).optional(),
-    heroIds: z.array(heroId).min(1).max(50).refine(distinct).optional(),
-    lineupTypes: z
-      .array(z.string().trim().min(1).max(48))
-      .min(1)
-      .max(32)
-      .refine(distinct)
-      .optional(),
-  })
-  .refine((v) => v.roleIds || v.heroIds || v.lineupTypes);
-export type ArenaAvoid = z.infer<typeof ArenaAvoidSchema>;
-export const ResourceActionSchema = z.discriminatedUnion("actionId", [
-  z.strictObject({
-    actionId: z.literal("monthly.fill"),
-    fish: z.int().min(0).max(320),
-    arena: z.int().min(0).max(240),
-    teamId: TeamIdSchema.optional(),
-  }),
+export const MONTHLY_TARGETS = { fish: 320, arena: 240 } as const;
+export const MonthlyFillActionSchema = z.strictObject({
+  actionId: z.literal("monthly.fill"),
+  fish: z.int().min(0).max(MONTHLY_TARGETS.fish),
+  arena: z.int().min(0).max(MONTHLY_TARGETS.arena),
+  teamId: TeamIdSchema.optional(),
+});
+const otherResourceActions = [
+  MonthlyFillActionSchema,
   z.strictObject({
     actionId: z.literal("chest"),
     itemId: z.int().min(2001).max(2005),
@@ -824,11 +814,10 @@ export const ResourceActionSchema = z.discriminatedUnion("actionId", [
     count,
   }),
   z.strictObject({ actionId: z.literal("recruit"), count }),
-  z.strictObject({
-    actionId: z.literal("arena"),
-    count,
-    avoid: ArenaAvoidSchema.optional(),
-  }),
+] as const;
+export const ResourceActionSchema = z.discriminatedUnion("actionId", [
+  ...otherResourceActions,
+  ArenaBatchActionSchema,
 ]);
 export type ResourceAction = z.infer<typeof ResourceActionSchema>;
 export const RoleActionSchema = z.discriminatedUnion("actionId", [
@@ -868,7 +857,8 @@ export const RoleActionSchema = z.discriminatedUnion("actionId", [
     date: z.iso.date().optional(),
   }),
   z.strictObject({ actionId: z.enum(["opponent", "duel"]), targetId: target }),
-  ...ResourceActionSchema.options,
+  ...otherResourceActions,
+  ArenaActionSchema,
   z.strictObject({ actionId: z.literal("dream.challenge"), heroId }),
   z.strictObject({
     actionId: z.literal("recruit.claim"),

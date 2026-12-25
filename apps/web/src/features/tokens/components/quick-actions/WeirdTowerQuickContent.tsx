@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   useRoleActionMutation,
   type ActionResponse,
@@ -14,31 +15,38 @@ import { ReportListSection } from "./QuickReportListSection";
 
 export function WeirdTowerContent({ role, onClose }: QuickActionProps) {
   const [towerResult, setTowerResult] = useState<ActionResponse | null>(null);
+  const [towerInitialDone, setTowerInitialDone] = useState(false);
   const [notice, setNotice] = useState<{
     tone: "ok" | "danger";
     message: string;
   } | null>(null);
   const actionMutation = useRoleActionMutation(role.id);
 
-  const handleQuery = async () => {
+  const handleQuery = async (silentSuccess = false) => {
     setNotice(null);
     try {
       const res = await actionMutation.mutateAsync({ actionId: "tower" });
       setTowerResult(res);
-      setNotice({
-        tone: "ok",
-        message: res.tower
-          ? `已同步怪异塔进度：第 ${res.tower.chapter} 章 第 ${res.tower.floor} 层。`
-          : `已同步塔层信息（level: ${res.level ?? "未知"}）。`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message: res.tower
+            ? `已同步怪异塔进度：第 ${res.tower.chapter} 章 第 ${res.tower.floor} 层。`
+            : `已同步塔层信息（level: ${res.level ?? "未知"}）。`,
+        });
+      }
     } catch (error) {
       setNotice({
         tone: "danger",
         message:
           error instanceof ApiClientError ? error.message : "查询怪异塔失败",
       });
+    } finally {
+      setTowerInitialDone(true);
     }
   };
+
+  useAutoFetch(role.id, () => handleQuery(true));
 
   return (
     <div className="min-w-0 max-w-full space-y-4">
@@ -83,7 +91,7 @@ export function WeirdTowerContent({ role, onClose }: QuickActionProps) {
         </div>
       )}
 
-      <ClubTowerProgressSection roleId={role.id} compact />
+      <ClubTowerProgressSection roleId={role.id} compact autoLoad={towerInitialDone} />
 
       <GameOperationWorkbench
         role={role}

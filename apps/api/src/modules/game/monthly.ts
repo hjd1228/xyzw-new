@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { RoleAction, MonthlyStopSchema } from "@xyzw/contracts";
+import { MONTHLY_TARGETS, monthlyPeriodAt, type RoleAction, type MonthlyStopSchema } from "@xyzw/contracts";
 import type { Send } from "./actions.js";
 import {
   arenaLevelAllowed,
@@ -23,16 +23,7 @@ const progressSchema = z.object({
 });
 const record = z.record(z.string(), z.unknown());
 export function monthlyPeriod(now = Date.now()) {
-  const time = new Date(now + 28800000);
-  const hour = time.getUTCHours();
-  return {
-    date: shanghaiDay(now),
-    day: time.getUTCDate(),
-    days: new Date(
-      Date.UTC(time.getUTCFullYear(), time.getUTCMonth() + 1, 0),
-    ).getUTCDate(),
-    arenaOpen: hour >= 6 && hour < 22,
-  };
+  return monthlyPeriodAt(now);
 }
 async function readActivity(send: Send) {
   const data = record.parse(await send("activity_get"));
@@ -75,8 +66,8 @@ export async function fillMonthly(
   });
   if (crossedMonth()) return finish("period_changed");
   const fishGoal = scheduled
-    ? Math.ceil((320 * period.day) / period.days)
-    : 320;
+    ? Math.ceil((MONTHLY_TARGETS.fish * period.day) / period.days)
+    : MONTHLY_TARGETS.fish;
   const prepareArena = arenaSession(send);
   const readArenaRole = async () => {
     const data = await send("role_getroleinfo");
@@ -89,7 +80,7 @@ export async function fillMonthly(
   let ticketCount: number | undefined;
   let reserved = false;
   async function fill(key: "fish" | "arena"): Promise<Reason | undefined> {
-    const goal = key === "fish" ? fishGoal : 240;
+    const goal = key === "fish" ? fishGoal : MONTHLY_TARGETS.arena;
     while (progress[key] < goal && completed[key] < input[key]) {
       if (crossedMonth()) return "period_changed";
       if (key === "fish") {
@@ -162,7 +153,7 @@ export async function fillMonthly(
     }
   }
   const reason = await fill("fish");
-  if (reason || !input.arena || progress.arena >= 240) return finish(reason);
+  if (reason || !input.arena || progress.arena >= MONTHLY_TARGETS.arena) return finish(reason);
   if (!monthlyPeriod().arenaOpen) return finish("arena_closed");
   const arenaRole = await readArenaRole();
   if (crossedMonth()) return finish("period_changed");

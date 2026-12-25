@@ -12,7 +12,7 @@ import { conflict } from "../../plugins/errorHandler.js";
 import { seal } from "../auth/crypto.js";
 import { invalidateAutomation } from "../roles/automationApproval.js";
 import {
-  checkLoginServer,
+  checkProfileServer,
   readLoginRoleId,
   readProfileRoleId,
   roleLoginToken,
@@ -119,7 +119,7 @@ export function directRenewal(
         readProfileRoleId(current.data) !== source.gameRoleId
       )
         throw conflict();
-      checkLoginServer(current.data, source.serverId);
+      checkProfileServer(current.data, source.serverId, true);
       const encrypted = seal(key, "role:" + userId + ":" + id, login);
       db.transaction(
         () => {

@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  ActionResponseSchema,
+  MONTHLY_TARGETS,
+  MonthlyFillActionSchema,
   MonthlySchema,
   ResourceActionSchema,
   type ResourceAction,
@@ -65,7 +68,10 @@ export function resourceBatchPlan(
               line(
                 "normal-fishing-rod",
                 initial
-                  ? Math.min(action.fish, Math.max(0, 320 - initial.fish))
+                  ? Math.min(
+                      action.fish,
+                      Math.max(0, MONTHLY_TARGETS.fish - initial.fish),
+                    )
                   : null,
               ),
             ]
@@ -75,7 +81,10 @@ export function resourceBatchPlan(
               line(
                 "arena-ticket",
                 initial
-                  ? Math.min(action.arena, Math.max(0, 240 - initial.arena))
+                  ? Math.min(
+                      action.arena,
+                      Math.max(0, MONTHLY_TARGETS.arena - initial.arena),
+                    )
                   : null,
               ),
             ]
@@ -252,3 +261,71 @@ export const ResourceBatchVerificationSchema = z
 export type ResourceBatchVerification = z.infer<
   typeof ResourceBatchVerificationSchema
 >;
+
+// Both actions are projected by the same strict schema before comparison.
+// Key insertion order in an incoming JSON object must not change the result.
+export function matchesResourceBatchAction(left: unknown, right: unknown) {
+  const schema = ResourceBatchStartSchema.shape.action;
+  const a = schema.safeParse(left),
+    b = schema.safeParse(right);
+  return (
+    a.success && b.success && JSON.stringify(a.data) === JSON.stringify(b.data)
+  );
+}
+
+export function monthlyPeriodAt(now: number) {
+  const time = new Date(now + 8 * 3600000);
+  const hour = time.getUTCHours();
+  return {
+    date: time.toISOString().slice(0, 10),
+    day: time.getUTCDate(),
+    days: new Date(
+      Date.UTC(time.getUTCFullYear(), time.getUTCMonth() + 1, 0),
+    ).getUTCDate(),
+    arenaOpen: hour >= 6 && hour < 22,
+  };
+}
+
+type MonthlyFullPlan =
+  | { status: "ready"; action: z.infer<typeof MonthlyFillActionSchema> }
+  | { status: "refresh_required" | "arena_closed" | "at_goal"; action: null };
+
+// Only the single-purpose "fill to goal" control should use this helper.
+// Explicit caps and manual joint fills retain their original meaning.
+export function planMonthlyCompletion(
+  kind: "fish" | "arena",
+  snapshot: unknown,
+  teamId?: number | null,
+  now = Date.now(),
+): MonthlyFullPlan {
+  const target = z.enum(["fish", "arena"]).parse(kind);
+  const status = ActionResponseSchema.safeParse(snapshot).data;
+  const current = monthlyPeriodAt(now);
+  if (
+    !status ||
+    status.actionId !== "monthly" ||
+    !status.progress ||
+    !status.period ||
+    !onShanghaiDate(status.executedAt, current.date) ||
+    status.period.date !== current.date ||
+    status.period.day !== current.day ||
+    status.period.days !== current.days
+  )
+    return { status: "refresh_required", action: null };
+  const remaining = MONTHLY_TARGETS[target] - status.progress[target];
+  if (remaining <= 0) return { status: "at_goal", action: null };
+  if (target === "arena") {
+    if (!current.arenaOpen) return { status: "arena_closed", action: null };
+    if (!status.period.arenaOpen)
+      return { status: "refresh_required", action: null };
+  }
+  return {
+    status: "ready",
+    action: MonthlyFillActionSchema.parse({
+      actionId: "monthly.fill",
+      fish: target === "fish" ? remaining : 0,
+      arena: target === "arena" ? remaining : 0,
+      ...(target === "arena" && teamId != null && { teamId }),
+    }),
+  };
+}

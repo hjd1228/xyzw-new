@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const TeamIdSchema = z.int().min(1).max(6);
+
 export const GameActionRequestSchema = z.object({
   roleId: z.string().min(1),
   actionId: z.string().min(1),

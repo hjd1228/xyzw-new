@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { fetchCampPreview } from "@/features/game/api";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   CAMP_PREVIEW_STATUS_META,
   CAMP_TARGET_REASON_META,
@@ -21,6 +22,7 @@ interface CampPreviewCardProps {
   roleId: string;
   roleName?: string;
   compact?: boolean;
+  autoLoad?: boolean;
 }
 
 function formatCheckedAt(iso: string): string {
@@ -36,6 +38,7 @@ export function CampPreviewCard({
   roleId,
   roleName,
   compact = false,
+  autoLoad = false,
 }: CampPreviewCardProps) {
   const [reserveInput, setReserveInput] = useState("0");
   const [inputError, setInputError] = useState<string | null>(null);
@@ -75,6 +78,8 @@ export function CampPreviewCard({
     setInputError(null);
     await controllerRef.current?.run(parsed.request);
   };
+
+  useAutoFetch(autoLoad ? roleId : null, handlePreview);
 
   const preview = previewState.data;
   const statusMeta = preview ? CAMP_PREVIEW_STATUS_META[preview.status] : null;

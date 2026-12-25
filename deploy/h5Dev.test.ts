@@ -1040,7 +1040,15 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
   const remoteUrl =
     "https://xxz-xyzw-res.hortorgames.com/remote/game/native/01/hero.png";
 
-  async function runKtxScenario(workerOk: boolean) {
+  async function runKtxScenario(
+    workerOk: boolean,
+    opts?: {
+      width?: number;
+      height?: number;
+      byteLength?: number;
+      downloadOptions?: Record<string, unknown>;
+    },
+  ) {
     const messages: Array<{
       type: string;
       hits?: number;
@@ -1059,6 +1067,11 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
     const fire = (name: string, event: unknown = {}) => {
       for (const fn of listeners.get(name) ?? []) fn(event);
     };
+    const decodedWidth = opts?.width ?? 16;
+    const decodedHeight = opts?.height ?? 16;
+    const decodedBytes =
+      opts?.byteLength ??
+      Math.ceil(decodedWidth / 4) * Math.ceil(decodedHeight / 4) * 16;
     class MockWorker {
       url: string;
       onmessage: ((ev: { data: unknown }) => void) | null = null;
@@ -1075,9 +1088,9 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
               data: {
                 id: msg.id,
                 ok: true,
-                width: 16,
-                height: 16,
-                data: new Uint8Array(64).buffer,
+                width: decodedWidth,
+                height: decodedHeight,
+                data: new Uint8Array(decodedBytes).buffer,
               },
             });
           } else {
@@ -1129,6 +1142,39 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
       getElementById: () => null,
       head: { appendChild(script: { onload(): void }) { script.onload(); } },
     };
+    class MockTexture2D {
+      _format = 16;
+      _genMipmaps = true;
+      initWithDataCalls: Array<{
+        format: number;
+        genMipmaps: boolean;
+        width: number;
+        height: number;
+      }> = [];
+      initWithData(
+        _data: Uint8Array,
+        format: number,
+        width: number,
+        height: number,
+      ) {
+        this.initWithDataCalls.push({
+          format,
+          genMipmaps: this._genMipmaps,
+          width,
+          height,
+        });
+      }
+      set _nativeAsset(value: {
+        _compressed?: boolean;
+        _data?: Uint8Array;
+        width: number;
+        height: number;
+      }) {
+        if (value._compressed && value._data) {
+          this.initWithData(value._data, this._format, value.width, value.height);
+        }
+      }
+    }
     const sandbox = {
       origin,
       location: { origin },
@@ -1166,6 +1212,7 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
       _CCSettings: { bundleVers: { game: "637cb" } },
       cc: {
         director: { getScene: () => ({}) },
+        Texture2D: MockTexture2D,
         renderer: {
           device: {
             ext: (name: string) => name === "WEBGL_compressed_texture_s3tc",
@@ -1254,28 +1301,47 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
     fire("DOMContentLoaded");
     await new Promise<void>((resolve) => setTimeout(resolve, 25));
     await new Promise<void>((resolve) => {
-      downloader.download("hero", remoteUrl, ".png", {}, (_err, asset) => {
-        completedAsset = asset;
-        resolve();
-      });
+      downloader.download(
+        "hero",
+        remoteUrl,
+        ".png",
+        opts?.downloadOptions ?? {},
+        (_err, asset) => {
+          completedAsset = asset;
+          resolve();
+        },
+      );
     });
     await new Promise<void>((resolve) => setTimeout(resolve, 15));
-    return { messages, fetchedUrls, origDownloadCalls, completedAsset };
+    return {
+      messages,
+      fetchedUrls,
+      origDownloadCalls,
+      completedAsset,
+      Texture2D: MockTexture2D,
+    };
   }
 
-  // 1. KTX2 hit produces compressed texture asset and reports ktx2Hits=1
+  // 1. KTX2 hit produces compressed texture asset, disables mipmap generation, and reports ktx2Hits=1
   const ktxHit = await runKtxScenario(true);
   assert.equal(ktxHit.origDownloadCalls.length, 0);
   assert.ok(ktxHit.fetchedUrls.includes(ktx2Url));
   assert.ok(!ktxHit.fetchedUrls.includes(pngUrl));
   const tex = ktxHit.completedAsset as {
     _compressed?: boolean;
-    width?: number;
+    _data?: Uint8Array;
+    width: number;
+    height: number;
     _xyzwPixelFormat?: number;
   };
   assert.equal(tex._compressed, true);
   assert.equal(tex.width, 16);
   assert.equal(tex._xyzwPixelFormat, 3);
+  const texInstance = new ktxHit.Texture2D();
+  texInstance._nativeAsset = tex;
+  assert.deepEqual(texInstance.initWithDataCalls, [
+    { format: 3, genMipmaps: false, width: 16, height: 16 },
+  ]);
   const ktxStatus = ktxHit.messages
     .filter((m) => m.type === "xyfb-h5-assets-status")
     .at(-1);
@@ -1294,6 +1360,25 @@ test("packaged preview.js supports KTX2 Basis Worker transcoding and two-tier fa
   assert.equal(fbStatus?.hits, 1);
   assert.equal(fbStatus?.ktx2Hits, 0);
   assert.equal(fbStatus?.fallbacks, 0);
+
+  // 3. Premultiplied-alpha or flipY textures skip KTX2 and load Tier-2 PNG directly
+  const pmaRun = await runKtxScenario(true, {
+    downloadOptions: { __premultiplyAlpha__: true },
+  });
+  assert.equal(pmaRun.origDownloadCalls.length, 0);
+  assert.ok(!pmaRun.fetchedUrls.includes(ktx2Url));
+  assert.ok(pmaRun.fetchedUrls.includes(pngUrl));
+
+  // 4. Non-4x4-aligned KTX2 dimensions fall back to Tier-2 PNG instead of uploading invalid blocks
+  const oddSizeRun = await runKtxScenario(true, { width: 13, height: 17 });
+  assert.equal(oddSizeRun.origDownloadCalls.length, 0);
+  assert.ok(oddSizeRun.fetchedUrls.includes(ktx2Url));
+  assert.ok(oddSizeRun.fetchedUrls.includes(pngUrl));
+  const oddStatus = oddSizeRun.messages
+    .filter((m) => m.type === "xyfb-h5-assets-status")
+    .at(-1);
+  assert.equal(oddStatus?.hits, 1);
+  assert.equal(oddStatus?.ktx2Hits, 0);
 });
 
 async function runFeatureScenario(options: {

@@ -62,60 +62,85 @@ export async function runVerifyOrRepair(ctx: {
     restoreIndex = true;
   }
 
-  const objects = new Map<
+  const images = new Map<string, GameAssetImage>();
+  const variants = new Map<
     string,
-    | { kind: "image"; file: GameAssetImage }
-    | { kind: "variant"; file: GameAssetImage; variant: GameAssetVariant }
+    { variant: GameAssetVariant; originals: Set<string> }
   >();
-  for (const b of index.bundles) {
-    for (const f of b.files) {
-      objects.set(objectName(f), { kind: "image", file: f });
-      for (const variant of f.variants ?? []) {
-        objects.set(objectName(variant), {
-          kind: "variant",
-          file: f,
+  const needsDimensions = new Set<string>();
+  for (const bundle of index.bundles) {
+    for (const image of bundle.files) {
+      const name = objectName(image);
+      const previous = images.get(name);
+      check(!previous || previous.bytes === image.bytes, "integrity");
+      images.set(name, image);
+      for (const variant of image.variants ?? []) {
+        const key = objectName(variant);
+        const entry = variants.get(key) ?? {
           variant,
-        });
+          originals: new Set<string>(),
+        };
+        check(
+          entry.variant.bytes === variant.bytes &&
+            entry.variant.encoding === variant.encoding,
+          "integrity",
+        );
+        entry.originals.add(name);
+        variants.set(key, entry);
+        needsDimensions.add(name);
       }
     }
   }
 
   const refs = catalog.references(job.target);
-  check(refs.length === objects.size, "integrity");
+  check(refs.length === images.size + variants.size, "integrity");
   job.total = refs.length;
   catalog.checkpoint(job, true);
   const repairs: string[] = [];
-
+  const dimensions = new Map<string, { width: number; height: number }>();
+  // SQL row order is not a dependency order. Verify or stage originals first,
+  // then check every relationship using the dimensions of the accepted bytes.
+  refs.sort(
+    (a, b) => Number(variants.has(a.name)) - Number(variants.has(b.name)),
+  );
   for (const ref of refs) {
     await yieldTurn();
     catalog.checkpoint(job);
-    const spec = objects.get(ref.name);
-    const expectedBytes =
-      spec?.kind === "image"
-        ? spec.file.bytes
-        : spec?.kind === "variant"
-          ? spec.variant.bytes
-          : -1;
-    check(spec && expectedBytes === ref.bytes, "integrity");
-    if (!ctx.intact(ref.name, ref.bytes, true)) {
+    const image = images.get(ref.name);
+    const texture = variants.get(ref.name);
+    check((image?.bytes ?? texture?.variant.bytes) === ref.bytes, "integrity");
+    const intact = ctx.intact(ref.name, ref.bytes, true);
+    if (!intact) {
       check(job.operation === "repair", "integrity");
       check(freeBytes(root) >= reserve + ref.bytes, "capacity");
-      const bytes = readFile(root, ref.origin, ref.bytes);
-      if (spec.kind === "image") {
-        await validateImage(spec.file, bytes);
+    }
+    if (!intact || texture || needsDimensions.has(ref.name)) {
+      const bytes = readFile(
+        root,
+        intact ? objectPath(ref.name) : ref.origin,
+        ref.bytes,
+      );
+      if (image) {
+        dimensions.set(ref.name, await validateImage(image, bytes));
       } else {
-        const origName = objectName(spec.file);
-        const origBytes = readFile(root, objectPath(origName), spec.file.bytes);
-        const dims = await validateImage(spec.file, origBytes);
         check(
-          bytes.length === spec.variant.bytes &&
-            digest(bytes) === spec.variant.sha256 &&
-            validateKtx2Header(bytes, dims.width, dims.height),
+          texture &&
+            bytes.length === texture.variant.bytes &&
+            digest(bytes) === texture.variant.sha256,
           "integrity",
         );
+        for (const name of texture.originals) {
+          const dims = dimensions.get(name);
+          check(
+            dims && validateKtx2Header(bytes, dims.width, dims.height),
+            "integrity",
+          );
+        }
       }
-      writeNew(join(stage, ref.name), bytes);
-      repairs.push(ref.name);
+      if (!intact) {
+        writeNew(join(stage, ref.name), bytes);
+        repairs.push(ref.name);
+      }
     }
     job.completed++;
   }

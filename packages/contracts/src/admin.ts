@@ -190,3 +190,58 @@ export const NotificationConfirmationListSchema = z.strictObject({
 export const ConfirmationQuerySchema = z.strictObject({
   cursor: z.uuid().optional(),
 });
+
+export const H5DebugCaptureEntrySchema = z.strictObject({
+  capturedAt: z.iso.datetime({ offset: true }),
+  dir: z.enum(["out", "in"]),
+  cmd: z.string().trim().max(128).nullable().optional(),
+  seq: z.int().nullable().optional(),
+  resp: z.int().nullable().optional(),
+  code: z.int().nullable().optional(),
+  error: z.string().max(400).nullable().optional(),
+  compressed: z.boolean().optional(),
+  byteLength: z.int().nonnegative().max(16_777_216),
+  url: z.string().max(256).optional(),
+  decodeError: z.string().max(200).nullable().optional(),
+  structure: z.unknown().optional(),
+  body: z.unknown().optional(),
+});
+
+export type H5DebugCaptureEntry = z.infer<typeof H5DebugCaptureEntrySchema>;
+
+export const H5DebugCaptureRecordSchema = H5DebugCaptureEntrySchema.extend({
+  id: z.uuid(),
+  receivedAt: z.iso.datetime(),
+  roleId: z.string().max(64).nullable(),
+});
+
+export type H5DebugCaptureRecord = z.infer<typeof H5DebugCaptureRecordSchema>;
+
+export const AppendH5DebugCapturesRequestSchema = z.strictObject({
+  roleId: z.string().trim().min(1).max(64).optional(),
+  entries: z.array(H5DebugCaptureEntrySchema).min(1).max(30),
+});
+
+export type AppendH5DebugCapturesRequest = z.infer<
+  typeof AppendH5DebugCapturesRequestSchema
+>;
+
+export const AppendH5DebugCapturesResponseSchema = z.strictObject({
+  accepted: z.int().nonnegative(),
+  total: z.int().nonnegative(),
+});
+
+export const H5DebugCaptureListQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  cmd: z.string().trim().max(128).optional(),
+  dir: z.enum(["out", "in"]).optional(),
+});
+
+export const H5DebugCaptureListResponseSchema = z.strictObject({
+  total: z.int().nonnegative(),
+  items: z.array(H5DebugCaptureRecordSchema),
+});
+
+export const ClearH5DebugCapturesResponseSchema = z.strictObject({
+  cleared: z.int().nonnegative(),
+});

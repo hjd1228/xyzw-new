@@ -9,6 +9,8 @@ import {
   GameAssetTargetSchema,
   type GameAssetBundle,
   type GameAssetIndex,
+  type GameAssetImage,
+  type GameAssetVariant,
 } from "@xyzw/contracts";
 import { offlineSchema } from "./offline.js";
 import {
@@ -152,6 +154,31 @@ export function buildIndex(manifest: Manifest, base?: GameAssetIndex) {
   check(digest(JSON.stringify(result)) === manifest.targetSha256, "integrity");
   return result;
 }
+export function hasAssetVariant(
+  file: GameAssetImage | undefined,
+  variant: GameAssetVariant,
+) {
+  return (
+    file?.variants?.some(
+      (v) =>
+        v.format === variant.format &&
+        v.sha256 === variant.sha256 &&
+        v.encoding === variant.encoding &&
+        v.bytes === variant.bytes,
+    ) ?? false
+  );
+}
+
+function sameImage(a: GameAssetImage, b: GameAssetImage) {
+  return (
+    a.format === b.format &&
+    a.bytes === b.bytes &&
+    a.sha256 === b.sha256 &&
+    (a.variants?.length ?? 0) === (b.variants?.length ?? 0) &&
+    (a.variants ?? []).every((v) => hasAssetVariant(b, v))
+  );
+}
+
 export function diffBundles(
   current: GameAssetIndex | undefined,
   target: GameAssetIndex,
@@ -159,7 +186,7 @@ export function diffBundles(
   const before = new Map(current?.bundles.map((b) => [b.name, b]));
   const after = new Map(target.bundles.map((b) => [b.name, b]));
   const paths = (bundle?: GameAssetBundle) =>
-    new Map(bundle?.files.map((file) => [file.path, file.sha256]));
+    new Map(bundle?.files.map((file) => [file.path, file]));
   return [...new Set([...before.keys(), ...after.keys()])]
     .sort()
     .flatMap((name) => {
@@ -170,9 +197,10 @@ export function diffBundles(
       let changed = 0,
         added = 0,
         removed = 0;
-      for (const [path, hash] of next) {
-        if (!previous.has(path)) added++;
-        else if (previous.get(path) !== hash) changed++;
+      for (const [path, file] of next) {
+        const original = previous.get(path);
+        if (!original) added++;
+        else if (!sameImage(original, file)) changed++;
       }
       for (const path of previous.keys()) if (!next.has(path)) removed++;
       return from !== to || added || removed || changed

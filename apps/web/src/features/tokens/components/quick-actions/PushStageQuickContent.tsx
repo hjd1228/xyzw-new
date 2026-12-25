@@ -3,6 +3,7 @@ import { Clock, Play, RefreshCw, Square } from "lucide-react";
 import { Alert } from "@/components/ui/Alert";
 import { Switch } from "@/components/ui/Switch";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   usePushStatusQuery,
   useRoleActionMutation,
@@ -96,20 +97,25 @@ export function PushStageContent({ role, onClose }: QuickActionProps) {
   };
 
   const runAction = async (
-    actionId: "level" | "push.start" | "push.stop" | "push.logs"
+    actionId: "level" | "push.start" | "push.stop" | "push.logs",
+    options?: { silentSuccess?: boolean }
   ) => {
     setNotice(null);
     try {
       const res = await actionMutation.mutateAsync({ actionId });
-      if (actionId === "push.logs") {
+      if (actionId === "push.logs" || actionId === "level") {
         void pushQuery.refetch();
+      }
+      if (actionId === "push.logs") {
         setLogsRefreshToken((n) => n + 1);
       }
       if (actionId === "level") {
-        setNotice({
-          tone: "ok",
-          message: `已同步最新关卡：第 ${res.level ?? "未知"} 关。`,
-        });
+        if (!options?.silentSuccess) {
+          setNotice({
+            tone: "ok",
+            message: `已同步最新关卡：第 ${res.level ?? "未知"} 关。`,
+          });
+        }
       } else if (actionId === "push.start") {
         setNotice({
           tone: "ok",
@@ -133,6 +139,8 @@ export function PushStageContent({ role, onClose }: QuickActionProps) {
       });
     }
   };
+
+  useAutoFetch(role.id, () => runAction("level", { silentSuccess: true }));
 
   return (
     <div className="min-w-0 max-w-full bg-white text-[var(--ink-primary)] dark:bg-[var(--surface-panel)] dark:text-[var(--ink-primary)]">
@@ -358,7 +366,7 @@ export function PushStageContent({ role, onClose }: QuickActionProps) {
           className="inline-flex h-[40px] items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-white px-2 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-canvas)] disabled:opacity-45 cursor-pointer"
         >
           <RefreshCw
-            className={`h-3.5 w-3.5 ${pushQuery.isFetching ? "animate-spin" : ""}`}
+            className={`h-3.5 w-3.5 ${pushQuery.isFetching || actionMutation.isPending ? "animate-spin" : ""}`}
           />
           <span>刷新</span>
         </button>

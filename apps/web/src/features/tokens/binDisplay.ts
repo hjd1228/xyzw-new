@@ -91,6 +91,8 @@ export interface ImportedRolesBinSummary {
   unresolvedCount: number;
   /** Other (non-newly-imported) direct-scanned roles under this account still missing a BIN. */
   otherScannedMissingCount: number;
+  /** Renewed roles that only have manual_upload BIN(s), which rescan intentionally does not overwrite. */
+  renewedManualOnlyCount?: number;
 }
 
 /**
@@ -123,6 +125,13 @@ export function resolveImportedRolesBinSummary(params: {
   let linkedMatchedCount = 0;
   let linkedAttentionCount = 0;
   let missingCount = 0;
+  let renewedManualOnlyCount = 0;
+
+  const renewedRoleIds = new Set(
+    (result.outcomes ?? [])
+      .filter((item) => item.status === "renewed")
+      .map((item) => item.roleId)
+  );
 
   for (const roleId of verifiedRoleIds) {
     const linked = bins.items.filter((bin) => bin.roleId === roleId);
@@ -135,6 +144,13 @@ export function resolveImportedRolesBinSummary(params: {
       linkedMatchedCount += 1;
     } else {
       linkedAttentionCount += 1;
+    }
+    if (
+      renewedRoleIds.has(roleId) &&
+      linked.length > 0 &&
+      linked.every((bin) => bin.source === "manual_upload")
+    ) {
+      renewedManualOnlyCount += 1;
     }
   }
 
@@ -149,6 +165,7 @@ export function resolveImportedRolesBinSummary(params: {
     missingCount,
     unresolvedCount,
     otherScannedMissingCount,
+    ...(renewedManualOnlyCount > 0 ? { renewedManualOnlyCount } : {}),
   };
 }
 
@@ -167,6 +184,7 @@ export function resolveWxImportFeedbackTone(
   options?: WxImportFeedbackOptions
 ): "ok" | "info" | "warn" {
   if (options?.refreshFailed) return "warn";
+  if ((options?.binSummary?.renewedManualOnlyCount ?? 0) > 0) return "warn";
   if (options?.source === "bin_import") return "ok";
   const summary = options?.binSummary;
   if (
@@ -240,21 +258,25 @@ export function formatWxImportFeedback(
     summary.otherScannedMissingCount > 0
       ? `；另外账户下还有 ${summary.otherScannedMissingCount} 个其他扫码角色缺少 BIN`
       : "";
+  const manualOnlyNote =
+    (summary.renewedManualOnlyCount ?? 0) > 0
+      ? `；注意：其中 ${summary.renewedManualOnlyCount} 个已续期角色当前仅关联「手动上传」BIN（重扫不会覆盖手动文件），若 H5 仍提示“登录信息已失效”，请到「BIN 仓库」删除该旧手动文件后再重新扫码`
+      : "";
 
   if (summary.linkedMatchedCount === summary.totalTargets) {
-    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedMatchedCount} 个角色的已关联登录 BIN（身份已核实）${otherNote}，可在「BIN 仓库」查看或在 H5 启动窗口核对后启动。`;
+    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedMatchedCount} 个角色的已关联登录 BIN（身份已核实）${otherNote}${manualOnlyNote}，可在「BIN 仓库」查看或在 H5 启动窗口核对后启动。`;
   }
 
   if (summary.missingCount === summary.totalTargets) {
-    return `${base}。未在「BIN 仓库」查到本次导入角色的关联启动文件（${summary.missingCount} 个角色暂无关联 BIN）${otherNote}，请前往「BIN 仓库」查看或补传 .bin 原件。`;
+    return `${base}。未在「BIN 仓库」查到本次导入角色的关联启动文件（${summary.missingCount} 个角色暂无关联 BIN）${otherNote}${manualOnlyNote}，请前往「BIN 仓库」查看或补传 .bin 原件。`;
   }
 
   if (summary.unresolvedCount === summary.totalTargets) {
-    return `${base}。当前未能确认本次涉及角色的 BIN 关联状态${otherNote}，请前往「BIN 仓库」核对角色与启动文件的关联情况。`;
+    return `${base}。当前未能确认本次涉及角色的 BIN 关联状态${otherNote}${manualOnlyNote}，请前往「BIN 仓库」核对角色与启动文件的关联情况。`;
   }
 
   if (summary.linkedAttentionCount === summary.totalTargets) {
-    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedAttentionCount} 个角色的关联 BIN，但存在多个文件或身份待核实/不匹配${otherNote}，请前往「BIN 仓库」核对后再启动 H5。`;
+    return `${base}。已在「BIN 仓库」查到本次 ${summary.linkedAttentionCount} 个角色的关联 BIN，但存在多个文件或身份待核实/不匹配${otherNote}${manualOnlyNote}，请前往「BIN 仓库」核对后再启动 H5。`;
   }
 
   const parts: string[] = [];
@@ -271,5 +293,5 @@ export function formatWxImportFeedback(
     parts.push(`${summary.unresolvedCount} 个关联状态未能确认`);
   }
 
-  return `${base}。本次涉及角色 BIN 核对结果：${parts.join("，")}${otherNote}，请前往「BIN 仓库」查看或补传。`;
+  return `${base}。本次涉及角色 BIN 核对结果：${parts.join("，")}${otherNote}${manualOnlyNote}，请前往「BIN 仓库」查看或补传。`;
 }

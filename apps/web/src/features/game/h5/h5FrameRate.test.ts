@@ -1,0 +1,119 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  applyH5FrameRateToWindow,
+  loadSavedH5Fps,
+  readH5FrameRateFromWindow,
+  saveH5Fps,
+  type H5FrameWindow,
+} from "./h5FrameRate";
+
+function createMockH5Window() {
+  let nextRafId = 100;
+  const rafQueue = new Map<number, FrameRequestCallback>();
+  const clearedTimeouts: number[] = [];
+  let mainLoopCalls = 0;
+
+  const game = {
+    _prepared: true,
+    _paused: false,
+    _intervalId: 7, // simulate prior Cocos timer/rAF ID
+    _frameTime: 1000 / 30,
+    config: { frameRate: 30 },
+    setFrameRate(fps: number) {
+      this.config.frameRate = fps;
+    },
+    getFrameRate() {
+      return this.config.frameRate;
+    },
+    _setAnimFrame() {},
+    _runMainLoop() {},
+  };
+
+  const director = {
+    _maxParticleDeltaTime: 0,
+    mainLoop() {
+      mainLoopCalls += 1;
+    },
+  };
+
+  const win = {
+    cc: { game, director },
+    requestAnimationFrame(cb: FrameRequestCallback) {
+      const id = ++nextRafId;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    cancelAnimFrame(id: number) {
+      rafQueue.delete(id);
+    },
+    clearTimeout(id: number) {
+      clearedTimeouts.push(id);
+    },
+  } as unknown as H5FrameWindow;
+
+  function stepFrames(count: number, intervalMs: number, startMs = 1000) {
+    mainLoopCalls = 0;
+    for (let i = 0; i < count; i += 1) {
+      const pending = [...rafQueue.entries()];
+      rafQueue.clear();
+      const now = startMs + i * intervalMs;
+      for (const [, cb] of pending) {
+        cb(now);
+      }
+    }
+    return mainLoopCalls;
+  }
+
+  return { win, game, director, clearedTimeouts, stepFrames };
+}
+
+test("h5FrameRate persists and validates saved FPS preference", () => {
+  const map = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+
+  assert.equal(loadSavedH5Fps(storage), null);
+  saveH5Fps(60, storage);
+  assert.equal(loadSavedH5Fps(storage), 60);
+  saveH5Fps(120, storage);
+  assert.equal(loadSavedH5Fps(storage), 120);
+  map.set("xyzw.h5.targetFps", "999");
+  assert.equal(loadSavedH5Fps(storage), null);
+});
+
+test("applyH5FrameRateToWindow enforces exact 15/30/60/120 FPS via pure rAF on 120Hz displays and blocks game resets", () => {
+  const { win, game, clearedTimeouts, stepFrames } = createMockH5Window();
+
+  assert.equal(applyH5FrameRateToWindow(win, 120), true);
+  assert.ok(clearedTimeouts.includes(7), "previous Cocos intervalId must be cancelled");
+  assert.equal(readH5FrameRateFromWindow(win), 120);
+
+  // 120Hz display (8.333ms/frame) over 120 ticks (~1s): 120 FPS runs every tick
+  assert.equal(stepFrames(120, 1000 / 120, 1000), 120);
+
+  // Internal game HighFPSStartTask / AFK reset to 30 must be ignored while locked
+  game.setFrameRate(30);
+  assert.equal(game.getFrameRate?.(), 120);
+  assert.equal(game.config.frameRate, 120);
+  assert.equal(stepFrames(120, 1000 / 120, 3000), 120);
+
+  // Switch to 60 FPS on 120Hz display -> ~60 mainLoop calls per 120 ticks
+  assert.equal(applyH5FrameRateToWindow(win, 60), true);
+  assert.equal(stepFrames(120, 1000 / 120, 5000), 60);
+
+  // Switch to 30 FPS on 120Hz display -> ~30 mainLoop calls per 120 ticks
+  assert.equal(applyH5FrameRateToWindow(win, 30), true);
+  assert.equal(stepFrames(120, 1000 / 120, 7000), 30);
+
+  // Switch to 15 FPS on 60Hz display (16.667ms/frame) over 60 ticks -> ~15 calls
+  assert.equal(applyH5FrameRateToWindow(win, 15), true);
+  assert.equal(stepFrames(60, 1000 / 60, 9000), 15);
+});

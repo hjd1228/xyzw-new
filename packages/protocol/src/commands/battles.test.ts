@@ -45,7 +45,7 @@ test("arena selectors accept bounded integer aliases without changing the select
     assert.throws(() => parseArenaTargets(bad));
 });
 
-test("arena and PVP take an explicit version, paid refresh, skipped tower fights and club recruitment are not allowed", () => {
+test("arena and PVP take an explicit version, refresh is boolean, skipped tower fights and club recruitment are not allowed", () => {
   for (const battle of [
     commands.fight_startpvp,
     commands.fight_startareaarena,
@@ -69,7 +69,7 @@ test("arena and PVP take an explicit version, paid refresh, skipped tower fights
     commands.arena_getareatarget.payload.safeParse({ refresh: false }).success,
   );
   assert.ok(
-    !commands.arena_getareatarget.payload.safeParse({ refresh: true }).success,
+    commands.arena_getareatarget.payload.safeParse({ refresh: true }).success,
   );
   assert.ok(
     !commands.evotower_fight.payload.safeParse({

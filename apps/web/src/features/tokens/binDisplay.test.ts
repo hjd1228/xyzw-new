@@ -549,4 +549,30 @@ test("formatWxImportFeedback and resolveImportedRolesBinSummary use server outco
   assert.match(skippedOutcomeMsg, /跳过 1 个已有角色（未触发凭证覆盖/);
   assert.match(skippedOutcomeMsg, /1 个角色暂无关联 BIN/);
   assert.doesNotMatch(skippedOutcomeMsg, /覆盖更新 \d+ 个/);
+
+  // Renewed role that only has a manual_upload BIN warns the user instead of falsely reassuring
+  const manualBin = makeBin({
+    id: BIN_1,
+    roleId: ROLE_DIRECT_1,
+    source: "manual_upload",
+    identityStatus: "matched",
+  });
+  const manualOnlySummary = resolveImportedRolesBinSummary({
+    result: renewedRes,
+    bins: { items: [manualBin], scannedRolesWithoutBin: [] },
+  });
+  assert.equal(manualOnlySummary.renewedManualOnlyCount, 1);
+  const manualOnlyMsg = formatWxImportFeedback(renewedRes, {
+    source: "wx_scan",
+    binSummary: manualOnlySummary,
+  });
+  assert.match(manualOnlyMsg, /仅关联「手动上传」BIN/);
+  assert.match(manualOnlyMsg, /删除该旧手动文件后再重新扫码/);
+  assert.equal(
+    resolveWxImportFeedbackTone({
+      source: "wx_scan",
+      binSummary: manualOnlySummary,
+    }),
+    "warn"
+  );
 });

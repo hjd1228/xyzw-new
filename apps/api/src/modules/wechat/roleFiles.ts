@@ -430,43 +430,93 @@ export function refreshScannedBin(
   db: Db,
   key: string,
   role: Role,
+  selected: Pick<DirectRole, "id" | "serverId">,
   bytes: Buffer,
 ) {
-  const source = scanSource(db, role);
-  if (!source) return;
-  const saved = openScanSource(db, key, role, source);
-  let before: Uint8Array | undefined, after: Uint8Array | undefined;
-  try {
-    // The transport mask changes even when the underlying authorization didn't.
-    before = unpack(saved, 8 * 1024 * 1024);
-    after = unpack(bytes, 8 * 1024 * 1024);
-    if (Buffer.compare(before, after) === 0) return;
-    const meta = binMetadata(key, role.userId, bytes);
-    if (
-      meta.fileAccount !== source.account ||
-      meta.fileServerId !== source.serverId ||
-      (meta.declaredRoleId && meta.declaredRoleId !== source.gameRoleId)
+  const meta = binMetadata(key, role.userId, bytes);
+  if (
+    meta.fileServerId !== selected.serverId ||
+    (meta.declaredRoleId && meta.declaredRoleId !== selected.id)
+  )
+    throw conflict();
+  // Explicit user-confirmed scan/rescan must refresh matching auto-saved scan
+  // BIN(s) even when displayed server labels changed, accountDigest is null,
+  // legacy rows lack fileServerId, or multiple scan BINs exist, while never
+  // modifying manually uploaded BINs (scanGameRoleId IS NULL).
+  const files = db
+    .select({
+      id: bins.id,
+      sha256: bins.sha256,
+      encrypted: bins.encrypted,
+      fileServerId: bins.fileServerId,
+    })
+    .from(bins)
+    .where(
+      and(
+        eq(bins.userId, role.userId),
+        eq(bins.roleId, role.id),
+        eq(bins.scanGameRoleId, selected.id),
+        lte(bins.sizeBytes, H5_BIN_MAX_BYTES),
+      ),
     )
-      throw conflict();
-    const updated = db
-      .update(bins)
-      .set({
-        ...meta,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        sizeBytes: bytes.length,
-        uploadedAt: iso(),
-        encrypted: sealBytes(
+    .limit(100)
+    .all();
+  if (!files.length) return;
+  let after: Uint8Array | undefined;
+  try {
+    after = unpack(bytes, 8 * 1024 * 1024);
+    const nextSha = createHash("sha256").update(bytes).digest("hex");
+    for (const file of files) {
+      if (file.fileServerId !== null && file.fileServerId !== selected.serverId)
+        continue;
+      let saved: Buffer | undefined;
+      let before: Uint8Array | undefined;
+      try {
+        saved = unsealBytes(
           key,
-          "bin:" + role.userId + ":" + source.id,
-          bytes,
-        ),
-      })
-      .where(linkedSource(role, source))
-      .run();
-    if (updated.changes !== 1) throw conflict();
+          "bin:" + role.userId + ":" + file.id,
+          file.encrypted,
+        );
+        if (
+          file.fileServerId === null &&
+          binMetadata(key, role.userId, saved).fileServerId !== selected.serverId
+        )
+          continue;
+        // The transport mask changes even when the underlying authorization didn't.
+        before = unpack(saved, 8 * 1024 * 1024);
+        if (Buffer.compare(before, after) === 0 && file.fileServerId !== null)
+          continue;
+        const updated = db
+          .update(bins)
+          .set({
+            ...meta,
+            sha256: nextSha,
+            sizeBytes: bytes.length,
+            uploadedAt: iso(),
+            encrypted: sealBytes(
+              key,
+              "bin:" + role.userId + ":" + file.id,
+              bytes,
+            ),
+          })
+          .where(
+            and(
+              eq(bins.id, file.id),
+              eq(bins.userId, role.userId),
+              eq(bins.roleId, role.id),
+              eq(bins.sha256, file.sha256),
+              eq(bins.scanGameRoleId, selected.id),
+              lte(bins.sizeBytes, H5_BIN_MAX_BYTES),
+            ),
+          )
+          .run();
+        if (updated.changes !== 1) throw conflict();
+      } finally {
+        before?.fill(0);
+        saved?.fill(0);
+      }
+    }
   } finally {
-    before?.fill(0);
     after?.fill(0);
-    saved.fill(0);
   }
 }

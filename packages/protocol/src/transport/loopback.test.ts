@@ -123,6 +123,10 @@ test(
               legionData: { id: 7, announcement: "龍盟" },
             });
             break;
+          case "arena_startarea":
+          case "arena_getareatarget":
+          case "arena_getbattlerecord":
+          case "role_gettargetteam":
           case "arena_getarearank":
           case "rank_getserverrank":
           case "legion_getarearank":
@@ -180,6 +184,11 @@ test(
       level: 3,
     });
     for (const [cmd, payload] of [
+      ["arena_startarea", {}],
+      ["arena_getareatarget", { refresh: true }],
+      ["arena_getbattlerecord", {}],
+      ["role_gettargetteam", { targetId: 2 }],
+      ["arena_getarearank", { rankType: 0 }],
       ["arena_getarearank", { rankType: 1 }],
       ["rank_getserverrank", {}],
       ["legion_getarearank", {}],
@@ -191,6 +200,6 @@ test(
       assert.deepEqual((await send(cmd, payload)).data, { board: cmd });
     assert.equal((await send("club_getinfo")).errorMessage, "游戏回包解析失败");
     assert.equal(client.getStatus("test"), "disconnected");
-    assert.equal(seen.length, 16);
+    assert.equal(seen.length, 21);
   },
 );

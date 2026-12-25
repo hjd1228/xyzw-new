@@ -4,6 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Panel } from "@/components/ui/Panel";
 import { fetchRanking } from "@/features/game/api";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   buildRankingScopeKey,
   createEmptyRankingQueryState,
@@ -20,6 +21,7 @@ import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
 export interface ClubTowerProgressSectionProps {
   roleId: string;
   compact?: boolean;
+  autoLoad?: boolean;
   /** Optional preloaded state for unit/SSR component tests. */
   initialState?: RankingQueryState;
 }
@@ -27,6 +29,7 @@ export interface ClubTowerProgressSectionProps {
 export function ClubTowerProgressSection({
   roleId,
   compact = false,
+  autoLoad = false,
   initialState,
 }: ClubTowerProgressSectionProps) {
   const towerRequest = { board: "tower" } as const;
@@ -59,6 +62,8 @@ export function ClubTowerProgressSection({
   const handleQuery = () => {
     void controllerRef.current?.query({ board: "tower" });
   };
+
+  useAutoFetch(autoLoad && !initialState ? roleId : null, handleQuery);
 
   const data: TowerRanking | null =
     state.status === "success" &&

@@ -1052,6 +1052,111 @@ function preview(
   };
   type Failure = Extract<H5FrameEvent, { type: "fatal" }>["code"];
   if (client.__xyzwH5Abort?.signal.aborted) return;
+  const installWsCommandTap = () => {
+    type TapEntry = {
+      dir: "out" | "in";
+      at: number;
+      url: string;
+      bytes: Uint8Array;
+    };
+    type TapListener = (entry: TapEntry) => void;
+    const win = window as Window & {
+      __xyzwCmdTap?: { setListener: (fn: TapListener | null) => void };
+      WebSocket?: typeof WebSocket;
+    };
+    if (win.__xyzwCmdTap || typeof win.WebSocket !== "function") return;
+    let listener: TapListener | null = null;
+    const stripQuery = (raw: string) => {
+      try {
+        const parsed = new URL(raw, location.href);
+        return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+      } catch {
+        return raw.split("?")[0] ?? "";
+      }
+    };
+    const emit = (dir: "out" | "in", url: string, raw: unknown) => {
+      const fn = listener;
+      if (!fn) return;
+      const at = Date.now();
+      const safeUrl = stripQuery(url);
+      if (raw instanceof ArrayBuffer) {
+        try {
+          fn({ dir, at, url: safeUrl, bytes: new Uint8Array(raw).slice() });
+        } catch {
+          // Never disturb game WebSocket traffic.
+        }
+        return;
+      }
+      if (ArrayBuffer.isView(raw)) {
+        try {
+          fn({
+            dir,
+            at,
+            url: safeUrl,
+            bytes: new Uint8Array(
+              raw.buffer,
+              raw.byteOffset,
+              raw.byteLength,
+            ).slice(),
+          });
+        } catch {
+          // Never disturb game WebSocket traffic.
+        }
+        return;
+      }
+      if (typeof Blob !== "undefined" && raw instanceof Blob) {
+        void raw
+          .arrayBuffer()
+          .then((buf) => {
+            if (!listener) return;
+            try {
+              listener({ dir, at, url: safeUrl, bytes: new Uint8Array(buf) });
+            } catch {
+              // Ignore listener errors.
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    const NativeWS = win.WebSocket;
+    const origSend = NativeWS.prototype.send;
+    NativeWS.prototype.send = function (
+      this: WebSocket,
+      data: string | ArrayBufferLike | Blob | ArrayBufferView,
+    ) {
+      if (listener) emit("out", this.url || "", data);
+      return origSend.call(this, data);
+    };
+    const PatchedWS = function (
+      this: WebSocket,
+      url: string | URL,
+      protocols?: string | string[],
+    ) {
+      const ws =
+        protocols !== undefined
+          ? new NativeWS(url, protocols)
+          : new NativeWS(url);
+      const fallbackUrl = String(url);
+      ws.addEventListener("message", (ev: MessageEvent) => {
+        if (listener) emit("in", ws.url || fallbackUrl, ev.data);
+      });
+      return ws;
+    } as unknown as typeof WebSocket;
+    PatchedWS.prototype = NativeWS.prototype;
+    Object.defineProperties(PatchedWS, {
+      CONNECTING: { value: NativeWS.CONNECTING, enumerable: true },
+      OPEN: { value: NativeWS.OPEN, enumerable: true },
+      CLOSING: { value: NativeWS.CLOSING, enumerable: true },
+      CLOSED: { value: NativeWS.CLOSED, enumerable: true },
+    });
+    win.WebSocket = PatchedWS;
+    win.__xyzwCmdTap = {
+      setListener(fn) {
+        listener = typeof fn === "function" ? fn : null;
+      },
+    };
+  };
+  installWsCommandTap();
   let settled = false;
   let bootStarted = false;
   function notify(code?: Failure) {
@@ -1205,15 +1310,22 @@ function preview(
         return null;
       const hasExt = (name: string) => {
         try {
-          if (client.cc?.renderer?.device?.ext?.(name)) return true;
+          const dev = client.cc?.renderer?.device;
+          if (dev && typeof dev.ext === "function") {
+            return Boolean(dev.ext(name));
+          }
         } catch {
-          // Probe via offscreen canvas fallback below.
+          // Probe via offscreen WebGL 1 canvas fallback below.
         }
         try {
           const canvas = document.createElement?.("canvas") as
             | HTMLCanvasElement
             | undefined;
-          const gl = canvas?.getContext?.("webgl2") ?? canvas?.getContext?.("webgl");
+          // Cocos Creator 2.4.x always uses WebGL 1; never probe WebGL 2.
+          const gl = (canvas?.getContext?.("webgl") ??
+            canvas?.getContext?.(
+              "experimental-webgl",
+            )) as WebGLRenderingContext | null | undefined;
           return Boolean(
             gl &&
               (gl.getExtension(name) ||
@@ -1450,14 +1562,26 @@ function preview(
       const activeIndex = sharedIndex;
       const origDownload = downloader.download.bind(downloader);
       const imageExts = new Set([".png", ".webp", ".jpg", ".jpeg"]);
-      const ktx2Cap = detectKtx2Cap();
+      let resolvedKtx2Cap:
+        | { basisFormat: number; cocosPixelFormat: number }
+        | null
+        | undefined;
+      const getKtx2Cap = () => {
+        // Defer caching until Cocos initializes its real WebGL 1 device so we
+        // verify extension availability against the actual game context.
+        if (client.cc?.renderer?.device) {
+          if (resolvedKtx2Cap === undefined) resolvedKtx2Cap = detectKtx2Cap();
+          return resolvedKtx2Cap;
+        }
+        return detectKtx2Cap();
+      };
       const texProto = client.cc?.Texture2D?.prototype;
-      if (ktx2Cap && texProto && typeof texProto.initWithData === "function") {
+      if (texProto && typeof texProto.initWithData === "function") {
         const desc = Object.getOwnPropertyDescriptor(texProto, "_nativeAsset");
         if (desc?.set && !(desc.set as { __xyzwKtx2?: boolean }).__xyzwKtx2) {
           const origSet = desc.set;
           const wrappedSet = function (
-            this: { _format?: number },
+            this: { _format?: number; _genMipmaps?: boolean },
             value: { _compressed?: boolean; _xyzwPixelFormat?: number },
           ) {
             if (
@@ -1466,6 +1590,9 @@ function preview(
               typeof value._xyzwPixelFormat === "number"
             ) {
               this._format = value._xyzwPixelFormat;
+              // Single-level KTX2 cannot call gl.generateMipmap(); leaving
+              // _genMipmaps=true on POT textures leaves mipmaps incomplete -> black quad.
+              this._genMipmaps = false;
             }
             return origSet.call(this, value);
           };
@@ -1538,7 +1665,13 @@ function preview(
           };
           pageAbort?.addEventListener("abort", onPageAbort, { once: true });
           try {
-            // Tier 1: KTX2 variant via same-origin Basis Worker when GPU supports S3TC/ETC2
+            // Tier 1: KTX2 variant via same-origin Basis Worker when GPU supports S3TC/ETC2.
+            // compressedTexImage2D ignores UNPACK_PREMULTIPLY_ALPHA_WEBGL and UNPACK_FLIP_Y_WEBGL,
+            // so skip KTX2 for premultiplied/flipped textures (e.g. Spine atlases) and use Tier 2.
+            const needsUnpackTransform = Boolean(
+              options && (options.__premultiplyAlpha__ || options.__flipY__),
+            );
+            const ktx2Cap = needsUnpackTransform ? null : getKtx2Cap();
             if (entry.ktx2 && ktx2Cap && !ktx2Disabled) {
               try {
                 const ktxBuf = await fetchVerifiedBytes(
@@ -1554,19 +1687,34 @@ function preview(
                     ktx2Cap.basisFormat,
                   );
                   if (done || pageAbort?.aborted) return;
-                  pageAbort?.removeEventListener("abort", onPageAbort);
-                  done = true;
-                  hits += 1;
-                  ktx2Hits += 1;
-                  scheduleAssetStatus();
-                  onComplete?.(null, {
-                    _data: new Uint8Array(decoded.data),
-                    _compressed: true,
-                    width: decoded.width,
-                    height: decoded.height,
-                    _xyzwPixelFormat: ktx2Cap.cocosPixelFormat,
-                  });
-                  return;
+                  // WebGL 1 compressedTexImage2D (DXT5 strictly, and ETC2 on mobile ANGLE/Metal)
+                  // requires 4x4 block-aligned dimensions and exact 16-byte/block payload size;
+                  // non-aligned sprites fall through cleanly to Tier 2 verified PNG/WebP/JPEG.
+                  const expectedCompressedBytes =
+                    decoded.width > 0 &&
+                    decoded.height > 0 &&
+                    (decoded.width & 3) === 0 &&
+                    (decoded.height & 3) === 0
+                      ? (decoded.width >> 2) * (decoded.height >> 2) * 16
+                      : 0;
+                  if (
+                    expectedCompressedBytes > 0 &&
+                    decoded.data.byteLength === expectedCompressedBytes
+                  ) {
+                    pageAbort?.removeEventListener("abort", onPageAbort);
+                    done = true;
+                    hits += 1;
+                    ktx2Hits += 1;
+                    scheduleAssetStatus();
+                    onComplete?.(null, {
+                      _data: new Uint8Array(decoded.data),
+                      _compressed: true,
+                      width: decoded.width,
+                      height: decoded.height,
+                      _xyzwPixelFormat: ktx2Cap.cocosPixelFormat,
+                    });
+                    return;
+                  }
                 }
               } catch {
                 // Fall through to Tier 2 (verified same-release PNG/WebP/JPEG).

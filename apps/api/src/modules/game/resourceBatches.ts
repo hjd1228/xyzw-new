@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { and, desc, eq } from "drizzle-orm";
 import * as c from "@xyzw/contracts";
 import type { Db } from "../../db/client.js";
@@ -7,6 +6,8 @@ import { iso } from "../../plugins/auth.js";
 import { conflict, missing } from "../../plugins/errorHandler.js";
 import type { Scheduler } from "../../scheduler/tasks.js";
 import { operationBatch } from "../task-control/operationLogs.js";
+import { readArenaRecords } from "./arena/store.js";
+import { hasArenaOptions } from "./arena/targeting.js";
 import { defaultPaceWait, type PaceWait } from "./battles.js";
 import {
   executeResourceBatch,
@@ -90,13 +91,34 @@ export function resourceBatchService(
   function start(role: Role, input: c.ResourceBatchStart) {
     const existing = lookup(role.id, input.requestId);
     if (existing) {
-      if (!isDeepStrictEqual(existing.action, input.action)) throw conflict();
+      if (!c.matchesResourceBatchAction(existing.action, input.action))
+        throw conflict();
       return existing;
     }
     const receipts = operationBatch(db, role.id);
     const batch = newResourceBatch(role.id, receipts.batchId, input);
     const { batchId } = batch;
     const controller = new AbortController();
+    const action = input.action;
+    const history = hasArenaOptions(action)
+      ? readArenaRecords(db, role.id).items
+      : [];
+    // While a temporary team may be active, an orderly shutdown must let the
+    // same authorized session finish restoration. No reconnect or fight retry.
+    const restoring =
+      (action.actionId === "monthly.fill" || action.actionId === "arena") &&
+      action.teamId !== undefined;
+    const transport = restoring ? new AbortController() : controller;
+    let forceClose: NodeJS.Timeout | undefined;
+    if (restoring)
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          // Bound draining one in-flight command plus the save and readback.
+          forceClose = setTimeout(() => transport.abort(), 31000).unref();
+        },
+        { once: true },
+      );
     return new Promise<c.ResourceBatch>((resolve, reject) => {
       let reserved = false;
       const done = tasks
@@ -109,8 +131,9 @@ export function resourceBatchService(
               () => save(batch),
               controller.signal,
               wait,
+              { selfId: role.gameRoleId, history },
             ),
-          controller.signal,
+          transport.signal,
           {
             onReserved: () => {
               const snapshot = c.ResourceBatchSchema.parse(batch);
@@ -130,7 +153,12 @@ export function resourceBatchService(
         )
         .then(
           (reason) =>
-            finish(batch, controller.signal.aborted ? "interrupted" : reason),
+            finish(
+              batch,
+              controller.signal.aborted && reason !== "lineup_unconfirmed"
+                ? "interrupted"
+                : reason,
+            ),
           (error) => {
             if (!reserved) reject(error);
             else
@@ -141,7 +169,10 @@ export function resourceBatchService(
           },
         )
         .catch(reportFailure)
-        .finally(() => running.delete(batchId));
+        .finally(() => {
+          clearTimeout(forceClose);
+          running.delete(batchId);
+        });
       if (reserved) running.set(batchId, { batch, controller, done });
     });
   }

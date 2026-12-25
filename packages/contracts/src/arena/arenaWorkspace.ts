@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TeamIdSchema } from "../gameplay.js";
+import { TeamIdSchema } from "../game.js";
 
 /**
  * 竞技场流派预置清单（前后端唯一数据源）
@@ -25,19 +25,68 @@ export const ARENA_DEFAULT_SKIP_LINEUPS = ["吕赵", "关羽"] as const;
 export const ARENA_FIGHT_COUNT_PRESETS = [1, 3, 5, 10, 20] as const;
 
 const gameId = z.string().regex(/^[1-9]\d{0,31}$/);
-const safeName = z.string().trim().min(1).max(100);
-const lineupLabel = z.string().trim().min(1).max(48);
-const powerText = z.string().regex(/^\d{1,40}$/);
-const avatarUrl = z
+const safeName = z
   .string()
-  .url()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[^\p{Cc}]+$/u);
+const lineupLabel = z
+  .string()
+  .trim()
+  .min(1)
+  .max(48)
+  .regex(/^[^\p{Cc}]+$/u);
+const powerText = z.string().regex(/^\d{1,40}$/);
+// Only public, credential-free HTTPS domains. Never expose signed URLs.
+export const ArenaAvatarUrlSchema = z
+  .url({ protocol: /^https$/, hostname: z.regexes.domain })
   .max(1024)
-  .refine((value) => value.startsWith("https://"), "Avatar must use HTTPS");
+  .refine((value) => {
+    const url = URL.parse(value);
+    return (
+      !!url &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      !/[?#@\\\s\p{Cc}]/u.test(value) &&
+      !/\.(?:localhost|local|internal|lan|home|corp|intranet|home\.arpa)$/i.test(
+        url.hostname,
+      )
+    );
+  });
 const nonnegative = z.int().nonnegative();
 const positive = z.int().positive();
 const heroId = z.int().min(101).max(599);
 
-const distinct = <T>(items: readonly T[]) => new Set(items).size === items.length;
+const distinct = <T>(items: readonly T[]) =>
+  new Set(items).size === items.length;
+
+const manualKey = z
+  .string()
+  .trim()
+  .max(105)
+  .refine(
+    (key) =>
+      gameId.safeParse(key).success ||
+      (key.startsWith("name:") &&
+        key.slice(5).trim() === key.slice(5) &&
+        safeName.safeParse(key.slice(5)).success),
+  );
+
+export const ArenaAvoidSchema = z
+  .strictObject({
+    roleIds: z.array(positive).min(1).max(100).refine(distinct).optional(),
+    heroIds: z.array(heroId).min(1).max(50).refine(distinct).optional(),
+    lineupTypes: z
+      .array(lineupLabel)
+      .min(1)
+      .max(32)
+      .refine(distinct)
+      .optional(),
+  })
+  .refine((v) => v.roleIds || v.heroIds || v.lineupTypes);
+export type ArenaAvoid = z.infer<typeof ArenaAvoidSchema>;
 
 /**
  * 手动对手流派分类条目
@@ -45,7 +94,7 @@ const distinct = <T>(items: readonly T[]) => new Set(items).size === items.lengt
  */
 export const ArenaManualLineupEntrySchema = z
   .strictObject({
-    key: z.string().trim().min(1).max(110),
+    key: manualKey,
     roleId: gameId.nullable(),
     name: safeName.nullable(),
     lineupType: lineupLabel,
@@ -104,9 +153,9 @@ export const ArenaRankItemSchema = z.strictObject({
   serverId: gameId.nullable(),
   score: nonnegative.nullable(),
   power: powerText.nullable(),
-  avatarUrl: avatarUrl.nullable(),
+  avatarUrl: ArenaAvatarUrlSchema.nullable(),
   lineupType: lineupLabel.nullable(),
-  heroIds: z.array(heroId).max(5).optional(),
+  heroIds: z.array(heroId).max(5).refine(distinct).optional(),
   isSelf: z.boolean(),
 });
 export type ArenaRankItem = z.infer<typeof ArenaRankItemSchema>;
@@ -120,15 +169,16 @@ export const ArenaTargetCandidateSchema = z.strictObject({
   rank: positive.nullable(),
   score: nonnegative.nullable(),
   power: powerText.nullable(),
-  avatarUrl: avatarUrl.nullable(),
+  avatarUrl: ArenaAvatarUrlSchema.nullable(),
   lineupType: lineupLabel.nullable(),
-  heroIds: z.array(heroId).max(5).optional(),
+  heroIds: z.array(heroId).max(5).refine(distinct).optional(),
 });
 export type ArenaTargetCandidate = z.infer<typeof ArenaTargetCandidateSchema>;
 
 /**
  * 竞技场概览刷新请求与响应（POST /api/v1/game/roles/:roleId/arena/overview）
  */
+export const ArenaWorkspaceQuerySchema = z.strictObject({});
 export const ArenaOverviewRequestSchema = z.strictObject({
   enrichTopLineups: z.boolean().optional(),
   includeCandidates: z.boolean().optional(),
@@ -155,7 +205,10 @@ export const ArenaOverviewSchema = z
     rankSource: z.enum(["area_rank", "peak_fallback"]),
     self: ArenaSelfSummarySchema,
     rankList: z.array(ArenaRankItemSchema).max(200),
-    candidates: z.array(ArenaTargetCandidateSchema).max(50),
+    candidates: z
+      .array(ArenaTargetCandidateSchema)
+      .max(50)
+      .refine((rows) => distinct(rows.map((item) => item.roleId))),
     recordsSyncedCount: nonnegative.nullable(),
   })
   .refine(
@@ -174,7 +227,7 @@ export const ArenaRecordItemSchema = z.strictObject({
   direction: z.enum(["attack", "defense", "unknown"]),
   opponentRoleId: gameId.nullable(),
   opponentName: safeName.nullable(),
-  opponentAvatarUrl: avatarUrl.nullable(),
+  opponentAvatarUrl: ArenaAvatarUrlSchema.nullable(),
   detectedLineupType: lineupLabel.nullable(),
   isWin: z.boolean().nullable(),
   scoreDelta: z.int().nullable(),
@@ -182,12 +235,19 @@ export const ArenaRecordItemSchema = z.strictObject({
 });
 export type ArenaRecordItem = z.infer<typeof ArenaRecordItemSchema>;
 
-export const ArenaRecordsResponseSchema = z.strictObject({
-  roleId: z.uuid(),
-  updatedAt: z.iso.datetime().nullable(),
-  retentionDays: z.int().min(1).max(365),
-  items: z.array(ArenaRecordItemSchema).max(500),
-});
+export const ArenaRecordsResponseSchema = z
+  .strictObject({
+    roleId: z.uuid(),
+    updatedAt: z.iso.datetime().nullable(),
+    retentionDays: z.int().min(1).max(365),
+    items: z
+      .array(ArenaRecordItemSchema)
+      .max(500)
+      .refine((items) => distinct(items.map((item) => item.id))),
+  })
+  .refine((history) =>
+    history.items.every((item) => item.roleId === history.roleId),
+  );
 export type ArenaRecordsResponse = z.infer<typeof ArenaRecordsResponseSchema>;
 
 export const ArenaRecordsSyncRequestSchema = z.strictObject({});
@@ -196,7 +256,7 @@ export type ArenaRecordsSyncRequest = z.infer<
 >;
 
 export const ArenaRecordsSyncResponseSchema =
-  ArenaRecordsResponseSchema.extend({
+  ArenaRecordsResponseSchema.safeExtend({
     syncedCount: nonnegative,
   });
 export type ArenaRecordsSyncResponse = z.infer<
@@ -204,7 +264,7 @@ export type ArenaRecordsSyncResponse = z.infer<
 >;
 
 /**
- * 后端扩展参考：竞技场智能批次挑战附加策略参数（交接给 resource-batches actionId="arena"）
+ * 竞技场批次的显式策略快照。未提交的选项不会从角色偏好中静默补入。
  */
 export const ArenaSmartBattleOptionsSchema = z.strictObject({
   teamId: TeamIdSchema.optional(),
@@ -214,13 +274,24 @@ export const ArenaSmartBattleOptionsSchema = z.strictObject({
   manualLineups: z
     .array(
       z.strictObject({
-        key: z.string().trim().min(1).max(110),
+        key: manualKey,
         lineupType: lineupLabel,
       }),
     )
     .max(200)
+    .refine((items) => distinct(items.map((item) => item.key)))
     .optional(),
 });
 export type ArenaSmartBattleOptions = z.infer<
   typeof ArenaSmartBattleOptionsSchema
 >;
+
+export const ArenaActionSchema = z.strictObject({
+  actionId: z.literal("arena"),
+  count: ArenaPreferencesPayloadSchema.shape.fightCount,
+  avoid: ArenaAvoidSchema.optional(),
+});
+export const ArenaBatchActionSchema = ArenaActionSchema.extend(
+  ArenaSmartBattleOptionsSchema.shape,
+);
+export type ArenaBatchAction = z.infer<typeof ArenaBatchActionSchema>;

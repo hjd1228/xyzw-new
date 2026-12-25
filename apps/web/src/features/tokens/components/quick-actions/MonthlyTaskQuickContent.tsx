@@ -3,6 +3,7 @@ import { Calendar, CheckCircle2, Play, PlayCircle, RefreshCw } from "lucide-reac
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   useRoleActionMutation,
   type ActionResponse,
@@ -42,15 +43,17 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
   });
   const batchStartLocked = isResourceBatchStartLocked(batchState);
 
-  const handleQuery = async () => {
+  const handleQuery = async (silentSuccess = false) => {
     setNotice(null);
     try {
       const res = await actionMutation.mutateAsync({ actionId: "monthly" });
       setResult(res);
-      setNotice({
-        tone: "ok",
-        message: `已查询本月进度（${res.period?.date ?? "上海时间"}）。`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message: `已查询本月进度（${res.period?.date ?? "上海时间"}）。`,
+        });
+      }
     } catch (error) {
       setNotice({
         tone: "danger",
@@ -59,6 +62,8 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
       });
     }
   };
+
+  useAutoFetch(role.id, () => handleQuery(true));
 
   const handleRequestFill = () => {
     setNotice(null);

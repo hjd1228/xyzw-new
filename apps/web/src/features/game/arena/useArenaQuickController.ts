@@ -10,6 +10,7 @@ import {
   type RoleSummary,
 } from "@xyzw/contracts";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import { useResourceBatchController } from "@/features/game/components/ResourceBatchCard";
 import {
   isActiveResourceBatchStatus,
@@ -53,6 +54,7 @@ export function useArenaQuickController(role: RoleSummary) {
     createDefaultArenaPreferences()
   );
   const [prefsUpdatedAt, setPrefsUpdatedAt] = useState<string | null>(null);
+  const [prefsLoadedRoleId, setPrefsLoadedRoleId] = useState<string | null>(null);
   const [overview, setOverview] = useState<ArenaOverview | null>(null);
   const [records, setRecords] = useState<ArenaRecordItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -126,33 +128,38 @@ export function useArenaQuickController(role: RoleSummary) {
 
   useEffect(() => {
     let active = true;
+    setPrefsLoadedRoleId(null);
     void Promise.all([
       loadArenaPreferences(role.id),
       loadArenaRecords(role.id).catch(() => null),
-    ]).then(([prefsRes, recRes]) => {
-      if (!active) return;
-      setPreferences({
-        formationId: prefsRes.preferences.formationId,
-        fightCount: prefsRes.preferences.fightCount,
-        preferredWinRate: prefsRes.preferences.preferredWinRate,
-        skipLineups: prefsRes.preferences.skipLineups,
-        avoidRoleIds: prefsRes.preferences.avoidRoleIds,
-        avoidHeroIds: prefsRes.preferences.avoidHeroIds,
-        manualLineups: prefsRes.preferences.manualLineups,
+    ])
+      .then(([prefsRes, recRes]) => {
+        if (!active) return;
+        setPreferences({
+          formationId: prefsRes.preferences.formationId,
+          fightCount: prefsRes.preferences.fightCount,
+          preferredWinRate: prefsRes.preferences.preferredWinRate,
+          skipLineups: prefsRes.preferences.skipLineups,
+          avoidRoleIds: prefsRes.preferences.avoidRoleIds,
+          avoidHeroIds: prefsRes.preferences.avoidHeroIds,
+          manualLineups: prefsRes.preferences.manualLineups,
+        });
+        setPrefsUpdatedAt(prefsRes.preferences.updatedAt);
+        setCustomCountInput(String(prefsRes.preferences.fightCount));
+        setCustomCountMode(
+          !(ARENA_FIGHT_COUNT_PRESETS as readonly number[]).includes(
+            prefsRes.preferences.fightCount
+          )
+        );
+        if (prefsRes.mode === "native") setApiMode("native");
+        if (recRes) {
+          setRecords(recRes.items);
+          if (recRes.mode === "native") setApiMode("native");
+        }
+      })
+      .finally(() => {
+        if (active) setPrefsLoadedRoleId(role.id);
       });
-      setPrefsUpdatedAt(prefsRes.preferences.updatedAt);
-      setCustomCountInput(String(prefsRes.preferences.fightCount));
-      setCustomCountMode(
-        !(ARENA_FIGHT_COUNT_PRESETS as readonly number[]).includes(
-          prefsRes.preferences.fightCount
-        )
-      );
-      if (prefsRes.mode === "native") setApiMode("native");
-      if (recRes) {
-        setRecords(recRes.items);
-        if (recRes.mode === "native") setApiMode("native");
-      }
-    });
     return () => {
       active = false;
     };
@@ -341,7 +348,7 @@ export function useArenaQuickController(role: RoleSummary) {
     pushLog(`移除对手流派分类：${key}`);
   };
 
-  const handleRefreshOverview = async () => {
+  const handleRefreshOverview = async (silentSuccess = false) => {
     setNotice(null);
     setLoading(true);
     try {
@@ -361,13 +368,15 @@ export function useArenaQuickController(role: RoleSummary) {
           res.mode === "native" ? "完整竞技场" : "兼容模式"
         }）。`
       );
-      setNotice({
-        tone: res.mode === "native" ? "ok" : "info",
-        message:
-          res.mode === "native"
-            ? `已同步竞技场数据（榜单 ${res.overview.rankList.length} 名）。`
-            : `已按兼容模式同步榜单（${res.overview.rankList.length} 名）与历史战报；完整分区榜与阵容识别待后端接入。`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: res.mode === "native" ? "ok" : "info",
+          message:
+            res.mode === "native"
+              ? `已同步竞技场数据（榜单 ${res.overview.rankList.length} 名）。`
+              : `已按兼容模式同步榜单（${res.overview.rankList.length} 名）与历史战报；完整分区榜与阵容识别待后端接入。`,
+        });
+      }
     } catch (error) {
       const msg =
         error instanceof ApiClientError ? error.message : "刷新竞技场数据失败";
@@ -377,6 +386,11 @@ export function useArenaQuickController(role: RoleSummary) {
       setLoading(false);
     }
   };
+
+  useAutoFetch(
+    prefsLoadedRoleId === role.id ? role.id : null,
+    () => handleRefreshOverview(true)
+  );
 
   const handlePullRecords = async () => {
     setNotice(null);

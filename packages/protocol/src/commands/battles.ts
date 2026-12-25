@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseArenaArea, parseArenaCandidates } from "./arena/players.js";
 
 const positive = z.union([
   z.int().positive(),
@@ -78,59 +79,15 @@ export function parseBattleId(data: unknown, targetId?: number) {
   return one([battle?.id, result.battleId]);
 }
 
-const record = z.record(z.string(), z.unknown());
-const area = accepted.extend({
-  areaArena: record.refine((area) => Object.keys(area).length > 0),
-});
 export function checkArenaArea(data: unknown) {
-  area.parse(data);
+  parseArenaArea(data);
 }
 
-const candidate = z.object({
-  roleId: positive.optional(),
-  targetId: positive.optional(),
-  id: positive.optional(),
-  lineupType: z.unknown().optional(),
-  lineup: z.unknown().optional(),
-  teamType: z.unknown().optional(),
-});
-const candidates = z.union([
-  z.array(candidate).max(500),
-  z
-    .record(z.string(), candidate)
-    .transform(Object.values)
-    .pipe(z.array(candidate).max(500)),
-]);
-const lineupType = z.string().trim().min(1).max(48);
-const lists = [
-  "targets",
-  "target",
-  "targetList",
-  "roleList",
-  "rankList",
-  "list",
-];
-
+// Numeric target IDs are required by fight_startareaarena. Display-only IDs
+// may exceed Number.MAX_SAFE_INTEGER and must never be rounded into a write.
 export function parseArenaTargets(data: unknown) {
-  const body = Array.isArray(data) ? { list: data } : record.parse(data);
-  accepted.parse(body);
-  const fields = lists.filter((key) => Object.hasOwn(body, key));
-  if (fields.length > 1) throw new Error("Ambiguous arena target lists");
-  const rows = fields.length
-    ? candidates.parse(body[fields[0]!])
-    : [candidate.parse(body)];
-  const seen = new Set<number>();
-  return rows.map((row) => {
-    const targetId = one([row.roleId, row.targetId, row.id]);
-    if (seen.has(targetId)) throw new Error("Duplicate arena target");
-    seen.add(targetId);
-    const labels = [row.lineupType, row.lineup, row.teamType].filter(
-      (v) => v != null,
-    );
-    const types = new Set(labels.map((v) => lineupType.safeParse(v).data));
-    return {
-      targetId,
-      lineupType: types.size === 1 ? [...types][0] : undefined,
-    };
-  });
+  return parseArenaCandidates(data).map((row) => ({
+    targetId: positive.parse(row.roleId),
+    lineupType: row.lineupType ?? undefined,
+  }));
 }

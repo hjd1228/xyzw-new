@@ -11,6 +11,7 @@ export async function formation<T>(
   target: string | number,
   work: () => Promise<T>,
   beforeSwitch?: () => void,
+  restoreAfter = true,
 ) {
   const read = async () =>
     team.parse(await send("presetteam_getinfo")).presetTeamInfo.useTeamId;
@@ -27,10 +28,13 @@ export async function formation<T>(
     }
   }
   beforeSwitch?.();
-  await change(requested);
+  let confirmed = false;
   try {
+    // The server may already have switched when its first reply is lost.
+    await change(requested);
+    confirmed = true;
     return await work();
   } finally {
-    await change(previous);
+    if (restoreAfter || !confirmed) await change(previous);
   }
 }

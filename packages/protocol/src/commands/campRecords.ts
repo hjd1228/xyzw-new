@@ -29,6 +29,8 @@ const attack = z
   })
   .refine((r) => r.roleId || r.name || r.monsterId);
 export function parseCampAttacks(data: unknown) {
+  const obj = z.record(z.string(), z.unknown()).parse(data);
+  if (Object.keys(obj).length === 0 || obj.records === null) return [];
   return boundedRows(attack, 1000)
     .parse(readField(data, ["records"]))
     .map((r) => ({
@@ -53,6 +55,8 @@ const draw = z.object({
   rewardIdx: gameCount.nullish(),
 });
 export function parseCampDraws(data: unknown) {
+  const obj = z.record(z.string(), z.unknown()).parse(data);
+  if (Object.keys(obj).length === 0) return { items: [], last: true };
   const items = boundedRows(draw, 100)
     .parse(readField(data, ["records"]))
     .map((row) => {

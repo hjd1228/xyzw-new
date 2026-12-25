@@ -4,6 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import {
   useRoleActionMutation,
   type ActionResponse,
@@ -22,17 +23,19 @@ export function ApexProgressContent({ role, onClose }: QuickActionProps) {
   const rounds = apexResult?.apex?.rounds ?? [];
   const totalPicks = rounds.reduce((sum, r) => sum + r.picks, 0);
 
-  const handleQuery = async () => {
+  const handleQuery = async (silentSuccess = false) => {
     setNotice(null);
     try {
       const res = await actionMutation.mutateAsync({ actionId: "apex" });
       setApexResult(res);
       const list = res.apex?.rounds ?? [];
       const picks = list.reduce((sum, r) => sum + r.picks, 0);
-      setNotice({
-        tone: "ok",
-        message: `已同步 ${list.length} 个阶段 · 已选 ${picks} 支队伍`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message: `已同步 ${list.length} 个阶段 · 已选 ${picks} 支队伍`,
+        });
+      }
     } catch (error) {
       setNotice({
         tone: "danger",
@@ -41,6 +44,8 @@ export function ApexProgressContent({ role, onClose }: QuickActionProps) {
       });
     }
   };
+
+  useAutoFetch(role.id, () => handleQuery(true));
 
   return (
     <div className="space-y-3.5">

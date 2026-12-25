@@ -1,54 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  BarChart3,
-  Building2,
-  ChevronDown,
-  ChevronUp,
-  Flame,
-  History,
-  Mountain,
-  RefreshCw,
-  Search,
-  Swords,
-  Users,
-} from "lucide-react";
+import { BarChart3, Building2, ChevronDown, ChevronUp, Flame, History, Mountain, RefreshCw, Search, Swords, Users } from "lucide-react";
 import { Alert } from "@/components/ui/Alert";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
-import {
-  executeRoleActionRaw,
-  fetchBattleReportDetailRaw,
-  useRoleActionMutation,
-  type ActionResponse,
-} from "@/features/game/api";
+import { useAutoFetch } from "@/lib/useAutoFetch";
+import { executeRoleActionRaw, fetchBattleReportDetailRaw, useRoleActionMutation, type ActionResponse } from "@/features/game/api";
 import { DuelReportDetailCard } from "@/features/game/components/DuelReportDetailCard";
-import {
-  DuelSeriesControls,
-  useDuelSeries,
-} from "@/features/game/components/DuelSeriesControls";
+import { DuelSeriesControls, useDuelSeries } from "@/features/game/components/DuelSeriesControls";
 import { GameOperationWorkbench } from "@/features/game/components/GameOperationWorkbench";
 import { GameContactsCard } from "@/features/game/components/GameReadQueriesPanel";
 import { SparringPreviewArenaCard } from "@/features/game/components/LineupFormationBoard";
+import { RankingBoardsSection, type RankingBoardTab } from "@/features/game/components/RankingBoardsSection";
 import {
-  RankingBoardsSection,
-  type RankingBoardTab,
-} from "@/features/game/components/RankingBoardsSection";
-import {
-  createDuelFlowController,
-  createEmptyDuelFlowState,
-  createEmptyOpponentQueryState,
-  createOpponentQueryController,
-  formatPowerCompact,
-  formatPowerDisplay,
-  parseSafeDuelTargetId,
-  type DuelFlowController,
-  type DuelFlowState,
-  type OpponentQueryController,
-  type OpponentQueryState,
+  createDuelFlowController, createEmptyDuelFlowState, createEmptyOpponentQueryState,
+  createOpponentQueryController, formatPowerCompact, formatPowerDisplay, parseSafeDuelTargetId,
+  type DuelFlowController, type DuelFlowState, type OpponentQueryController, type OpponentQueryState,
 } from "@/features/game/rankings";
 import { resolveSafeAvatarUrl } from "@/features/tokens/roleResourceCache";
 import type { QuickActionProps } from "./quickActionShared";
@@ -83,6 +53,7 @@ export function ClubPvpContent({
   const [duelHistoryOpen, setDuelHistoryOpen] = useState(false);
   const [listKeyword, setListKeyword] = useState("");
   const [actionResult, setActionResult] = useState<ActionResponse | null>(null);
+  const [friendsSynced, setFriendsSynced] = useState(false);
   const [opponentState, setOpponentState] = useState<OpponentQueryState>(
     () =>
       initialOpponentState ??
@@ -251,6 +222,7 @@ export function ClubPvpContent({
     duelControllerRef.current?.invalidate();
     setTab("duel");
     setNotice(null);
+    void opponentControllerRef.current?.query(nextValue);
   };
 
   const handleQueryOpponent = () => {
@@ -273,10 +245,12 @@ export function ClubPvpContent({
 
   const runSimpleAction = async (
     actionId: "friends" | "club" | "arena.records" | "rank.greatRoute",
-    label: string
+    label: string,
+    silentSuccess = false
   ) => {
     setNotice(null);
     setActionResult(null);
+    if (actionId === "friends") setFriendsSynced(false);
     try {
       const res = await actionMutation.mutateAsync({ actionId });
       setActionResult(res);
@@ -284,13 +258,15 @@ export function ClubPvpContent({
         actionId === "rank.greatRoute"
           ? (res.greatRoute?.items.length ?? 0)
           : (res.items?.length ?? res.count ?? 0);
-      setNotice({
-        tone: "ok",
-        message:
-          actionId === "rank.greatRoute" && res.greatRoute
-            ? `已同步伟大航路积分榜（${res.greatRoute.date} · 岛屿类型 ${res.greatRoute.warType} · 共 ${count} 条）。`
-            : `已同步${label}（共 ${count} 条）。`,
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message:
+            actionId === "rank.greatRoute" && res.greatRoute
+              ? `已同步伟大航路积分榜（${res.greatRoute.date} · 岛屿类型 ${res.greatRoute.warType} · 共 ${count} 条）。`
+              : `已同步${label}（共 ${count} 条）。`,
+        });
+      }
     } catch (error) {
       setActionResult(null);
       if (
@@ -310,8 +286,28 @@ export function ClubPvpContent({
             error instanceof ApiClientError ? error.message : `同步${label}失败`,
         });
       }
+    } finally {
+      if (actionId === "friends") setFriendsSynced(true);
     }
   };
+
+  useAutoFetch(
+    tab === "friends" || tab === "club" || tab === "greatRoute" || tab === "arena"
+      ? `${role.id}:${tab}`
+      : null,
+    () => {
+      if (tab === "friends") return runSimpleAction("friends", "好友列表", true);
+      if (tab === "club") return runSimpleAction("club", "本俱乐部成员", true);
+      if (tab === "greatRoute") return runSimpleAction("rank.greatRoute", "伟大航路积分榜", true);
+      return runSimpleAction("arena.records", "竞技场历史战报", true);
+    }
+  );
+  useAutoFetch(
+    !initialOpponentState && initialTargetId.trim() && parseSafeDuelTargetId(initialTargetId) !== null
+      ? `${role.id}:init:${initialTargetId.trim()}`
+      : null,
+    () => void opponentControllerRef.current?.query(initialTargetId)
+  );
 
   const greatRoute = actionResult?.greatRoute;
 
@@ -552,6 +548,7 @@ export function ClubPvpContent({
           showBoardSelector
           onFillDuelTarget={handleFillDuelTarget}
           compact
+          autoLoad={!actionMutation.isPending}
         />
       )}
 
@@ -780,6 +777,7 @@ export function ClubPvpContent({
             <GameContactsCard
               roleId={role.id}
               compact
+              autoLoad={friendsSynced && !actionMutation.isPending}
               onFillDuelTarget={(id, name) => handleFillDuelTarget(id, name)}
             />
           )}

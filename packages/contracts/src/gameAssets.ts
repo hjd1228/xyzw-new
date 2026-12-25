@@ -68,6 +68,7 @@ export const GameAssetIndexSchema = GameAssetTargetSchema.extend({
 }).refine(({ bundles }) => {
   let total = 0;
   const names = new Set<string>();
+  const variants = new Map<string, GameAssetVariant>();
   for (const bundle of bundles) {
     total += bundle.files.length;
     if (
@@ -78,6 +79,14 @@ export const GameAssetIndexSchema = GameAssetTargetSchema.extend({
     )
       return false;
     names.add(bundle.name);
+    for (const file of bundle.files) {
+      for (const variant of file.variants ?? []) {
+        const known = variants.get(variant.sha256);
+        if (known && (known.encoding !== variant.encoding || known.bytes !== variant.bytes))
+          return false;
+        variants.set(variant.sha256, variant);
+      }
+    }
   }
   return true;
 });
@@ -221,6 +230,8 @@ export const GameAssetStateSchema = GameAssetRevisionSchema.extend({
   }),
 });
 export type GameAssetState = z.infer<typeof GameAssetStateSchema>;
+// changed counts logical image paths once, including changes to their optional
+// KTX2 descriptors even when the original PNG/JPEG/WebP remains byte-identical.
 export const GameAssetDiffSchema = GameAssetReleaseParamsSchema.extend({
   current: GameAssetIdSchema.nullable(),
   bundles: z.array(

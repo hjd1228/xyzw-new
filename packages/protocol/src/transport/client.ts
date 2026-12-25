@@ -68,6 +68,8 @@ responseCommands.set("friendgetfollowinforesp", "friend_getfollowinfo");
 responseCommands.set("rankgetroleinforesp", "rank_getroleinfo");
 responseCommands.set("fightstartlevelresp", "fight_startlevel");
 responseCommands.set("fight_startlevel", "fight_startlevel");
+responseCommands.set("arenagetbattlerecordresp", "arena_getbattlerecord");
+responseCommands.set("rolegettargetteamresp", "role_gettargetteam");
 responseCommands.set("arenastartarearesp", "arena_startarea");
 responseCommands.set("arenagetareatargetresp", "arena_getareatarget");
 responseCommands.set("fightstartareaarenaresp", "fight_startareaarena");

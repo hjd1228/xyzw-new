@@ -38,8 +38,10 @@ import { GameAssetsRemoteSyncPanel } from "./GameAssetsRemoteSyncPanel";
 import {
   buildCleanupFinishedNotice,
   buildJobFinishedNotice,
+  buildRemoteSyncReleaseId,
   canExecuteCleanupPlan,
   canPublishGameAssetRelease,
+  describeGameAssetReleaseId,
   formatGameAssetBytes,
   isGameAssetJobActive,
   resolveGameAssetError,
@@ -261,6 +263,49 @@ test("gameAssetsViewModel formats bytes, resolves 409 conflicts safely, and guar
   const cleanupNotice = buildCleanupFinishedNotice(activePlan);
   assert.equal(cleanupNotice.tone, "ok");
   assert.match(cleanupNotice.message, /释放 4\.0 KiB/);
+
+  const builtId = buildRemoteSyncReleaseId({
+    codeVersion: "2.59.6",
+    mode: "delta",
+    ktx2Encoding: "uastc",
+    now: new Date("2026-12-25T14:38:00.000Z"),
+    suffix: "9e19",
+  });
+  assert.equal(builtId, "v2.59.6-delta-uastc-20261225143800-9e19");
+  assert.deepEqual(describeGameAssetReleaseId(builtId), {
+    codeVersion: "v2.59.6",
+    modeLabel: "增量",
+    ktx2Label: "UASTC",
+    isLegacyAutoId: false,
+  });
+
+  const plainFullId = buildRemoteSyncReleaseId({
+    codeVersion: "v2.60.0",
+    mode: "full",
+    ktx2Encoding: "none",
+    now: new Date("2026-12-25T15:00:00.000Z"),
+    suffix: "ab12",
+  });
+  assert.equal(plainFullId, "v2.60.0-full-20261225150000-ab12");
+  assert.deepEqual(describeGameAssetReleaseId(plainFullId), {
+    codeVersion: "v2.60.0",
+    modeLabel: "整包",
+    ktx2Label: null,
+    isLegacyAutoId: false,
+  });
+
+  assert.deepEqual(describeGameAssetReleaseId("rel-20261223122444-9e19"), {
+    codeVersion: null,
+    modeLabel: null,
+    ktx2Label: null,
+    isLegacyAutoId: true,
+  });
+  assert.deepEqual(describeGameAssetReleaseId("sample-2"), {
+    codeVersion: null,
+    modeLabel: null,
+    ktx2Label: null,
+    isLegacyAutoId: false,
+  });
 });
 
 test("GameAssetsAdminSection renders unconfigured default-off state and configured active state accurately", () => {
@@ -381,6 +426,34 @@ test("sub-panels enforce V12 action visibility, active H5 cleanup guard, and job
   assert.match(syncOnHtml, /全选（1）/);
   assert.match(syncOnHtml, /ui_chat/);
   assert.match(syncOnHtml, /确认分发许可/);
+  assert.match(syncOnHtml, /版本名/);
+  assert.match(syncOnHtml, /v2\.59\.6-delta-&lt;时间戳&gt;/);
+
+  const versionedTableHtml = renderToStaticMarkup(
+    React.createElement(GameAssetsReleasesTable, {
+      currentReleaseId: "v2.59.6-delta-uastc-20261225143800-9e19",
+      releases: [
+        {
+          ...activeState.releases[0]!,
+          releaseId: "v2.59.6-delta-uastc-20261225143800-9e19",
+        },
+        {
+          ...activeState.releases[1]!,
+          releaseId: "rel-20261223122444-9e19",
+        },
+      ],
+      busy: false,
+      onShowDiff: () => {},
+      onVerify: () => {},
+      onPublish: () => {},
+      onRevoke: () => {},
+    }),
+  );
+  assert.match(versionedTableHtml, />v2\.59\.6</);
+  assert.match(versionedTableHtml, />增量</);
+  assert.match(versionedTableHtml, />UASTC</);
+  assert.match(versionedTableHtml, /v2\.59\.6-delta-uastc-20261225143800-9e19/);
+  assert.match(versionedTableHtml, /未记录上游版本号/);
 });
 
 test("admin game-assets API client enforces contract schemas, no-store caching, and CSRF on V12 write endpoints", async (t) => {

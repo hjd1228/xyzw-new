@@ -180,6 +180,30 @@ export function checkLoginServer(data: unknown, expected: number) {
   }
 }
 
+// Merged servers can report their host/origin base serverId in role_getroleinfo
+// while the login entry uses the original serverId. Preserve strict slot isolation
+// and allow a different base server only when the profile carries a verified roleId.
+export function checkProfileServer(
+  data: unknown,
+  expected: number,
+  hasVerifiedRoleId: boolean,
+) {
+  const body = fields.parse(data);
+  const expectedSlot = Math.floor(expected / 1_000_000);
+  for (const source of [body, body.role, body.roleInfo, body.role_info]) {
+    if (source == null) continue;
+    const actual = readLoginServer(source);
+    if (actual === undefined || actual === expected) continue;
+    if (
+      hasVerifiedRoleId &&
+      actual !== null &&
+      Math.floor(actual / 1_000_000) === expectedSlot
+    )
+      continue;
+    throw new GameResponseError("fields");
+  }
+}
+
 const identityFields = z.object({
   roleId: z.unknown().optional(),
   role_id: z.unknown().optional(),
@@ -232,28 +256,127 @@ export function readProfileRoleId(data: unknown) {
   return primary ?? nested ?? undefined;
 }
 
+const SAFE_COMMAND_ERRORS = new Set([
+  "游戏角色凭证已过期",
+  "游戏回包解析失败",
+  "游戏服务拒绝请求",
+  "指令超时",
+  "连接已断开",
+  "连接不可用或队列已满",
+  "战场与当前连接不匹配",
+]);
+
+export type ProfileVerifyDiagnostic = {
+  stage:
+    | "unconfigured"
+    | "connect"
+    | "command"
+    | "server_check"
+    | "role_id_parse"
+    | "role_id_conflict"
+    | "role_id_missing";
+  expectedServerId: number;
+  actualServerId?: number | null;
+  commandError?: string;
+  label: string;
+};
+
+function describeServerMismatch(data: unknown, expected: number) {
+  const body = fields.safeParse(data);
+  if (!body.success) return { actual: null as number | null };
+  for (const source of [
+    body.data,
+    body.data.role,
+    body.data.roleInfo,
+    body.data.role_info,
+  ]) {
+    if (source == null) continue;
+    const actual = readLoginServer(source);
+    if (actual !== undefined && actual !== expected) return { actual };
+  }
+  return { actual: null as number | null };
+}
+
 // Query only the current identity granted by this scan. The selected ID is
 // never sent as a parameter to the identity query or substituted in the login.
 export async function currentGameProfile(
   adapter: GameProtocolAdapter,
   login: string,
   serverId: number,
+  onDiagnostic?: (diag: ProfileVerifyDiagnostic) => void,
 ) {
   const connection = randomUUID();
-  if (adapter.getStatus(connection) === "unconfigured") return;
+  if (adapter.getStatus(connection) === "unconfigured") {
+    onDiagnostic?.({
+      stage: "unconfigured",
+      expectedServerId: serverId,
+      label: "协议适配器未配置",
+    });
+    return;
+  }
   try {
-    await adapter.connect(connection, login);
+    try {
+      await adapter.connect(connection, login);
+    } catch {
+      onDiagnostic?.({
+        stage: "connect",
+        expectedServerId: serverId,
+        label: "WS建连失败",
+      });
+      return;
+    }
     const result = await adapter.sendCommand(connection, {
       command: "role_getroleinfo",
       timeoutMs: 5000,
     });
-    if (result.ok && result.command === "role_getroleinfo") {
-      checkLoginServer(result.data, serverId);
-      return {
-        gameRoleId: readProfileRoleId(result.data),
-        avatarUrl: readAvatarUrl(result.data),
-      };
+    if (!result.ok || result.command !== "role_getroleinfo") {
+      const commandError =
+        result.errorMessage && SAFE_COMMAND_ERRORS.has(result.errorMessage)
+          ? result.errorMessage
+          : "指令返回异常";
+      onDiagnostic?.({
+        stage: "command",
+        expectedServerId: serverId,
+        commandError,
+        label: commandError,
+      });
+      return;
     }
+    let gameRoleId: string | undefined;
+    try {
+      gameRoleId = readProfileRoleId(result.data);
+    } catch (error) {
+      const conflict = error instanceof GameResponseError;
+      onDiagnostic?.({
+        stage: conflict ? "role_id_conflict" : "role_id_parse",
+        expectedServerId: serverId,
+        label: conflict ? "角色ID字段冲突" : "角色ID字段解析失败",
+      });
+      return;
+    }
+    if (!gameRoleId) {
+      onDiagnostic?.({
+        stage: "role_id_missing",
+        expectedServerId: serverId,
+        label: "返回数据缺少角色ID",
+      });
+    }
+    try {
+      checkProfileServer(result.data, serverId, Boolean(gameRoleId));
+    } catch {
+      const { actual } = describeServerMismatch(result.data, serverId);
+      onDiagnostic?.({
+        stage: "server_check",
+        expectedServerId: serverId,
+        actualServerId: actual,
+        label: `区服校验不一致（期望 ${serverId}，实际 ${actual ?? "异常"}）`,
+      });
+      return;
+    }
+    return {
+      gameRoleId,
+      avatarUrl: readAvatarUrl(result.data),
+    };
   } catch {
     // Keep the upstream error and any returned profile out of the API response.
     return;
@@ -578,7 +701,10 @@ export async function roleLoginToken(
   bin: Buffer,
   serverId: number,
   expectedRoleId?: string,
-  verify?: (login: string, returnedId?: string) => Promise<string | undefined>,
+  verify?: (
+    login: string,
+    returnedId?: string,
+  ) => Promise<string | { roleId?: string; reason?: string } | undefined>,
 ): Promise<string> {
   if (!Number.isInteger(serverId) || serverId <= 0 || serverId > 1e9)
     throw upstreamError();
@@ -624,8 +750,15 @@ export async function roleLoginToken(
   if (token.length < 8 || token.length > 4096) throw upstreamError();
   if (expectedRoleId !== undefined) {
     let actual = readLoginRoleId(decoded);
+    let verifyReason: string | undefined;
     if (actual !== expectedRoleId && verify) {
-      actual = await verify(token, actual);
+      const checked = await verify(token, actual);
+      if (typeof checked === "string" || checked === undefined) {
+        actual = checked;
+      } else {
+        actual = checked.roleId;
+        verifyReason = checked.reason;
+      }
     }
     if (actual !== expectedRoleId) {
       const slotName = ["基础位", "分号 1", "分号 2"][
@@ -636,7 +769,9 @@ export async function roleLoginToken(
         : "所选角色";
       const reason = actual
         ? "游戏服返回了其他角色"
-        : "无法从游戏服核实当前角色";
+        : verifyReason
+          ? `无法从游戏服核实当前角色（${verifyReason}）`
+          : "无法从游戏服核实当前角色";
       throw new ApiError(
         502,
         "PROTOCOL_ERROR",

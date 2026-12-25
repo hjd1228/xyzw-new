@@ -22,6 +22,8 @@ import {
   useH5Window,
 } from "@/features/game/h5Window";
 import { useBinFilesQuery, useUpdateBinRoleMutation } from "@/features/tokens/api";
+import { formatBinSourceLabel } from "@/features/tokens/binDisplay";
+import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
 import { ApiClientError } from "@/lib/api-client";
 import {
   useH5FeaturesQuery,
@@ -78,12 +80,9 @@ export function H5LaunchModalContent({
       ? unlinked[0]
       : unlinked.find((file) => file.id === candidateSelection);
   const [selectedBinId, setSelectedBinId] = useState("");
-  const effectiveBinId =
-    roleBins.length === 1
-      ? roleBins[0]?.id
-      : roleBins.length > 1 && roleBins.some((bin) => bin.id === selectedBinId)
-        ? selectedBinId
-        : undefined;
+  const effectiveBinId = roleBins.length === 1 ? roleBins[0]?.id
+    : roleBins.length > 1 && roleBins.some((bin) => bin.id === selectedBinId) ? selectedBinId : undefined;
+  const effectiveBin = effectiveBinId ? roleBins.find((bin) => bin.id === effectiveBinId) : undefined;
   const client = useQuery({
     queryKey: ["game", "h5", "client"],
     queryFn: ({ signal }) => checkH5Client(signal),
@@ -451,33 +450,34 @@ export function H5LaunchModalContent({
             </div>
           </div>
         ) : roleBins.length === 1 && roleBins[0] ? (
-          <p className="mt-1.5 truncate text-xs text-[var(--ink-secondary)]">
-            {roleBins[0].filename} · {formatBytes(roleBins[0].sizeBytes)} ·{" "}
-            <span className="font-mono">{roleBins[0].sha256.slice(0, 8)}</span>
-          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--ink-secondary)]">
+            {formatBinSourceLabel(roleBins[0].source) && (
+              <Badge tone={roleBins[0].source === "wechat_direct_scan" ? "accent" : "neutral"} className="text-[10px]">
+                {formatBinSourceLabel(roleBins[0].source)}
+              </Badge>
+            )}
+            <span className="truncate">{roleBins[0].filename} · {formatBytes(roleBins[0].sizeBytes)} · <span className="font-mono">{roleBins[0].sha256.slice(0, 8)}</span></span>
+            <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">更新于 {formatShanghaiDateTime(roleBins[0].uploadedAt)}</span>
+          </div>
         ) : (
           <div className="mt-2 space-y-1.5">
-            <select
-              id={binSelectId}
-              value={effectiveBinId ?? ""}
-              disabled={gameWindow?.active}
-              onChange={(event) => {
-                setSelectedBinId(event.target.value);
-                setConfirmed("");
-              }}
-              className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-fill)] px-3 text-[13px] text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]"
-            >
+            <select id={binSelectId} value={effectiveBinId ?? ""} disabled={gameWindow?.active}
+              onChange={(event) => { setSelectedBinId(event.target.value); setConfirmed(""); }}
+              className="h-9 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-fill)] px-3 text-[13px] text-[var(--ink-primary)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-primary)]">
               <option value="">选择启动文件</option>
               {roleBins.map((bin) => (
                 <option key={bin.id} value={bin.id}>
-                  {bin.filename} ({formatBytes(bin.sizeBytes)} · {bin.sha256.slice(0, 8)})
+                  {formatBinSourceLabel(bin.source) ? `[${formatBinSourceLabel(bin.source)}] ` : ""}{bin.filename} ({formatBytes(bin.sizeBytes)} · {formatShanghaiDateTime(bin.uploadedAt)})
                 </option>
               ))}
             </select>
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              该角色关联了多个 BIN 文件；未显式选择时后端不会自动绑定。
-            </p>
+            <p className="text-[11px] text-[var(--ink-muted)]">该角色关联了多个 BIN 文件；优先选择最新「微信扫码」文件，未显式选择时后端不会自动绑定。</p>
           </div>
+        )}
+        {effectiveBin?.source === "manual_upload" && (
+          <p className="mt-2 rounded-[10px] bg-[var(--status-warn-soft)]/45 px-3 py-2 text-[11px] leading-4 text-[var(--ink-secondary)]">
+            当前使用的是「手动上传」BIN（重新扫码不会自动覆盖它）；若进游戏提示“登录信息已失效”，请先前往「BIN 仓库」删除此旧文件，再通过微信重新扫码生成新文件。
+          </p>
         )}
         {effectiveBinId && (
           <div className="mt-2 space-y-2 text-xs leading-5">

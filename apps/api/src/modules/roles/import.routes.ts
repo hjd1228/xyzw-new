@@ -557,46 +557,28 @@ export function importRoutes(
                 })
                 .where(and(active, eq(roleTable.id, target.id)))
                 .run();
+            const refreshedTarget = selected ? { ...target, gameRoleId: selected.id } : target;
             if (direct && selected && bin) {
-              const unique =
-                [...direct.roles.values()].filter(
-                  (candidate) => candidate.serverId === selected.serverId,
-                ).length === 1;
-              recordScanIdentity(db, target, selected, unique ? account : null);
-              if (!hasMatchingLinkedBin(key, target)) {
+              const unique = [...direct.roles.values()].filter((c) => c.serverId === selected.serverId).length === 1;
+              recordScanIdentity(db, refreshedTarget, selected, unique ? account : null);
+              let linkedExisting = false;
+              if (!hasMatchingLinkedBin(key, refreshedTarget)) {
                 if (upload) {
                   const fileId = randomUUID();
                   db.insert(bins)
                     .values({
-                      id: fileId,
-                      userId: owner,
-                      roleId: target.id,
-                      filename: upload.filename,
-                      sizeBytes: upload.bytes.length,
-                      sha256: createHash("sha256")
-                        .update(upload.bytes)
-                        .digest("hex"),
-                      uploadedAt: iso(),
-                      encrypted: sealBytes(
-                        key,
-                        "bin:" + owner + ":" + fileId,
-                        upload.bytes,
-                      ),
+                      id: fileId, userId: owner, roleId: refreshedTarget.id, filename: upload.filename,
+                      sizeBytes: upload.bytes.length, sha256: createHash("sha256").update(upload.bytes).digest("hex"),
+                      uploadedAt: iso(), encrypted: sealBytes(key, "bin:" + owner + ":" + fileId, upload.bytes),
                       ...binMetadata(key, owner, upload.bytes),
                     })
                     .run();
-                  if (
-                    h5Identity(db, key, target, { binId: fileId }).state !==
-                    "matched"
-                  )
-                    throw conflict();
-                } else if (!linkRoleFile(db, target, files?.get(id)))
-                  saveScannedBin(db, key, target, selected.id, bin);
+                  if (h5Identity(db, key, refreshedTarget, { binId: fileId }).state !== "matched") throw conflict();
+                } else if (linkRoleFile(db, refreshedTarget, files?.get(id))) linkedExisting = true;
+                else saveScannedBin(db, key, refreshedTarget, selected.id, bin);
               }
-              if (renew) {
-                refreshScannedBin(db, key, target, bin);
-                invalidateAutomation(db, target);
-              }
+              if (renew || linkedExisting) refreshScannedBin(db, key, refreshedTarget, selected, bin);
+              if (renew) invalidateAutomation(db, refreshedTarget);
             }
             if (role && bind) {
               const encrypted = seal(
@@ -672,13 +654,18 @@ export function importRoutes(
           if (returnedId && account.roles.has(returnedId)) return returnedId;
           scan(req, id);
           checkRoleAvailable(identity(req).user.id, role.id);
+          let verifyReason: string | undefined;
           const profile = await currentGameProfile(
             adapter,
             login,
             role.serverId,
+            (diag) => {
+              verifyReason = diag.label;
+              app.log.warn({ event: "wechat.direct.verify_failed", ...diag });
+            },
           );
           avatarUrl = profile?.avatarUrl ?? null;
-          return profile?.gameRoleId;
+          return { roleId: profile?.gameRoleId, reason: verifyReason };
         },
       );
       const label = template.replace(/\{(server|name)\}/g, (_, key: string) =>

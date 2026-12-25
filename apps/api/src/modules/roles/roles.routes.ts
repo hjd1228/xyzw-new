@@ -1,3 +1,4 @@
+import { arenaWorkspaces } from "../../db/schema/arena.js";
 import { automationApprovals } from "../../db/schema/game.js";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -379,6 +380,7 @@ export function roleRoutes(
               .where(eq(dailySnapshots.roleId, id))
               .run();
             db.delete(samples).where(eq(samples.roleId, id)).run();
+            db.delete(arenaWorkspaces).where(eq(arenaWorkspaces.roleId, id)).run();
           }
           return { ...current, ...next };
         },

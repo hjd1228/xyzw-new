@@ -1,0 +1,33 @@
+import type { FastifyRequest, FastifyReply } from "fastify";
+import type { EnterBattlefield } from "@xyzw/shared";
+import type { RoleParamsSchema } from "@xyzw/contracts";
+import type { z } from "zod";
+import { identity } from "../../../plugins/auth.js";
+import { conflict } from "../../../plugins/errorHandler.js";
+import type { Scheduler } from "../../../scheduler/tasks.js";
+import type { Send } from "../actions.js";
+
+export function gameAccess(tasks: Scheduler) {
+  const own = (
+    req: FastifyRequest & { params: z.infer<typeof RoleParamsSchema> },
+  ) => tasks.role(identity(req).user.id, req.params.roleId);
+  async function interactive<T>(
+    reply: FastifyReply,
+    role: ReturnType<typeof own>,
+    work: (send: Send, enter: EnterBattlefield) => Promise<T>,
+  ) {
+    const controller = new AbortController();
+    const cancel = () => {
+      if (!reply.raw.writableFinished) controller.abort();
+    };
+    reply.raw.once("close", cancel);
+    try {
+      if (reply.raw.destroyed) throw conflict();
+      return await tasks.withGame(role, work, controller.signal);
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  }
+  return { own, interactive };
+}
+export type GameAccess = ReturnType<typeof gameAccess>;

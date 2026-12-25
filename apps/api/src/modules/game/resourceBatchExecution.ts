@@ -11,6 +11,8 @@ import {
   resourceGroupSize,
   type Send,
 } from "./actions.js";
+import { readProfileRoleId } from "../wechat/direct.js";
+import { hasArenaOptions, type ArenaSelection } from "./arena/targeting.js";
 import { formation, FormationUnconfirmed } from "./formation.js";
 import {
   ARENA_HELPER_PACE_MS,
@@ -102,11 +104,29 @@ export async function executeResourceBatch(
   persist: () => void,
   signal?: AbortSignal,
   wait: PaceWait = defaultPaceWait,
+  context?: Pick<ArenaSelection, "selfId" | "history">,
 ): Promise<ResourceBatchReason | null> {
   const { action } = batch;
   const monthly = action.actionId === "monthly.fill";
+  const selection: ArenaSelection | undefined =
+    action.actionId === "arena" && hasArenaOptions(action)
+      ? {
+          options: action,
+          history: context?.history ?? [],
+          selfId: context?.selfId ?? null,
+          verifyRefresh: async () => {
+            const tickets = batch.lines[0]!;
+            const current = await balance(tickets);
+            check(true);
+            if (current.value !== tickets.balance)
+              throw new Halt("balance_mismatch");
+            if (!current.arenaLevelOk) throw new Halt("arena_closed");
+          },
+        }
+      : undefined;
   const date = shanghaiDay(Date.parse(batch.startedAt));
   function samePeriod() {
+    if (signal?.aborted) throw new Halt("interrupted");
     const today = shanghaiDay();
     if (today !== date) throw new Halt("period_changed");
   }
@@ -117,11 +137,13 @@ export async function executeResourceBatch(
   }
   async function balance(line: Line) {
     const role = await send("role_getroleinfo");
+    if (selection)
+      selection.selfId = readProfileRoleId(role) ?? selection.selfId;
     return {
       value: readBatchBalances(role, [line.key])[0]!.value,
       free:
         line.key === "normal-fishing-rod" ? freeFishingRemaining(role) : null,
-      arenaLevelOk: arenaLevelAllowed(role),
+      arenaLevelOk: arenaLevelAllowed(role, !!selection),
     };
   }
   const prepareArena = arenaSession(send, () => check(true));
@@ -141,14 +163,16 @@ export async function executeResourceBatch(
       if (arena) {
         const fight = await prepareArena(
           action.actionId === "arena" ? action.avoid : undefined,
+          selection,
         );
         if (!fight) throw new Halt("no_eligible_target");
         consume = fight;
       } else {
         if (action.actionId === "arena") throw new Halt("upstream_error");
-        const group = action.actionId === "monthly.fill"
-          ? { actionId: "fish" as const, type: 1 as const, count: n }
-          : action;
+        const group =
+          action.actionId === "monthly.fill"
+            ? { actionId: "fish" as const, type: 1 as const, count: n }
+            : action;
         consume = () => consumeResourceGroup(send, group, n);
       }
       check(arena);
@@ -158,9 +182,7 @@ export async function executeResourceBatch(
       persist();
       let failed = false;
       try {
-        const result = acknowledgment.parse(
-          await consume(),
-        );
+        const result = acknowledgment.parse(await consume());
         failed = result.success === false;
       } catch {
         failed = true;
@@ -220,6 +242,7 @@ export async function executeResourceBatch(
       if (failed) throw new Halt("upstream_error");
       if (line.remaining) {
         check(arena);
+        if (arena && !after.arenaLevelOk) throw new Halt("arena_closed");
         const paceMs = arena
           ? monthly
             ? MONTHLY_ARENA_PACE_MS
@@ -267,12 +290,18 @@ export async function executeResourceBatch(
       check(arena);
       if (arena && !initial.arenaLevelOk) throw new Halt("arena_closed");
       if (arena && line.balance < 1) throw new Halt("insufficient_balance");
-      if (arena && action.actionId === "monthly.fill" && action.teamId)
+      if (
+        arena &&
+        (action.actionId === "monthly.fill" || action.actionId === "arena") &&
+        action.teamId
+      )
         await formation(
           send,
           action.teamId,
           () => run(line, true),
           () => check(true),
+          action.actionId === "monthly.fill" ||
+            action.restoreTeamAfter !== false,
         );
       else await run(line, arena);
     }
@@ -280,6 +309,7 @@ export async function executeResourceBatch(
   } catch (error) {
     if (error instanceof Halt) return error.reason;
     if (error instanceof FormationUnconfirmed) return "lineup_unconfirmed";
+    if (signal?.aborted) return "interrupted";
     return "upstream_error";
   }
 }

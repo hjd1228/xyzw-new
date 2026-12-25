@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import { CloudDownload, RefreshCw, Search } from "lucide-react";
-import type {
-  GameAssetRemoteSyncRequest,
-  GameAssetState,
-  GameAssetUpstream,
+import {
+  GameAssetIdSchema,
+  type GameAssetRemoteSyncRequest,
+  type GameAssetState,
+  type GameAssetUpstream,
 } from "@xyzw/contracts";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Panel } from "@/components/ui/Panel";
+import { buildRemoteSyncReleaseId } from "./gameAssetsViewModel";
 
 interface GameAssetsRemoteSyncPanelProps {
   state: GameAssetState;
@@ -39,12 +41,19 @@ export function GameAssetsRemoteSyncPanel({
   const [ktx2Encoding, setKtx2Encoding] = useState<"none" | "etc1s" | "uastc">(
     "none",
   );
+  const [customReleaseId, setCustomReleaseId] = useState("");
   const [confirmLicense, setConfirmLicense] = useState(false);
 
   const busy = busyAction !== null;
   const enabled = state.configured && state.remoteSyncEnabled;
   const effectiveMode = state.current ? mode : "full";
   const effectiveKtx2 = state.ktx2Encoder ? ktx2Encoding : "none";
+  const trimmedReleaseId = customReleaseId.trim();
+  const customReleaseIdValid =
+    !trimmedReleaseId || GameAssetIdSchema.safeParse(trimmedReleaseId).success;
+  const autoReleaseIdPreview = upstream
+    ? `v${upstream.codeVersion}-${effectiveMode}${effectiveKtx2 !== "none" ? `-${effectiveKtx2}` : ""}-<时间戳>`
+    : undefined;
 
   const filteredBundles = useMemo(() => {
     if (!upstream) return [];
@@ -86,14 +95,27 @@ export function GameAssetsRemoteSyncPanel({
   };
 
   const handleSubmit = () => {
-    if (!confirmLicense || selectedBundles.length === 0) return;
+    if (!confirmLicense || selectedBundles.length === 0 || !customReleaseIdValid) {
+      return;
+    }
+    const releaseId =
+      trimmedReleaseId ||
+      (upstream
+        ? buildRemoteSyncReleaseId({
+            codeVersion: upstream.codeVersion,
+            mode: effectiveMode,
+            ktx2Encoding: effectiveKtx2,
+          })
+        : undefined);
     onStartRemoteSync({
       bundles: selectedBundles,
       mode: effectiveMode,
       ktx2Encoding: effectiveKtx2,
       confirmLicense: true,
+      ...(releaseId ? { releaseId } : {}),
     });
     setConfirmLicense(false);
+    setCustomReleaseId("");
   };
 
   return (
@@ -255,9 +277,32 @@ export function GameAssetsRemoteSyncPanel({
                   <option value="uastc">UASTC</option>
                 </select>
               </label>
+
+              <label className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                <span>版本名</span>
+                <input
+                  type="text"
+                  aria-label="自定义版本显示名称"
+                  value={customReleaseId}
+                  disabled={busy}
+                  maxLength={80}
+                  onChange={(e) => setCustomReleaseId(e.target.value)}
+                  placeholder={autoReleaseIdPreview ?? "留空自动带入版本号"}
+                  className={`h-8 w-52 rounded-[8px] border bg-[var(--surface-panel)] px-2.5 font-mono text-xs text-[var(--ink-primary)] ${
+                    customReleaseIdValid
+                      ? "border-[var(--border-subtle)]"
+                      : "border-[var(--status-danger)]"
+                  }`}
+                />
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              {!customReleaseIdValid && (
+                <span className="text-[11px] text-[var(--status-danger)]">
+                  仅支持字母、数字、下划线、短横线与点（≤80 字符）
+                </span>
+              )}
               <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
                 <input
                   type="checkbox"
@@ -273,7 +318,8 @@ export function GameAssetsRemoteSyncPanel({
                   !enabled ||
                   busy ||
                   selectedBundles.length === 0 ||
-                  !confirmLicense
+                  !confirmLicense ||
+                  !customReleaseIdValid
                 }
                 onClick={handleSubmit}
               >

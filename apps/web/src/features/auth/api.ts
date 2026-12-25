@@ -67,21 +67,32 @@ export function useLoginMutation() {
   });
 }
 
-export function useVerifyMfaLoginMutation() {
+export function useVerifyMfaLoginMutation(options?: {
+  deferSessionCommit?: boolean;
+}) {
   const queryClient = useQueryClient();
   const setUser = useAuthStore((state) => state.setUser);
+  const deferSessionCommit = options?.deferSessionCommit ?? false;
 
-  return useMutation({
+  const commitSession = (user: AuthUser) => {
+    setUser(user);
+    queryClient.setQueryData(queryKeys.authMe, user);
+  };
+
+  const mutation = useMutation({
     mutationFn: (payload: MfaVerifyLoginRequest) =>
       apiFetch<{ user: AuthUser }>("/api/v1/auth/mfa/verify-login", {
         method: "POST",
         body: JSON.stringify(payload),
       }),
     onSuccess: (data) => {
-      setUser(data.user);
-      queryClient.setQueryData(queryKeys.authMe, data.user);
+      if (!deferSessionCommit) {
+        commitSession(data.user);
+      }
     },
   });
+
+  return Object.assign(mutation, { commitSession });
 }
 
 export function useRegisterMutation() {

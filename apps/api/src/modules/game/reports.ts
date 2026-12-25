@@ -18,6 +18,7 @@ import {
 } from "@xyzw/protocol";
 import type { Db } from "../../db/client.js";
 import { reports } from "../../db/schema/game.js";
+import { GameFailure } from "../../scheduler/gameFailure.js";
 import {
   guessAlliance,
   pillEstimate,
@@ -69,13 +70,19 @@ function matches(
   target?: Target,
 ) {
   const body = object.parse(data);
-  const list = entries.parse(
+  const rawList =
     body.list ??
-      body.records ??
-      body.battleRecords ??
-      body.recordList ??
-      (body.battleData || body.result ? [body] : undefined),
-  );
+    body.records ??
+    body.battleRecords ??
+    body.recordList ??
+    (body.battleData || body.result ? [body] : undefined);
+  if (
+    mode === "camp" &&
+    (rawList === undefined || rawList === null) &&
+    (Object.keys(body).length === 0 || body.records === null)
+  )
+    return [];
+  const list = entries.parse(rawList);
   return list.map((entry) => {
     const parsed = entry.foughtAt
       ? { source: null, fields: matchFields.parse(entry) }
@@ -467,14 +474,29 @@ export async function syncCamp(
   send: Send,
   info?: unknown,
 ) {
-  const targets = campTargets(info ?? (await send("club_getinfo")));
+  let campInfo = info;
+  if (campInfo === undefined) {
+    try {
+      campInfo = await send("club_getinfo");
+    } catch (error) {
+      if (error instanceof GameFailure && error.rejected) return { count: 0 };
+      throw error;
+    }
+  }
+  const targets = campTargets(campInfo);
   const rows: c.Report[] = [];
   for (const target of targets) {
     const { targetId, targetIsMirror } = target;
-    const response = await send("club_getdefenserecord", {
-      targetId,
-      targetIsMirror,
-    });
+    let response: unknown;
+    try {
+      response = await send("club_getdefenserecord", {
+        targetId,
+        targetIsMirror,
+      });
+    } catch (error) {
+      if (error instanceof GameFailure && error.rejected) continue;
+      throw error;
+    }
     rows.push(...matches(roleId, "camp", response, target));
     if (rows.length > 5000) throw new Error("Too many camp records");
   }

@@ -174,6 +174,8 @@ test("camp reads expose own attack perspective, ranked groups, individual ties a
   replies.club_getgrouprank = { list: [{ id: 3 }, { legionId: 3 }] };
   await read("/camp/records", { kind: "group" }, 502);
   replies.club_getattackrecord = {};
+  assert.deepEqual((await query("attack")).items, []);
+  replies.club_getattackrecord = { records: "invalid" };
   await read("/camp/records", { kind: "attack" }, 502);
 });
 

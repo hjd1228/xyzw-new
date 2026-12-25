@@ -35,6 +35,7 @@ import { validateImage } from "./images.js";
 import {
   buildIndex,
   canonicalIndex,
+  diffBundles,
   indexHash,
   manifestSchema,
   type Manifest,
@@ -647,4 +648,133 @@ test("KTX2 variants require verified originals, honor independent variantsEnable
     store.allowObject(ktx2Sha.slice(0, 2), `${ktx2Sha}.ktx2`),
     undefined,
   );
+});
+
+function withTexture(t: TestContext) {
+  const env = setup(t);
+  const { root, get, approve } = env;
+  const header = Buffer.alloc(168, 0);
+  Buffer.from("ab4b5458203230bb0d0a1a0a", "hex").copy(header);
+  header.writeUInt32LE(64, 20);
+  header.writeUInt32LE(64, 24);
+  header.writeUInt32LE(1, 40);
+  header.writeBigUInt64LE(104n, 80);
+  header.writeBigUInt64LE(64n, 88);
+  header.fill(0x6d, 104);
+  const variant = {
+    format: "ktx2",
+    encoding: "etc1s",
+    sha256: digest(header),
+    bytes: header.length,
+  } as const;
+  const manifest = get();
+  assert.equal(manifest.mode, "full");
+  const images = manifest.bundles.find((b) => b.name === "images")!;
+  images.files[0]!.variants = [variant];
+  const path = "variants/images/images/common.png.ktx2";
+  put(root, "sources/sample-a/" + path, header);
+  approve(manifest);
+  const base = buildIndex(manifest);
+  function delta(update: (index: GameAssetIndex) => void) {
+    const next = structuredClone(base);
+    next.releaseId = "sample-2";
+    const bundle = next.bundles.find((b) => b.name === "images")!;
+    bundle.version = "v2";
+    update(next);
+    approve(
+      {
+        ...sampleTarget,
+        schemaVersion: 1,
+        mode: "delta",
+        baseReleaseId: base.releaseId,
+        releaseId: next.releaseId,
+        changes: [{ op: "replace", from: "v1", bundle, removed: [] }],
+        targetSha256: indexHash(next),
+      },
+      "sample-delta",
+    );
+  }
+  return { ...env, variant, base, header, delta, path };
+}
+
+test("variant-only add/change/removal appears in the version preview once per logical image", async (t) => {
+  const { base, variant, sample } = withTexture(t);
+  const next = structuredClone(base);
+  const hero = file(next);
+  assert.equal(diffBundles(sample.a, base)[0]?.changed, 1);
+  assert.equal(diffBundles(base, sample.a)[0]?.changed, 1);
+  assert.deepEqual(diffBundles(base, next), []);
+  hero.variants = [{ ...variant, encoding: "uastc" }];
+  assert.equal(diffBundles(base, next)[0]?.changed, 1);
+  hero.variants = [{ ...variant, sha256: "a".repeat(64) }];
+  assert.equal(diffBundles(base, next)[0]?.changed, 1);
+  hero.sha256 = "b".repeat(64);
+  assert.equal(diffBundles(base, next)[0]?.changed, 1);
+  delete hero.variants;
+  assert.equal(diffBundles(base, next)[0]?.changed, 1);
+});
+
+test("delta inheritance is scoped to the original and its exact variant, never another path in the base", async (t) => {
+  const { open, delta, run, store, variant, root } = withTexture(t);
+  await open();
+  delta((next) => {
+    file(next, 1).variants = [variant];
+  });
+  const borrowed = await run("sample-delta");
+  assert.equal(borrowed.state, "failed");
+  assert.equal(store.state().current, "sample-1");
+  assert.deepEqual(readdirSync(join(root, "staging")), []);
+  delta((next) => {
+    file(next).variants = [{ ...variant, encoding: "uastc" }];
+  });
+  assert.equal((await run("sample-delta")).state, "failed");
+  delta(() => {});
+  assert.equal((await run("sample-delta")).state, "completed");
+  assert.equal(store.state().objects, 3);
+});
+
+test("one repair restores a damaged original and KTX2 together, and a failed source validation commits neither", async (t) => {
+  const { root, store, open, sample, base, variant, header, path } =
+    withTexture(t);
+  await open();
+  const originalPath = diskPath(root, file(base));
+  const variantPath = join(
+    root,
+    "objects",
+    variant.sha256.slice(0, 2),
+    variant.sha256 + ".ktx2",
+  );
+  for (const filePath of [originalPath, variantPath]) {
+    chmodSync(filePath, 0o600);
+    writeFileSync(filePath, "damaged");
+  }
+  const repair = () => store.wait(store.start("repair", base.releaseId).jobId);
+  put(root, "sources/sample-a/" + path, "invalid");
+  assert.equal((await repair()).state, "failed");
+  assert.equal(readFileSync(originalPath, "utf8"), "damaged");
+  assert.equal(readFileSync(variantPath, "utf8"), "damaged");
+  put(root, "sources/sample-a/" + path, header);
+  const done = await repair();
+  assert.equal(done.state, "completed");
+  assert.equal(done.total, 3);
+  assert.equal(done.completed, done.total);
+  assert.ok(readFileSync(originalPath).equals(sample.shared));
+  assert.ok(readFileSync(variantPath).equals(header));
+  assert.equal(
+    (await store.wait(store.start("verify", base.releaseId).jobId)).state,
+    "completed",
+  );
+  assert.equal(store.state().variantsEnabled, false);
+  assert.deepEqual(readdirSync(join(root, "staging")), []);
+});
+
+test("shared KTX2 bytes keep a single encoding and length across image paths", (t) => {
+  const { base, variant } = withTexture(t);
+  const second = file(base, 1);
+  second.variants = [variant];
+  assert.ok(GameAssetIndexSchema.safeParse(base).success);
+  second.variants = [{ ...variant, encoding: "uastc" }];
+  assert.ok(!GameAssetIndexSchema.safeParse(base).success);
+  second.variants = [{ ...variant, bytes: variant.bytes + 1 }];
+  assert.ok(!GameAssetIndexSchema.safeParse(base).success);
 });

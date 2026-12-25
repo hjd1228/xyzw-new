@@ -204,8 +204,8 @@ export const commands = {
   },
   rank_getserverrank: query("区服排行"),
   arena_getarearank: {
-    title: "巅峰榜",
-    payload: z.strictObject({ rankType: z.literal(1) }),
+    title: "竞技场分区榜 / 巅峰榜",
+    payload: z.strictObject({ rankType: z.literal([0, 1]) }),
     response,
   },
   legion_getarearank: query("俱乐部区域榜"),
@@ -278,7 +278,7 @@ export const commands = {
   arena_startarea: query("进入竞技场分区"),
   arena_getareatarget: {
     title: "竞技场对手",
-    payload: z.strictObject({ refresh: z.literal(false).optional() }),
+    payload: z.strictObject({ refresh: z.boolean().optional() }),
     response,
   },
   legion_getpayloadrecord: query("蟠桃战报"),

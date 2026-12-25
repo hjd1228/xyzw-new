@@ -4,6 +4,7 @@ import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { Tabs } from "@/components/ui/Tabs";
 import { ApiClientError } from "@/lib/api-client";
+import { useAutoFetch } from "@/lib/useAutoFetch";
 import { useRoleActionMutation } from "@/features/game/api";
 import { PeachLiveCard } from "@/features/game/components/GameReadQueriesPanel";
 import { WarMonthlyReportView } from "@/features/game/components/WarMonthlyReportView";
@@ -36,23 +37,26 @@ export function PeachGardenContent({ role, onClose }: QuickActionProps) {
   } | null>(null);
   const actionMutation = useRoleActionMutation(role.id);
 
-  const handleSync = async () => {
+  const handleSync = async (silentSuccess = false, overrideDate?: string) => {
     setNotice(null);
+    const targetDate = (overrideDate ?? date).trim() || undefined;
     try {
       const res = await actionMutation.mutateAsync({
         actionId: "peach",
-        date: date.trim() || undefined,
+        date: targetDate,
         ...(includeAnnouncements ? { includeAnnouncements: true } : {}),
       });
       const count = res.count ?? 0;
-      setNotice({
-        tone: "ok",
-        message: formatWarSyncNotice({
-          label: "蟠桃园战报",
-          count,
-          includeAnnouncements,
-        }),
-      });
+      if (!silentSuccess) {
+        setNotice({
+          tone: "ok",
+          message: formatWarSyncNotice({
+            label: "蟠桃园战报",
+            count,
+            includeAnnouncements,
+          }),
+        });
+      }
     } catch (error) {
       setNotice({
         tone: "danger",
@@ -61,6 +65,11 @@ export function PeachGardenContent({ role, onClose }: QuickActionProps) {
       });
     }
   };
+
+  useAutoFetch(
+    viewTab === "list" ? `${role.id}:${date}` : null,
+    () => handleSync(true, date)
+  );
 
   return (
     <div className="min-w-0 max-w-full space-y-3.5">
@@ -144,7 +153,7 @@ export function PeachGardenContent({ role, onClose }: QuickActionProps) {
       />
 
       {viewTab === "live" ? (
-        <PeachLiveCard roleId={role.id} compact />
+        <PeachLiveCard roleId={role.id} compact autoLoad={!actionMutation.isPending} />
       ) : viewTab === "monthly" ? (
         <WarMonthlyReportView
           roleId={role.id}

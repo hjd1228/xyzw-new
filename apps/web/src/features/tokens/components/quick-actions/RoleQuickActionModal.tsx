@@ -128,7 +128,7 @@ export function RoleQuickActionModal({
     >
       {actionId === "h5" && <H5LaunchModalContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "lineup" && <CloudLineupContent key={role.id} role={role} onClose={onClose} />}
-      {actionId === "push" && <PushStageContent role={role} onClose={onClose} />}
+      {actionId === "push" && <PushStageContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "monthly" && (
         <MonthlyTaskContent key={role.id} role={role} onClose={onClose} />
       )}

@@ -1,0 +1,381 @@
+import { z } from "zod";
+
+export const arenaId = z
+  .union([z.int().positive(), z.bigint().positive(), z.string()])
+  .transform(String)
+  .pipe(z.string().regex(/^[1-9]\d{0,31}$/));
+export const arenaUint = z
+  .union([
+    z.int(),
+    z
+      .bigint()
+      .nonnegative()
+      .max(BigInt(Number.MAX_SAFE_INTEGER))
+      .transform(Number),
+    z
+      .string()
+      .regex(/^\d{1,16}$/)
+      .transform(Number),
+  ])
+  .pipe(z.int().nonnegative());
+export const arenaScore = z
+  .union([
+    z
+      .number()
+      .finite()
+      .nonnegative()
+      .max(Number.MAX_SAFE_INTEGER)
+      .transform(Math.floor),
+    z
+      .bigint()
+      .nonnegative()
+      .max(BigInt(Number.MAX_SAFE_INTEGER))
+      .transform(Number),
+    z
+      .string()
+      .trim()
+      .regex(/^\d{1,16}(?:\.\d+)?$/)
+      .transform((v) => Math.floor(Number(v))),
+  ])
+  .pipe(z.int().nonnegative());
+const power = z
+  .union([
+    z.int().nonnegative(),
+    z.bigint().nonnegative(),
+    z
+      .number()
+      .finite()
+      .nonnegative()
+      .max(Number.MAX_SAFE_INTEGER)
+      .transform(Math.floor),
+    z.string(),
+  ])
+  .transform(String)
+  .pipe(z.string().regex(/^\d{1,40}$/));
+export const arenaName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(/^[^\p{Cc}]+$/u)
+  .nullish()
+  .catch(null);
+export const arenaImage = z.string().max(1024).nullish().catch(null);
+const label = z
+  .string()
+  .trim()
+  .min(1)
+  .max(48)
+  .regex(/^[^\p{Cc}]+$/u);
+export const arenaObject = z.record(z.string(), z.unknown());
+const success = z.object({ success: z.literal(true).optional() });
+
+export function arenaBody(data: unknown) {
+  const outer = arenaObject.parse(data);
+  success.parse(outer);
+  const body = outer.body === undefined ? outer : arenaObject.parse(outer.body);
+  success.parse(body);
+  return body;
+}
+
+export function arenaRows(value: unknown, limit: number) {
+  const rows = Array.isArray(value)
+    ? value
+    : Object.values(arenaObject.parse(value));
+  return z.array(z.unknown()).max(limit).parse(rows);
+}
+
+export function arenaList(body: Record<string, unknown>, fields: string[]) {
+  const matches = fields.filter((key) => Object.hasOwn(body, key));
+  if (matches.length > 1) throw new Error("Ambiguous arena lists");
+  return matches[0];
+}
+
+export function arenaIdentity(ids: (string | null | undefined)[]) {
+  const known = new Set(ids.filter((id): id is string => id != null));
+  if (known.size > 1) throw new Error("Conflicting arena identity");
+  return known.values().next().value ?? null;
+}
+
+// Only recognize combinations for which the game data identifies the heroes.
+// Preserve an explicit game label. Unknown teams stay unclassified.
+export function arenaLineup(heroIds: readonly number[]) {
+  const has = (...ids: number[]) => ids.every((id) => heroIds.includes(id));
+  if (has(106, 111) || has(105, 104, 110)) return "吴";
+  if (has(114, 111)) return "姜维";
+  if (has(108, 112, 120) || has(120, 104, 110)) return "毒";
+  if (has(107, 116, 118)) return "吕赵";
+  if (has(104, 110, 118)) return "三蜀";
+  if (has(117, 113)) return "典韦";
+  if (has(101, 113)) return "司马懿";
+  if (has(103)) return "关羽";
+  if (has(107, 108)) return "吕布华佗";
+  if (has(107, 116)) return "吕布";
+  return null;
+}
+
+const heroId = arenaUint.pipe(z.int().min(101).max(599));
+const hero = z.union([
+  heroId,
+  z
+    .object({ heroId: heroId.optional(), id: heroId.optional() })
+    .refine((h) => !h.heroId || !h.id || h.id === h.heroId)
+    .transform((h) => h.heroId ?? h.id)
+    .pipe(z.int().min(101).max(599)),
+]);
+const lineup = z
+  .union([
+    z.array(hero).max(5),
+    z
+      .record(z.string().max(32), hero)
+      .transform(Object.values)
+      .pipe(z.array(hero).max(5)),
+  ])
+  .refine((ids) => new Set(ids).size === ids.length);
+const nestedTeam = z
+  .object({
+    roleId: arenaId.nullish(),
+    targetId: arenaId.nullish(),
+    team: z.unknown(),
+    heroes: z.unknown(),
+    battleTeam: z.unknown(),
+  })
+  .partial();
+export const arenaSide = z.object({
+  roleId: arenaId.nullish(),
+  targetId: arenaId.nullish(),
+  name: arenaName,
+  roleName: arenaName,
+  headImg: arenaImage,
+  avatarUrl: arenaImage,
+  lineupType: z.unknown().optional(),
+  lineup: z.unknown().optional(),
+  teamType: z.unknown().optional(),
+  heroes: z.unknown().optional(),
+  heroIds: z.unknown().optional(),
+  heroList: z.unknown().optional(),
+  battleTeam: z.unknown().optional(),
+  team: z.unknown().optional(),
+  teamInfo: z.unknown().optional(),
+  targetTeam: z.unknown().optional(),
+  roleBattleTeam: z.unknown().optional(),
+});
+
+export function arenaFormation(
+  side: z.infer<typeof arenaSide>,
+  ownerId?: string | null,
+) {
+  const labels = [side.lineupType, side.lineup, side.teamType].filter(
+    (v) => v != null,
+  );
+  const types = new Set(labels.map((v) => label.safeParse(v).data));
+  const sources = [side.heroIds, side.heroList, side.heroes, side.battleTeam];
+  for (const value of [
+    side.teamInfo,
+    side.team,
+    side.targetTeam,
+    side.roleBattleTeam,
+  ]) {
+    if (!value) continue;
+    const nested = nestedTeam.safeParse(value).data;
+    if (nested)
+      arenaIdentity([
+        ownerId,
+        side.roleId,
+        side.targetId,
+        nested.roleId,
+        nested.targetId,
+      ]);
+    sources.push(nested?.heroes, nested?.team, nested?.battleTeam, value);
+  }
+  let heroIds: number[] | undefined;
+  for (const source of sources) {
+    if (!source || typeof source !== "object" || Object.keys(source).length > 5)
+      continue;
+    const ids = lineup.safeParse(source).data;
+    if (ids?.length) {
+      heroIds = ids;
+      break;
+    }
+  }
+  const direct = types.size === 1 ? [...types][0] : undefined;
+  return {
+    lineupType: direct ?? (types.size ? null : arenaLineup(heroIds ?? [])),
+    ...(heroIds ? { heroIds } : {}),
+  };
+}
+
+const scoreFields = z.object({
+  rank: arenaUint.nullish(),
+  weekRank: arenaUint.nullish(),
+  score: arenaScore.nullish(),
+  point: arenaScore.nullish(),
+});
+const player = arenaSide.extend({
+  ...scoreFields.shape,
+  id: arenaId.nullish(),
+  serverId: arenaId.nullish(),
+  power: power.nullish(),
+});
+function parsePlayer(value: unknown) {
+  const row = player.parse(value);
+  const roleId = arenaIdentity([row.roleId, row.targetId, row.id]);
+  if (!roleId) throw new Error("Missing arena player");
+  return {
+    roleId,
+    name: row.name ?? row.roleName ?? null,
+    serverId: row.serverId ?? null,
+    rank: (row.rank ?? row.weekRank) || null,
+    score: row.score ?? row.point ?? null,
+    power: row.power ?? null,
+    headImg: row.headImg ?? row.avatarUrl ?? null,
+    ...arenaFormation(row, roleId),
+  };
+}
+function players(rows: unknown[]) {
+  const values = rows.map(parsePlayer);
+  if (new Set(values.map((v) => v.roleId)).size !== values.length)
+    throw new Error("Duplicate arena player");
+  return values;
+}
+
+export function parseArenaCandidates(data: unknown) {
+  const body = Array.isArray(data) ? { list: data } : arenaBody(data);
+  const field = arenaList(body, [
+    "targets",
+    "target",
+    "targetList",
+    "roleList",
+    "rankList",
+    "list",
+  ]);
+  if (!field) return players([body]);
+  const source = body[field];
+  if (field === "target" && !Array.isArray(source)) {
+    const single = arenaObject.parse(source);
+    if (["roleId", "targetId", "id"].some((key) => Object.hasOwn(single, key)))
+      return players([single]);
+  }
+  return players(arenaRows(source, 500));
+}
+
+export function parseArenaRanking(data: unknown, expectedType: 0 | 1) {
+  const body = arenaBody(data);
+  z.literal(expectedType).optional().parse(body.rankType);
+  const key = arenaList(body, ["list", "rankList", "arenaRankList"]);
+  const source = key
+    ? body[key]
+    : z.object({ list: z.unknown() }).parse(body.data).list;
+  const list = players(arenaRows(source, 1000)).sort(
+    (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity),
+  );
+  const raw =
+    body.myInfo ?? body.selfInfo ?? body.myRankInfo ?? body.self ?? body.mine;
+  const self = raw == null ? undefined : player.parse(raw);
+  return {
+    list,
+    self: {
+      roleId: arenaIdentity([self?.roleId, self?.id]),
+      rank: (self?.rank ?? self?.weekRank) || null,
+      score: self?.score ?? self?.point ?? null,
+    },
+  };
+}
+
+const optionalAreaUint = arenaUint.nullish().catch(null);
+const optionalAreaScore = arenaScore.nullish().catch(null);
+const areaScoreFields = z.object({
+  rank: optionalAreaUint,
+  weekRank: optionalAreaUint,
+  score: optionalAreaScore,
+  point: optionalAreaScore,
+});
+const phase = areaScoreFields.extend({
+  createTime: optionalAreaUint,
+  phase: z.union([z.string().max(64), z.int()]).nullish().catch(null),
+});
+export function parseArenaArea(data: unknown) {
+  const area = arenaObject
+    .refine((v) => Object.keys(v).length > 0)
+    .parse(arenaBody(data).areaArena);
+  const direct = areaScoreFields.parse(area);
+  const latest =
+    area.phaseInfo == null
+      ? undefined
+      : arenaRows(area.phaseInfo, 100)
+          .map((row) => phase.parse(arenaObject.parse(row)))
+          .sort(
+            (a, b) =>
+              (b.createTime ?? 0) - (a.createTime ?? 0) ||
+              String(b.phase ?? "").localeCompare(String(a.phase ?? ""), "en", {
+                numeric: true,
+              }),
+          )[0];
+  return {
+    rank:
+      (latest?.weekRank ?? latest?.rank ?? direct.weekRank ?? direct.rank) ||
+      null,
+    score:
+      latest?.score ?? latest?.point ?? direct.score ?? direct.point ?? null,
+  };
+}
+
+export function parseArenaStatistics(data: unknown) {
+  const role = z
+    .object({
+      statistics: arenaObject.nullish(),
+      statisticsTime: arenaObject.nullish(),
+    })
+    .parse(arenaBody(data).role);
+  const pick = (keys: string[]) => {
+    for (const stats of [role.statistics, role.statisticsTime]) {
+      if (!stats) continue;
+      for (const key of keys) {
+        const n = arenaUint.safeParse(stats[key]);
+        if (n.success) return n.data;
+      }
+    }
+    return null;
+  };
+  return {
+    rank:
+      pick(["arena:rank", "last:arena:rank", "arenarank", "rank:arena"]) ||
+      null,
+    score: pick(["arena:score", "arena:point", "arenascore", "score:arena"]),
+  };
+}
+
+const teamOwner = arenaSide.extend({
+  role: z
+    .object({
+      id: arenaId.nullish(),
+      roleId: arenaId.nullish(),
+      headImg: arenaImage,
+    })
+    .nullish(),
+});
+export function parseArenaTeam(data: unknown, targetId: string) {
+  const root = teamOwner.parse(arenaBody(data));
+  const team = teamOwner.nullish().parse(root.roleBattleTeam ?? root.teamInfo);
+  if (root.roleBattleTeam && root.teamInfo)
+    throw new Error("Ambiguous arena team");
+  arenaIdentity([
+    arenaId.parse(targetId),
+    ...[root, team].flatMap((s) => [
+      s?.roleId,
+      s?.targetId,
+      s?.role?.id,
+      s?.role?.roleId,
+    ]),
+  ]);
+  const details = arenaFormation(team ?? root, targetId);
+  return {
+    headImg:
+      team?.headImg ??
+      team?.role?.headImg ??
+      root.headImg ??
+      root.role?.headImg ??
+      null,
+    ...details,
+  };
+}
