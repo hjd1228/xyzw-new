@@ -34,11 +34,11 @@ jobs:
       - name: Structure guard check
         run: npm run check:structure
 
-      - name: Strict TypeScript typecheck
-        run: npm run typecheck
-
       - name: Build all workspaces
         run: npm run build
+
+      - name: Strict TypeScript typecheck
+        run: npm run typecheck
 
       - name: Production dependency audit (high/critical)
         run: npm audit --omit=dev --audit-level=high
