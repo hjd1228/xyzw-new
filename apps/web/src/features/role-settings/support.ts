@@ -149,21 +149,21 @@ export const UNIMPLEMENTED_SETTINGS_MAP: Readonly<
     }
   >
 > = {
-  // 珍宝阁 (3 · 安全策略禁止自动付费，不可提交给授权接口)
+  // 珍宝阁 (3 · 已取消永久禁用，待接入安全支付协议与确认流程后执行)
   "treasure.buyPack1": {
-    status: "policy_disabled",
+    status: "unimplemented",
     badgeText: UNIMPLEMENTED_TASK_BADGE,
-    reason: `${UNIMPLEMENTED_TASK_HINT}（安全策略不做自动支付，不支持授权）`,
+    reason: "已取消永久禁用，暂未接入真实支付协议（待安全确认与额度保护落地后启用）",
   },
   "treasure.buyPack6": {
-    status: "policy_disabled",
+    status: "unimplemented",
     badgeText: UNIMPLEMENTED_TASK_BADGE,
-    reason: `${UNIMPLEMENTED_TASK_HINT}（安全策略不做自动支付，不支持授权）`,
+    reason: "已取消永久禁用，暂未接入真实支付协议（待安全确认与额度保护落地后启用）",
   },
   "treasure.buyPack18": {
-    status: "policy_disabled",
+    status: "unimplemented",
     badgeText: UNIMPLEMENTED_TASK_BADGE,
-    reason: `${UNIMPLEMENTED_TASK_HINT}（安全策略不做自动支付，不支持授权）`,
+    reason: "已取消永久禁用，暂未接入真实支付协议（待安全确认与额度保护落地后启用）",
   },
 
   // 其他设置 (1 · 安全策略禁止自动删信，不可提交给授权接口)

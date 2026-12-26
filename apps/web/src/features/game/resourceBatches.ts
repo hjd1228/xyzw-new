@@ -15,6 +15,10 @@ import {
   isUnreadableSuccessResponseError,
 } from "@/lib/api-client";
 import { isAbortError } from "./campPreview";
+import {
+  formatArenaActionLabel,
+  isSameArenaAction,
+} from "./arena/arenaBatchFormat";
 
 export type {
   BatchResource,
@@ -226,13 +230,7 @@ export function isSameResourceAction(
     case "fish":
       return b.actionId === "fish" && a.type === b.type && a.count === b.count;
     case "arena":
-      return (
-        b.actionId === "arena" &&
-        a.count === b.count &&
-        JSON.stringify(a.avoid?.roleIds) === JSON.stringify(b.avoid?.roleIds) &&
-        JSON.stringify(a.avoid?.heroIds) === JSON.stringify(b.avoid?.heroIds) &&
-        JSON.stringify(a.avoid?.lineupTypes) === JSON.stringify(b.avoid?.lineupTypes)
-      );
+      return b.actionId === "arena" && isSameArenaAction(a, b);
     case "monthly.fill":
       return (
         b.actionId === "monthly.fill" &&
@@ -262,7 +260,7 @@ export function formatResourceBatchActionLabel(action: ResourceAction): string {
     case "fish":
       return `批量钓鱼 · ${action.type === 1 ? "普通鱼竿" : "黄金鱼竿"} × ${action.count}`;
     case "arena":
-      return `竞技场 · ${action.count} 场${action.avoid ? " · 已设置避战条件" : ""}`;
+      return formatArenaActionLabel(action);
     case "monthly.fill": {
       const parts: string[] = [];
       if (action.fish > 0) parts.push(`钓鱼至多 ${action.fish}（普通鱼竿）`);

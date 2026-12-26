@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
 import {
+  AccessPolicySchema,
+  AdminResetPasswordResponseSchema,
   EditReleaseSchema,
   GameAssetChangeSchema,
   GameAssetCleanupRequestSchema,
@@ -21,6 +23,9 @@ import {
   SystemSchedulesSchema,
   UpdateSystemSchedulesRequestSchema,
   type AccessCodeItem,
+  type AccessPolicy,
+  type AdminResetPasswordResponse,
+  type UpdateAccessPolicyRequest,
   type UpdateSystemSchedulesRequest,
   type AdminSystemStatusSchema,
   type AdminTaskLogsSchema,
@@ -606,5 +611,60 @@ export function useAdminSystemStatusQuery(enabled: boolean) {
     queryFn: () => apiFetch<AdminSystemStatus>("/api/v1/admin/system-status"),
     enabled,
     retry: false,
+  });
+}
+
+export function useSystemAccessPolicyQuery() {
+  return useQuery({
+    queryKey: queryKeys.accessPolicy,
+    queryFn: async () =>
+      AccessPolicySchema.parse(
+        await apiFetch<unknown>("/api/v1/system/access-policy")
+      ),
+    staleTime: 30_000,
+    retry: false,
+  });
+}
+
+export function useAdminAccessPolicyQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.adminAccessPolicy,
+    queryFn: async () =>
+      AccessPolicySchema.parse(
+        await apiFetch<unknown>("/api/v1/admin/access-policy")
+      ),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useUpdateAccessPolicyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: UpdateAccessPolicyRequest) =>
+      AccessPolicySchema.parse(
+        await apiFetch<unknown>("/api/v1/admin/access-policy", {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        })
+      ),
+    onSuccess: (data: AccessPolicy) => {
+      queryClient.setQueryData(queryKeys.adminAccessPolicy, data);
+      queryClient.setQueryData(queryKeys.accessPolicy, data);
+    },
+  });
+}
+
+export function useAdminResetPasswordMutation() {
+  return useMutation({
+    mutationFn: async (userId: string): Promise<AdminResetPasswordResponse> =>
+      AdminResetPasswordResponseSchema.parse(
+        await apiFetch<unknown>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/reset-password`,
+          {
+            method: "POST",
+          }
+        )
+      ),
   });
 }

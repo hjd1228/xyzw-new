@@ -15,7 +15,16 @@ import {
   ApiError,
 } from "../../plugins/errorHandler.js";
 import { response } from "../auth/auth.routes.js";
-import { activate, generate, publicCode } from "./accessCodes.js";
+import { hashPassword } from "../auth/crypto.js";
+import {
+  activate,
+  activateRole,
+  generate,
+  generateTemporaryPassword,
+  publicCode,
+  readAccessPolicy,
+  updateAccessPolicy,
+} from "./accessCodes.js";
 import type { Scheduler } from "../../scheduler/tasks.js";
 import type { Hub } from "../../realtime/hub.js";
 
@@ -158,6 +167,90 @@ export function adminRoutes(
       },
     );
   }
+  app.post(
+    path + "/users/:userId/reset-password",
+    {
+      config,
+      schema: {
+        headers,
+        params: c.AdminUserParamsSchema,
+        response: response(c.AdminResetPasswordResponseSchema),
+      },
+    },
+    async (req) => {
+      const id = req.params.userId;
+      if (identity(req).user.id === id) throw conflict();
+      const temporaryPassword = generateTemporaryPassword();
+      const passwordHash = await hashPassword(temporaryPassword);
+      db.transaction(
+        () => {
+          const changed = db
+            .update(users)
+            .set({ passwordHash })
+            .where(eq(users.id, id))
+            .run();
+          if (!changed.changes) throw missing();
+          auth.revokeAll(id);
+        },
+        { behavior: "immediate" },
+      );
+      tasks.stopAll(id);
+      hub.revalidate();
+      return success(req, {
+        userId: id,
+        temporaryPassword,
+        sessionsRevoked: true as const,
+      });
+    },
+  );
+  app.get(
+    "/api/v1/system/access-policy",
+    {
+      config: { public: true },
+      schema: { response: response(c.AccessPolicySchema) },
+    },
+    async (req) => success(req, readAccessPolicy(db)),
+  );
+  app.get(
+    path + "/access-policy",
+    { config, schema: { response: response(c.AccessPolicySchema) } },
+    async (req) => success(req, readAccessPolicy(db)),
+  );
+  app.put(
+    path + "/access-policy",
+    {
+      config,
+      schema: {
+        headers,
+        body: c.UpdateAccessPolicyRequestSchema,
+        response: response(c.AccessPolicySchema),
+      },
+    },
+    async (req) => success(req, updateAccessPolicy(db, req.body)),
+  );
+  app.post(
+    "/api/v1/roles/:roleId/activate",
+    {
+      config: limited,
+      schema: {
+        headers,
+        params: c.RoleParamsSchema,
+        body: c.RedeemActivationRequestSchema,
+        response: response(c.RedeemRoleActivationResponseSchema),
+      },
+    },
+    async (req) =>
+      success(
+        req,
+        activateRole(
+          db,
+          key,
+          req.body.code,
+          identity(req).user.id,
+          req.params.roleId,
+        ),
+      ),
+  );
   app.post(
     "/api/v1/account/activate",
     {

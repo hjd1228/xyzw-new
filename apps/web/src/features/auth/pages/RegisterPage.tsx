@@ -9,6 +9,7 @@ import { PasswordInput } from "@/components/ui/PasswordInput";
 import { ApiClientError } from "@/lib/api-client";
 import { cn } from "@/lib/cn";
 import { useRegisterMutation } from "@/features/auth/api";
+import { useSystemAccessPolicyQuery } from "@/features/admin/api";
 
 const OBSIDIAN_INPUT_CLASS =
   "border-white/10 bg-black/45 text-white placeholder:text-slate-500 focus:border-sky-400/65 focus:bg-black/65 focus:ring-sky-400/20";
@@ -17,6 +18,8 @@ export function RegisterPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const registerMutation = useRegisterMutation();
+  const policyQuery = useSystemAccessPolicyQuery();
+  const inviteCodeRequired = policyQuery.data?.inviteCodeRequired ?? true;
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -51,11 +54,14 @@ export function RegisterPage() {
     }
 
     const trimmedInviteCode = inviteCode.trim();
-    if (!trimmedInviteCode) {
+    if (inviteCodeRequired && !trimmedInviteCode) {
       setErrorMessage("请输入邀请码");
       return;
     }
-    if (trimmedInviteCode.length < 4 || trimmedInviteCode.length > 64) {
+    if (
+      trimmedInviteCode &&
+      (trimmedInviteCode.length < 4 || trimmedInviteCode.length > 64)
+    ) {
       setErrorMessage("邀请码长度需为 4–64 位");
       return;
     }
@@ -64,7 +70,7 @@ export function RegisterPage() {
       username,
       email,
       password,
-      inviteCode: trimmedInviteCode,
+      inviteCode: trimmedInviteCode || undefined,
       referralCode: referralCode.trim() || undefined,
     });
 
@@ -269,10 +275,12 @@ export function RegisterPage() {
                   htmlFor="reg-invite"
                   className="block text-[12px] font-medium text-slate-200"
                 >
-                  邀请码
-                  <span className="ml-1 text-rose-400" aria-hidden="true">
-                    *
-                  </span>
+                  {inviteCodeRequired ? "邀请码" : "邀请码（可选）"}
+                  {inviteCodeRequired && (
+                    <span className="ml-1 text-rose-400" aria-hidden="true">
+                      *
+                    </span>
+                  )}
                 </label>
                 <Input
                   id="reg-invite"
@@ -280,14 +288,18 @@ export function RegisterPage() {
                   autoCorrect="off"
                   spellCheck={false}
                   enterKeyHint="next"
-                  minLength={4}
+                  minLength={inviteCodeRequired ? 4 : undefined}
                   maxLength={64}
-                  placeholder="请输入邀请码"
+                  placeholder={
+                    inviteCodeRequired
+                      ? "请输入邀请码"
+                      : "已关闭校验，可留空"
+                  }
                   className={cn(OBSIDIAN_INPUT_CLASS, "font-mono")}
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value)}
                   disabled={registerMutation.isPending}
-                  required
+                  required={inviteCodeRequired}
                 />
               </div>
               <div className="space-y-1.5">

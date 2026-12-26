@@ -11,10 +11,10 @@ import type { Db } from "../../db/client.js";
 import type { Env } from "../../config/env.js";
 import { challenges, users, type User } from "../../db/schema/auth.js";
 import { iso, type Sessions } from "../../plugins/auth.js";
-import { invalid, conflict } from "../../plugins/errorHandler.js";
+import { invalid, conflict, ApiError } from "../../plugins/errorHandler.js";
 import { digest, hashPassword, randomToken } from "./crypto.js";
 import { createMfa } from "./mfa.service.js";
-import { consume, currentPlan } from "../admin/accessCodes.js";
+import { consume, currentPlan, readAccessPolicy } from "../admin/accessCodes.js";
 
 export function authService(db: Db, env: Env, sessions: Sessions) {
   const mfa = createMfa(db, env);
@@ -58,6 +58,13 @@ export function authService(db: Db, env: Env, sessions: Sessions) {
   async function register(input: RegisterRequest) {
     const passwordHash = await hashPassword(input.password);
     return transaction(() => {
+      const policy = readAccessPolicy(db);
+      if (
+        policy.inviteCodeRequired &&
+        (!input.inviteCode || input.inviteCode.length < 4)
+      ) {
+        throw new ApiError(400, "VALIDATION_ERROR", "请输入有效的邀请码");
+      }
       const user = db
         .insert(users)
         .values({
@@ -92,7 +99,9 @@ export function authService(db: Db, env: Env, sessions: Sessions) {
           })
           .run();
       }
-      consume(db, env.JWT_REFRESH_SECRET, "invite", input.inviteCode, user.id);
+      if (policy.inviteCodeRequired && input.inviteCode) {
+        consume(db, env.JWT_REFRESH_SECRET, "invite", input.inviteCode, user.id);
+      }
       return signedIn(user);
     });
   }

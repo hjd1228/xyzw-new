@@ -95,7 +95,7 @@ test("OpenAPI, CORS, CSRF, unauthorized, invalid payloads and rate limiting", as
   const url = "/api/v1/auth/register";
   const registration = spec.json().paths[url].post.requestBody;
   assert.ok(
-    registration.content["application/json"].schema.required.includes("inviteCode"),
+    registration.content["application/json"].schema.properties.inviteCode,
   );
   for (const headers of [
     {},

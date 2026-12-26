@@ -22,6 +22,7 @@ export const roles = sqliteTable(
     deletedAt: text("deleted_at"),
     gameRoleId: text("game_role_id"),
     avatarUrl: text("avatar_url"),
+    vipUntil: text("vip_until"),
     autoTaskEnabled: integer("auto_task_enabled", { mode: "boolean" })
       .notNull()
       .default(false),

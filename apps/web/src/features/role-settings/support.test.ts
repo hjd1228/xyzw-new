@@ -54,7 +54,9 @@ test("support map tracks 151/155 supported (27 automation tasks with 18 requirin
     "treasure.buyPack6",
   ]);
   for (const key of policyDisabledKeys) {
-    assert.equal(getSettingSupportMeta(key).status, "policy_disabled");
+    const expectedStatus =
+      key === "other.deleteMail" ? "policy_disabled" : "unimplemented";
+    assert.equal(getSettingSupportMeta(key).status, expectedStatus);
     assert.equal(getRequiredModuleForSetting(key), null);
   }
 

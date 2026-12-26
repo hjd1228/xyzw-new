@@ -111,6 +111,22 @@ export const RedeemActivationResponseSchema = z.object({
   activated: z.literal(true),
   expiresAt: z.iso.datetime(),
 });
+export const RedeemRoleActivationResponseSchema = z.strictObject({
+  roleId: z.uuid(),
+  activated: z.literal(true),
+  expiresAt: z.iso.datetime(),
+});
+export type RedeemRoleActivationResponse = z.infer<
+  typeof RedeemRoleActivationResponseSchema
+>;
+export const AdminResetPasswordResponseSchema = z.strictObject({
+  userId: z.uuid(),
+  temporaryPassword: z.string().min(16).max(64),
+  sessionsRevoked: z.literal(true),
+});
+export type AdminResetPasswordResponse = z.infer<
+  typeof AdminResetPasswordResponseSchema
+>;
 export const FeedbackListSchema = z.object({
   items: z.array(FeedbackTicketSchema),
 });

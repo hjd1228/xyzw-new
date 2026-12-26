@@ -96,6 +96,29 @@ xyzw/
 - **npm**：`>= 11`（本项目使用 npm Workspaces，请勿混用 `pnpm` 或 `yarn`）
 - **编译环境**：后端依赖 `better-sqlite3`、`@node-rs/argon2`、`sharp` 等原生扩展，如本地无预编译产物，需具备基础 C/C++ 编译工具链
 
+### 一键安装与启动（推荐）
+
+仓库内置了跨平台的一体化安装与启动脚本（自动校验 Node 24、安装依赖、首次创建 `apps/api/.env` 并生成独立随机密钥、编译工作区并启动服务）：
+
+```bash
+# macOS / Linux（默认开发联调模式：同时启动前后端）
+./scripts/start.sh
+
+# macOS / Linux（生产模式，或附加 --pm2 交由 PM2 托管后端）
+./scripts/start.sh prod
+./scripts/start.sh --pm2
+```
+
+```bat
+REM Windows（双击运行或命令行执行，默认开发联调模式）
+scripts\start.bat
+
+REM Windows（生产模式启动后端）
+scripts\start.bat prod
+```
+
+> 可选参数：`--rebuild` 强制重新构建，`--force-install` 强制重新安装依赖。
+
 ### 1. 克隆仓库并安装依赖
 
 ```bash

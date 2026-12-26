@@ -149,3 +149,13 @@ export const systemTaskSchedules = sqliteTable("system_task_schedules", {
   cronExpression: text("cron_expression").notNull(),
   updatedAt: updated(),
 });
+export const systemAccessSettings = sqliteTable("system_access_settings", {
+  id: id(),
+  inviteCodeRequired: integer("invite_code_required", { mode: "boolean" })
+    .notNull()
+    .default(true),
+  activationRequired: integer("activation_required", { mode: "boolean" })
+    .notNull()
+    .default(true),
+  updatedAt: updated(),
+});

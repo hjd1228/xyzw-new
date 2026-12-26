@@ -1,6 +1,7 @@
 export const queryKeys = {
   systemHealth: ["system", "health"] as const,
   maintenance: ["system", "maintenance"] as const,
+  accessPolicy: ["system", "access-policy"] as const,
   systemTaskSchedules: ["system", "task-schedules"] as const,
   announcements: ["system", "announcements"] as const,
   changelogs: ["system", "changelogs"] as const,
@@ -92,6 +93,7 @@ export const queryKeys = {
   adminUsers: ["admin", "users"] as const,
   adminInvites: ["admin", "invites"] as const,
   adminActivationCodes: ["admin", "activation-codes"] as const,
+  adminAccessPolicy: ["admin", "access-policy"] as const,
   adminFeedback: ["admin", "feedback"] as const,
   adminMaintenance: ["admin", "maintenance"] as const,
   adminWechatContacts: ["admin", "wechat-contacts"] as const,

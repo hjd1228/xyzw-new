@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  KeyRound,
   LockKeyhole,
   Megaphone,
   MessageCircle,
@@ -58,45 +59,17 @@ import {
 import { ManagedReleasesPanel } from "@/features/admin/components/ManagedReleasesPanel";
 import { GameAssetsAdminSection } from "@/features/admin/components/GameAssetsAdminSection";
 import { SystemSchedulesAdminSection } from "@/features/admin/components/SystemSchedulesAdminSection";
-
-type AdminTab = "users" | "codes" | "tickets" | "logs" | "ops" | "assets" | "schedules" | "system";
-const VALID_ADMIN_TABS: readonly AdminTab[] = ["users", "codes", "tickets", "logs", "ops", "assets", "schedules", "system"];
-function parseAdminTab(raw: string | null): AdminTab {
-  return VALID_ADMIN_TABS.includes(raw as AdminTab) ? (raw as AdminTab) : "users";
-}
-type CodeFilter = "all" | CodeBatchType;
-
-const TICKET_STATUS_META: Record<
-  FeedbackTicket["status"],
-  { label: string; tone: "warn" | "accent" | "ok" }
-> = {
-  open: { label: "待处理", tone: "warn" },
-  in_progress: { label: "处理中", tone: "accent" },
-  resolved: { label: "已解决", tone: "ok" },
-};
-
-const LOG_LEVEL_TONE: Record<"info" | "warn" | "error", "neutral" | "warn" | "danger"> = {
-  info: "neutral",
-  warn: "warn",
-  error: "danger",
-};
-
-function toDateTimeLocalValue(isoValue: string | null): string {
-  if (!isoValue) return "";
-  const date = new Date(isoValue);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function formatUptime(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = Math.floor(seconds % 60);
-  if (h > 0) return `${h}h ${m}m ${s}s`;
-  if (m > 0) return `${m}m ${s}s`;
-  return `${s}s`;
-}
+import { AccessPolicyPanel } from "@/features/admin/components/AccessPolicyPanel";
+import { AdminResetPasswordDialog } from "@/features/admin/components/AdminResetPasswordDialog";
+import {
+  formatUptime,
+  LOG_LEVEL_TONE,
+  parseAdminTab,
+  TICKET_STATUS_META,
+  toDateTimeLocalValue,
+  type AdminTab,
+  type CodeFilter,
+} from "@/features/admin/adminPageHelpers";
 
 export function AdminOverviewPage() {
   const currentUser = useAuthStore((state) => state.user);
@@ -174,6 +147,7 @@ export function AdminOverviewPage() {
     message: string;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [resetTarget, setResetTarget] = useState<AdminUserSummary | null>(null);
 
   useEffect(() => {
     const cfg = maintenanceQuery.data;
@@ -647,34 +621,45 @@ export function AdminOverviewPage() {
                           </Badge>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <Button
-                            variant={
-                              user.status === "active" ? "danger" : "secondary"
-                            }
-                            size="sm"
-                            disabled={isSelf || updateUserMutation.isPending}
-                            onClick={() => {
-                              const nextStatus =
-                                user.status === "active"
-                                  ? "suspended"
-                                  : "active";
-                              void handleUpdateUser(user, {
-                                status: nextStatus,
-                              });
-                            }}
-                          >
-                            {user.status === "active" ? (
-                              <>
-                                <Ban className="h-3.5 w-3.5" />
-                                封禁
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                恢复
-                              </>
-                            )}
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={isSelf}
+                              onClick={() => setResetTarget(user)}
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              重置密码
+                            </Button>
+                            <Button
+                              variant={
+                                user.status === "active" ? "danger" : "secondary"
+                              }
+                              size="sm"
+                              disabled={isSelf || updateUserMutation.isPending}
+                              onClick={() => {
+                                const nextStatus =
+                                  user.status === "active"
+                                    ? "suspended"
+                                    : "active";
+                                void handleUpdateUser(user, {
+                                  status: nextStatus,
+                                });
+                              }}
+                            >
+                              {user.status === "active" ? (
+                                <>
+                                  <Ban className="h-3.5 w-3.5" />
+                                  封禁
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                  恢复
+                                </>
+                              )}
+                            </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -688,6 +673,7 @@ export function AdminOverviewPage() {
 
       {tab === "codes" && (
         <div className="space-y-4">
+          <AccessPolicyPanel enabled={canAccessAdmin} onNotice={setNotice} />
           {newlyGeneratedCodes.length > 0 && (
             <Panel className="border border-[var(--accent-primary)]/35 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1664,6 +1650,11 @@ export function AdminOverviewPage() {
           </div>
         </form>
       </Dialog>
+
+      <AdminResetPasswordDialog
+        target={resetTarget}
+        onClose={() => setResetTarget(null)}
+      />
     </div>
   );
 }

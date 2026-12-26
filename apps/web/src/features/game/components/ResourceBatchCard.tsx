@@ -39,6 +39,7 @@ import {
 } from "@/features/game/resourceBatches";
 import { OperationLogsSection } from "@/features/task-control/components/OperationLogsSection";
 import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
+import { getBatchTeamSlotId } from "@/features/game/arena/arenaBatchFormat";
 
 /**
  * Receipt binding shared by every C3 entry (desktop panels + 390px quick modal).
@@ -297,12 +298,8 @@ export function ResourceBatchCard({
   const isMonthly = batch?.action.actionId === "monthly.fill";
   const monthlyUnknown = batch ? isMonthlyProgressUnknown(batch) : false;
   const batchActive = batch ? isActiveResourceBatchStatus(batch.status) : false;
-  const showTeamSlot = Boolean(
-    batch &&
-      batch.action.actionId === "monthly.fill" &&
-      batch.action.arena > 0 &&
-      batch.action.teamId !== undefined
-  );
+  const teamSlotId = batch ? getBatchTeamSlotId(batch.action) : undefined;
+  const showTeamSlot = teamSlotId !== undefined;
   const batchMonth = batch ? formatShanghaiYearMonth(batch.startedAt) : null;
   const verifyMonth = verification
     ? formatShanghaiYearMonth(verification.checkedAt)
@@ -509,9 +506,9 @@ export function ResourceBatchCard({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                 <span>{formatResourceBatchActionLabel(batch.action)}</span>
-                {showTeamSlot && batch.action.actionId === "monthly.fill" && (
+                {showTeamSlot && teamSlotId !== undefined && (
                   <Badge tone="neutral" className="font-mono text-[10px]">
-                    卡槽 {batch.action.teamId} 号槽
+                    卡槽 {teamSlotId} 号槽
                   </Badge>
                 )}
               </div>

@@ -22,8 +22,6 @@ import {
 export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
   const actionMutation = useRoleActionMutation(role.id);
   const [result, setResult] = useState<ActionResponse | null>(null);
-  const [fishTarget, setFishTarget] = useState("10");
-  const [arenaTarget, setArenaTarget] = useState("10");
   const [teamId, setTeamId] = useState("");
   const [notice, setNotice] = useState<{
     tone: "ok" | "warn" | "danger";
@@ -65,34 +63,46 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
 
   useAutoFetch(role.id, () => handleQuery(true));
 
-  const handleRequestFill = () => {
+  const ensureProgress = async (): Promise<ActionResponse | null> => {
+    if (result?.progress) return result;
+    try {
+      const res = await actionMutation.mutateAsync({ actionId: "monthly" });
+      setResult(res);
+      return res;
+    } catch (error) {
+      setNotice({
+        tone: "danger",
+        message:
+          error instanceof ApiClientError
+            ? error.message
+            : "查询月度任务进度失败，无法计算剩余次数。",
+      });
+      return null;
+    }
+  };
+
+  const handleRequestFill = async () => {
     setNotice(null);
-    const fish = parseQuickStrictInt(fishTarget, 0, 320);
-    if (fish === null) {
+    const snapshot = await ensureProgress();
+    if (!snapshot?.progress) {
       setNotice({
-        tone: "danger",
-        message: "月度钓鱼补齐次数无效：请输入 0 至 320 的整数。",
+        tone: "warn",
+        message: "尚未读取到本月实际进度，请先点击刷新后再发起联合补齐。",
       });
       return;
     }
+    const fish = Math.max(0, 320 - snapshot.progress.fish);
     const arena =
-      result?.period?.arenaOpen === false
+      snapshot.period?.arenaOpen === false
         ? 0
-        : parseQuickStrictInt(arenaTarget, 0, 240);
-    if (arena === null) {
-      setNotice({
-        tone: "danger",
-        message: "月度竞技场补齐次数无效：请输入 0 至 240 的整数。",
-      });
-      return;
-    }
+        : Math.max(0, 240 - snapshot.progress.arena);
     if (fish === 0 && arena === 0) {
       setNotice({
         tone: "warn",
         message:
-          result?.period?.arenaOpen === false
-            ? "当前竞技场已休赛且钓鱼补齐次数为 0，无需执行。"
-            : "钓鱼与竞技场补齐次数不能同时为 0。",
+          snapshot.period?.arenaOpen === false
+            ? "本月钓鱼已满额，且当前竞技场已休赛，无需执行。"
+            : "本月钓鱼与竞技场任务均已满额，无需执行。",
       });
       return;
     }
@@ -156,24 +166,25 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
     return { day, days, remainingDays: Math.max(0, days - day) };
   }, [result?.period]);
 
-  const handleOneClickFull = (kind: "fish" | "arena") => {
+  const handleOneClickFull = async (kind: "fish" | "arena") => {
     setNotice(null);
+    const snapshot = await ensureProgress();
+    if (!snapshot?.progress) {
+      setNotice({
+        tone: "warn",
+        message: "尚未读取到本月实际进度，请先点击刷新后再一键满额。",
+      });
+      return;
+    }
     if (kind === "fish") {
-      const target =
-        fishRemaining !== null && fishRemaining > 0
-          ? fishRemaining
-          : parseQuickStrictInt(fishTarget, 1, 320);
-      if (target === null || target <= 0) {
+      const target = Math.max(0, 320 - snapshot.progress.fish);
+      if (target <= 0) {
         setNotice({
           tone: "warn",
-          message:
-            fishRemaining === 0
-              ? "本月钓鱼任务已满额（320 / 320）。"
-              : "请输入有效的钓鱼补齐次数（1–320）。",
+          message: "本月钓鱼任务已满额（320 / 320）。",
         });
         return;
       }
-      setFishTarget(String(target));
       const ok =
         batchControllerRef.current?.requestConfirmation({
           actionId: "monthly.fill",
@@ -189,29 +200,22 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
       return;
     }
 
-    if (result?.period?.arenaOpen === false) {
+    if (snapshot.period?.arenaOpen === false) {
       setNotice({
         tone: "warn",
         message: "当前处于竞技场休赛时段（每日 06:00–22:00 开放）。",
       });
       return;
     }
-    const target =
-      arenaRemaining !== null && arenaRemaining > 0
-        ? arenaRemaining
-        : parseQuickStrictInt(arenaTarget, 1, 240);
-    if (target === null || target <= 0) {
+    const target = Math.max(0, 240 - snapshot.progress.arena);
+    if (target <= 0) {
       setNotice({
         tone: "warn",
-        message:
-          arenaRemaining === 0
-            ? "本月竞技场任务已满额（240 / 240）。"
-            : "请输入有效的竞技场补齐次数（1–240）。",
+        message: "本月竞技场任务已满额（240 / 240）。",
       });
       return;
     }
     const parsedTeamId = teamId ? parseQuickStrictInt(teamId, 1, 6) : undefined;
-    setArenaTarget(String(target));
     const ok =
       batchControllerRef.current?.requestConfirmation({
         actionId: "monthly.fill",
@@ -331,12 +335,18 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
 
         <button
           type="button"
-          disabled={batchStartLocked || fishRemaining === 0}
-          onClick={() => handleOneClickFull("fish")}
+          disabled={batchStartLocked || actionMutation.isPending || fishRemaining === 0}
+          onClick={() => void handleOneClickFull("fish")}
           className="flex h-[40px] w-full items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-primary)] text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 cursor-pointer"
         >
           <PlayCircle className="h-4 w-4" />
-          <span>{fishRemaining === 0 ? "本月钓鱼已满额" : "一键满额"}</span>
+          <span>
+            {fishRemaining === 0
+              ? "本月钓鱼已满额"
+              : fishRemaining === null
+                ? "查询并一键满额"
+                : `一键满额（补 ${fishRemaining} 次）`}
+          </span>
         </button>
       </section>
 
@@ -427,10 +437,11 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
           type="button"
           disabled={
             batchStartLocked ||
+            actionMutation.isPending ||
             result?.period?.arenaOpen === false ||
             arenaRemaining === 0
           }
-          onClick={() => handleOneClickFull("arena")}
+          onClick={() => void handleOneClickFull("arena")}
           className="flex h-[40px] w-full items-center justify-center gap-1.5 rounded-[10px] bg-[var(--accent-primary)] text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-45 cursor-pointer"
         >
           <PlayCircle className="h-4 w-4" />
@@ -439,7 +450,9 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
               ? "竞技场休赛中"
               : arenaRemaining === 0
                 ? "本月竞技场已满额"
-                : "一键满额"}
+                : arenaRemaining === null
+                  ? "查询并一键满额"
+                  : `一键满额（补 ${arenaRemaining} 次）`}
           </span>
         </button>
       </section>
@@ -507,7 +520,11 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
         <Button variant="secondary" size="sm" onClick={onClose}>
           关闭
         </Button>
-        <Button size="sm" disabled={batchStartLocked} onClick={handleRequestFill}>
+        <Button
+          size="sm"
+          disabled={batchStartLocked || actionMutation.isPending}
+          onClick={() => void handleRequestFill()}
+        >
           <Play className="h-3.5 w-3.5" />
           联合补齐
         </Button>

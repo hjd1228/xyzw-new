@@ -39,6 +39,7 @@ export const RoleSummarySchema = z.object({
     .optional(),
   power: z.int().nonnegative().nullish(),
   sortOrder: z.int().nonnegative().nullish(),
+  vipUntil: z.iso.datetime().nullish(),
   lastResources: ResourcesSchema.nullable().optional(),
 });
 

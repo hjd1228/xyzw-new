@@ -77,10 +77,11 @@ export const RegisterRequestSchema = z.object({
   email: z.string().trim().email("请输入有效的邮箱地址"),
   password: PasswordSchema,
   inviteCode: z
-    .string({ error: "请输入邀请码" })
+    .string()
     .trim()
     .min(4, "邀请码长度需为 4–64 位")
-    .max(64, "邀请码长度需为 4–64 位"),
+    .max(64, "邀请码长度需为 4–64 位")
+    .optional(),
   referralCode: z
     .string()
     .trim()
@@ -166,3 +167,24 @@ export const MfaDisableResponseSchema = z.object({ enabled: z.literal(false) });
 export const CsrfHeaderSchema = z.object({
   "x-csrf-token": z.string().min(16).max(128),
 });
+
+export const AccessPolicySchema = z.strictObject({
+  inviteCodeRequired: z.boolean(),
+  activationRequired: z.boolean(),
+  updatedAt: z.iso.datetime(),
+});
+export type AccessPolicy = z.infer<typeof AccessPolicySchema>;
+
+export const UpdateAccessPolicyRequestSchema = z
+  .strictObject({
+    inviteCodeRequired: z.boolean().optional(),
+    activationRequired: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      v.inviteCodeRequired !== undefined || v.activationRequired !== undefined,
+    "至少需要更新一个开关",
+  );
+export type UpdateAccessPolicyRequest = z.infer<
+  typeof UpdateAccessPolicyRequestSchema
+>;

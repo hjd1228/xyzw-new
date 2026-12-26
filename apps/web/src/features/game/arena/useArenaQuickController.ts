@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ARENA_FIGHT_COUNT_PRESETS,
+  ArenaPreferencesSchema,
   buildArenaBatchAction,
   type ArenaManualLineupEntry,
   type ArenaOverview,
@@ -179,6 +180,63 @@ export function useArenaQuickController(role: RoleSummary) {
         setPrefsUpdatedAt(res.preferences.updatedAt);
         if (res.mode === "native") setApiMode("native");
       } catch (error) {
+        if (error instanceof ApiClientError && error.status === 409) {
+          const detailParsed = ArenaPreferencesSchema.safeParse(
+            Array.isArray(error.details) ? error.details[0] : undefined
+          );
+          if (detailParsed.success) {
+            const latest = detailParsed.data;
+            setPreferences({
+              formationId: latest.formationId,
+              fightCount: latest.fightCount,
+              preferredWinRate: latest.preferredWinRate,
+              skipLineups: latest.skipLineups,
+              avoidRoleIds: latest.avoidRoleIds,
+              avoidHeroIds: latest.avoidHeroIds,
+              manualLineups: latest.manualLineups,
+            });
+            setPrefsUpdatedAt(latest.updatedAt);
+            setCustomCountInput(String(latest.fightCount));
+            setCustomCountMode(
+              !(ARENA_FIGHT_COUNT_PRESETS as readonly number[]).includes(
+                latest.fightCount
+              )
+            );
+            setNotice({
+              tone: "warn",
+              message:
+                "偏好已在其他窗口更新，已自动同步最新配置，请核对后再操作。",
+            });
+            return;
+          }
+          const refreshed = await loadArenaPreferences(role.id).catch(
+            () => null
+          );
+          if (refreshed) {
+            setPreferences({
+              formationId: refreshed.preferences.formationId,
+              fightCount: refreshed.preferences.fightCount,
+              preferredWinRate: refreshed.preferences.preferredWinRate,
+              skipLineups: refreshed.preferences.skipLineups,
+              avoidRoleIds: refreshed.preferences.avoidRoleIds,
+              avoidHeroIds: refreshed.preferences.avoidHeroIds,
+              manualLineups: refreshed.preferences.manualLineups,
+            });
+            setPrefsUpdatedAt(refreshed.preferences.updatedAt);
+            setCustomCountInput(String(refreshed.preferences.fightCount));
+            setCustomCountMode(
+              !(ARENA_FIGHT_COUNT_PRESETS as readonly number[]).includes(
+                refreshed.preferences.fightCount
+              )
+            );
+            setNotice({
+              tone: "warn",
+              message:
+                "偏好已在其他窗口更新，已自动重新拉取最新配置，请核对后再操作。",
+            });
+            return;
+          }
+        }
         setNotice({
           tone: "danger",
           message:
