@@ -21,9 +21,10 @@
 ### 核心特性
 
 - **加密角色凭证与 BIN 仓库**：集中托管多区服角色，支持微信扫码直连导入、外部授权接入、BIN 数据包上传与解析、拖拽排序及脱敏快照备份恢复，敏感凭证采用 AES-256-GCM 密文存储。
-- **精细化任务配置与 Cron 调度**：内置 10 大业务分类与 155 项角色任务开关，支持多角色配置差异对比、批量同步、逐角色消耗授权与配置分享；后端基于 `node-cron` 实现防重入定时队列，并通过 WebSocket 实时推送执行日志。
-- **游戏战术中心与 H5 同源工作区**：聚合日常进度总览、战报拆解与月度分析、云端阵容助手、推关/营地策略与盐场态势；核对角色信息后可在工作台内直接启动同源 H5 游戏窗口并自动续期占用。
-- **默认安全基线与管理后台**：全站默认采用 Argon2 密码哈希、HttpOnly Cookie + CSRF 双重校验、敏感接口限流、TOTP 二次验证（MFA）与多端会话吊销；内置管理后台支持账号、邀请码/激活码、维护模式、反馈工单与共享资源中心管理。
+- **精细化任务配置与系统调度**：支持按角色配置 10 大业务分类的任务开关、多角色差异对比、批量同步、逐角色消耗授权与配置分享；后端基于 `node-cron` 提供防重入系统定时调度队列（支持管理后台集中编排与角色页内联查看/启用），并通过 WebSocket 实时推送执行日志。
+- **游戏战术中心、竞技场与 H5 同源工作区**：聚合日常进度总览、战报拆解与月度分析、宝箱积分规划器、盐场态势与前排对比、云端阵容助手及独立竞技场工作台（榜单/目标挑选/偏好策略/战绩导出）；核对角色信息后可在工作台内直接启动同源 H5 游戏窗口（支持帧率控制与自动续期占用）。
+- **H5 共享资源中心与 KTX2 纹理（默认关闭）**：内置面向公开静态图片的共享资源中心与 Basis/KTX2 纹理转码链路，提供离线清单核验、受控同步打包与管理后台三段式更新（检查版本 → 确认许可同步候选 → 核对发布），异常或未命中时自动降级回原路径。
+- **默认安全基线与管理后台**：全站默认采用 Argon2 密码哈希、HttpOnly Cookie + CSRF 双重校验、敏感接口限流、TOTP 二次验证（MFA）与多端会话吊销；内置管理后台支持账号、卡密/激活码、公告与维护模式、任务调度、共享资源及操作日志管理。
 
 ---
 
@@ -62,6 +63,7 @@
 <p>
   <img src="https://img.shields.io/badge/WebSocket-ws-0EA5E9?style=flat-square" alt="WebSocket" />
   <img src="https://img.shields.io/badge/Protocol-BON_%2B_LZ4-F59E0B?style=flat-square" alt="BON + LZ4" />
+  <img src="https://img.shields.io/badge/Texture-KTX2_%2F_Basis_WASM-654FF0?style=flat-square&logo=webassembly&logoColor=white" alt="KTX2 / Basis WASM" />
   <img src="https://img.shields.io/badge/Auth-Argon2_%2B_TOTP_MFA-10B981?style=flat-square" alt="Argon2 + TOTP MFA" />
   <img src="https://img.shields.io/badge/Crypto-AES--256--GCM-0284C7?style=flat-square" alt="AES-256-GCM" />
   <img src="https://img.shields.io/badge/Proxy-Nginx-009639?style=flat-square&logo=nginx&logoColor=white" alt="Nginx" />
@@ -80,8 +82,8 @@ xyzw/
 │   ├── contracts/          # @xyzw/contracts — 前后端共享 Zod Schema、错误码与 WS 契约
 │   ├── protocol/           # @xyzw/protocol — 服务端独立游戏协议包（BON / LZ4 / WS）
 │   └── shared/             # @xyzw/shared — 跨端纯 TypeScript 工具与协议抽象接口
-├── deploy/                 # 生产部署指南、Nginx 配置示例与内置 H5 客户端入口
-└── scripts/                # 结构校验、源码发布校验与共享资源离线工具
+├── deploy/                 # 生产部署指南、Nginx 配置示例与内置 H5 客户端（含 Basis/KTX2 解码器）
+└── scripts/                # 结构校验、源码发布校验及共享资源离线核验/受控同步工具
 ```
 
 ---
@@ -136,10 +138,17 @@ node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))'
 | `CSRF_SECRET` | 是 | CSRF 令牌签名密钥（至少 32 字符，不可复用） |
 | `TOKEN_ENCRYPTION_KEY` | 是 | 角色凭证与 BIN 文件加密主密钥（64 位十六进制或 44 位 Base64，不可复用） |
 | `WECHAT_DIRECT_SCAN` | 否 | 是否启用内置微信扫码直连导入，默认 `true` |
-| `TASK_CRON_ENABLED` | 否 | 是否启用定时任务调度器（开发默认 `true`，生产默认 `false`） |
+| `GAME_DIRECT_RENEWAL` | 否 | 是否在直连扫码模式下启用游戏会话自动续期，默认 `true` |
+| `AUTHORIZED_GAME_ORIGIN` / `AUTHORIZED_GAME_KEY` | 否 | 外部受信任授权服务的 HTTPS 源站与鉴权密钥（成对配置，启用后替代内置直连） |
+| `TASK_CRON_ENABLED` | 否 | 是否启用定时任务调度器（开发与测试默认 `true`，生产默认 `false`） |
 | `GAME_WS_ENDPOINT` / `GAME_WS_ALLOWED_HOSTS` | 否 | 游戏服 WSS 连接地址及允许的主机白名单，移除后可禁用游戏直连 |
+| `IMPORT_ALLOWED_HOSTS` | 否 | 远程角色 JSON 导入允许的受信任 HTTPS 域名白名单，留空默认关闭 |
 | `SMTP_URL` / `SMTP_FROM` | 否 | 邮件重置密码所需的 SMTPS 连接与发件人地址（需成对配置） |
-| `GAME_ASSETS_ROOT` | 否 | 可选的 H5 共享静态资源根目录（须为 Web 根目录外的绝对路径） |
+| `STUDY_ANSWERS_PATH` | 否 | 可选的每周咸鱼学堂题库 JSON 文件路径（默认 `./data/answer.json`） |
+| `H5_FEATURE_MANIFEST` | 否 | 可选的 H5 扩展功能清单文件路径 |
+| `GAME_ASSETS_ROOT` | 否 | 可选的 H5 共享静态资源根目录（须位于 Web 根目录与数据库目录之外且不含符号链接） |
+| `GAME_ASSETS_REMOTE_SYNC` | 否 | 是否允许管理员在后台触发固定官方源的受控资源同步，默认 `false`（需配合 `GAME_ASSETS_ROOT`） |
+| `LOG_LEVEL` | 否 | Pino 日志级别（`silent` / `fatal` / `error` / `warn` / `info` / `debug` / `trace`），默认 `info` |
 
 > 请勿提交或泄露 `apps/api/.env`、数据库文件与任何密钥原文。
 
@@ -174,10 +183,10 @@ TASK_CRON_ENABLED=false npm run dev:api
 ### 工作台基本流程
 
 1. **账号注册与安全加固**：访问 `/register` 注册账号并登录，在 `/workspace/account` 可开启 TOTP 二次验证（MFA）、查看安全日志或一键吊销其他设备会话。
-2. **角色接入与 BIN 管理**（`/workspace/tokens`）：通过微信扫码直连导入或上传 BIN 文件关联角色，支持快捷查看状态、调整排序以及导出/恢复脱敏配置备份。
-3. **角色任务设置**（`/workspace/settings/:roleId`）：针对单个或多个角色配置 155 项任务参数、对比差异并批量同步，支持导出分享码供其他角色快速导入。
-4. **后台自动化编排**（`/workspace/task-control`）：配置定时任务策略、启用或暂停调度模板，并通过 WebSocket 实时追踪各角色的任务执行记录。
-5. **游戏战术中心与 H5 窗口**（`/workspace/game`）：查看日常进度、战报拆解、阵容方案与盐场态势；核对角色身份后，可直接在工作台内打开同源 H5 游戏窗口（切换工作台页面时保持运行与自动续期）。
+2. **角色接入、快捷操作与 BIN 管理**（`/workspace/tokens`）：通过微信扫码直连导入或上传 BIN 文件关联角色，支持快捷查看状态、调整排序、导出/恢复脱敏配置备份，并可直接打开竞技场工作台及各项快捷操作弹窗。
+3. **角色任务设置与定时调度**（`/workspace/settings/:roleId`）：针对单个或多个角色配置任务参数、内联查看或启用系统调度策略、对比差异并批量同步，支持导出分享码供其他角色快速导入；原 `/workspace/task-control` 路径已收敛并重定向至 `/workspace/tokens`。
+4. **管理后台运维**（`/workspace/admin`）：管理员可通过页签切换「用户管理」「公告模块」「卡密系统」「任务调度」「共享资源」「操作日志」等模块，统一编排系统定时调度任务与 H5 共享资源同步/发布/回滚。
+5. **游戏战术中心与 H5 窗口**（`/workspace/game`）：查看日常进度、战报拆解与 Canvas 导出、宝箱积分规划、阵容方案、盐场态势与前排对比；核对角色身份后，可直接在工作台内打开同源 H5 游戏窗口（支持帧率调节，切换工作台页面时保持运行与自动续期）。
 
 ### 常用命令
 
@@ -194,6 +203,8 @@ TASK_CRON_ENABLED=false npm run dev:api
 | `npm run clean` | 清理所有应用与子包的 `dist` 构建产物 |
 | `npm -w @xyzw/api run db:generate` | 根据 Drizzle Schema 生成新的 SQL 迁移文件 |
 | `npm -w @xyzw/api run db:migrate` | 手动执行数据库迁移（API 启动时也会自动应用） |
+| `node --import tsx scripts/gameAssets.ts status <root>` | 查看 H5 共享资源中心状态、版本指针与当前修订号 |
+| `node --import tsx scripts/gameAssetsSync.ts --root <root> --source <id> --release <id> --bundles <names>` | 离线受控同步打包，可附加 `--ktx2 etc1s`（详情见 `deploy/README.md`） |
 
 ### 生产部署
 

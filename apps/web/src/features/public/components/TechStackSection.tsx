@@ -245,6 +245,13 @@ const TECH_GROUPS: TechGroup[] = [
         color: "#E2E8F0",
         icon: Shield,
       },
+      {
+        name: "KTX2 / Basis",
+        version: "WASM · toktx",
+        role: "GPU 压缩纹理与按需转码",
+        color: "#38BDF8",
+        logoSrc: "/icons/tech/ktx2.svg",
+      },
     ],
   },
 ];
@@ -318,6 +325,11 @@ const RIBBON_STACK: RibbonTech[] = [
     label: "Sharp 0.35",
     color: "#99CC00",
     logoSrc: "/icons/tech/sharp.svg",
+  },
+  {
+    label: "KTX2 / Basis",
+    color: "#38BDF8",
+    logoSrc: "/icons/tech/ktx2.svg",
   },
   { label: "Zustand v5", color: "#EAB308", icon: Boxes },
   {
