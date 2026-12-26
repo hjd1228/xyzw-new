@@ -27,7 +27,7 @@ export interface SettingSupportMeta {
 
 export const UNIMPLEMENTED_TASK_BADGE = "策略禁用";
 export const UNIMPLEMENTED_TASK_HINT = "设置可保存，调度器按安全策略跳过此项";
-export const APPROVAL_REQUIRED_BADGE = "需逐角色授权";
+export const APPROVAL_REQUIRED_BADGE = "可选参数";
 
 const AUTOMATION_KEY_SET = new Set<string>(AutomationKeySchema.options);
 const AUTOMATION_APPROVAL_KEY_SET = new Set<string>(
@@ -61,7 +61,7 @@ export function getAutomationApprovalKind(
 /**
  * 严格对齐后端 2026-12-19 交付与 packages/contracts/src/automation.ts：
  * 155 项设置中，151 项（134 开关 + 17 参数）均有后端处理，
- * 含新增 27 项条件调度任务（其中 18 项须逐角色显式授权确认）；
+ * 含新增 27 项条件调度任务（其中 18 项支持可选预算上限或军团目标参数，开关打开即可直接执行）；
  * 仅 4 项按安全策略永久禁用（3 个人民币礼包 + 自动删信），统计可执行项时排除这 4 项。
  */
 export const SETTING_EXECUTION_CONDITIONS: Readonly<Record<string, string>> = {
@@ -80,57 +80,57 @@ export const SETTING_EXECUTION_CONDITIONS: Readonly<Record<string, string>> = {
   "other.claimAchievements":
     "执行条件：按配置版本校验成就表与角色阶段，逐档领取并回读，单轮最多 20 档",
 
-  // BE-15 27 项自动任务执行条件（18 项需逐角色授权 + 9 项条件领取）
+  // BE-15 27 项自动任务执行条件（18 项支持可选预算/军团参数 + 9 项条件领取）
   "club.campSignup":
-    "执行条件（需逐角色授权军团 ID）：归属 camp-challenge，限上海周日 20:00 至零点前，校验团长/副团长身份、军团、人数、战力及周签到",
+    "执行条件（可选指定军团 ID）：归属 camp-challenge，限上海周日 20:00 至零点前，校验团长/副团长身份、军团、人数、战力及周签到",
   "club.campUpgradeReputation":
-    "执行条件（需逐角色授权额度）：归属 camp-challenge，按本期全量可升级声望所需费用核对已授权额度后执行",
+    "执行条件（可选设置额度上限）：归属 camp-challenge，按本期全量可升级声望所需费用执行（如已设上限则校验不超过上限）",
   "club.campClaimReputationReward":
     "执行条件：归属 camp-challenge，按当版配置与任务组仅领取已达标且未领取的声望档位奖励",
   "club.campBonfireDraw":
-    "执行条件（需逐角色授权额度）：归属 camp-challenge，核对费用上限后仅抽一次、不替换已有结果",
+    "执行条件（可选设置额度上限）：归属 camp-challenge，仅抽一次、不替换已有结果（如已设上限则校验不超过上限）",
   "club.bigEventGift":
     "执行条件：归属 daily-tasks，读取首场日期和已结束的近期月赛榜单，核对领取记录后领取",
   "club.monthlyCheer":
-    "执行条件（需逐角色授权目标军团，单次上限固定 1）：归属 daily-tasks，须指定当场军团且仅消耗 1 个拍手器",
+    "执行条件（需指定目标军团，单次上限固定 1）：归属 daily-tasks，须指定当场军团且仅消耗 1 个拍手器",
   "daily.recruitBuyIfShort":
-    "执行条件（需逐角色授权金砖上限，依赖招募总开关）：归属 daily-tasks，先领免费招募福利再核对库存、免费次数与缺口，仅在只差 1 张且配置版本已核实时补购 1 张",
+    "执行条件（可选设置金砖上限，依赖招募总开关）：归属 daily-tasks，先领免费招募福利再核对库存、免费次数与缺口，仅在只差 1 张且配置版本已核实时补购 1 张",
   "event.bm.welcome":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.surprise":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.junior":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.mid":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.senior":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.rods":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.whiteJade":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配（旧 1408 编号不直接复用）",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配（旧 1408 编号不直接复用）",
   "event.bm.shell":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.bm.supply":
-    "执行条件（需逐角色授权金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
+    "执行条件（可选设置金砖上限）：归属 daily-tasks，按当期实际奖励组合、金砖价格与已购量精确匹配",
   "event.apexClaimTask":
     "执行条件（依赖逐鹿总开关）：归属 apex-challenge，校验周进度达标后领取逐鹿任务奖励",
   "event.apexClaimBet":
     "执行条件（依赖逐鹿总开关）：归属 apex-challenge，校验已结算且命中的竞猜记录后领取",
   "event.apexShopEnable":
-    "执行条件：归属 apex-challenge，独立控制逐鹿商店兑换总开关（需同步开启具体商品并逐项授权额度）",
+    "执行条件：归属 apex-challenge，独立控制逐鹿商店兑换总开关（需同步开启具体商品）",
   "event.apexShopCookie":
-    "执行条件（需逐角色授权额度，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与商品编号核对兑换",
+    "执行条件（可选设置额度上限，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与商品编号核对兑换",
   "event.apexShopFruit":
-    "执行条件（需逐角色授权额度，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与商品编号核对兑换",
+    "执行条件（可选设置额度上限，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与商品编号核对兑换",
   "event.apexShopMirror":
-    "执行条件（需逐角色授权额度，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与独立商品编号核对兑换",
+    "执行条件（可选设置额度上限，依赖逐鹿商店总开关）：归属 apex-challenge，按月限购、盐山金币与独立商品编号核对兑换",
   "event.tenPalacePack":
     "执行条件：归属 daily-tasks，仅在上海周一领取免费 17 号首档礼包",
   "event.gachaClaimTotal":
     "执行条件（依赖扭蛋工坊总开关）：归属 daily-tasks，按当前累抽进度逐档核对领取",
   "event.colorJadeVein":
-    "执行条件（需逐角色授权晶髓总预算上限）：归属 daily-tasks，按当前等级和晶髓总预算核对后升级",
+    "执行条件（可选设置晶髓总预算上限）：归属 daily-tasks，按当前等级和晶髓总预算核对后升级",
   "event.recruitWelfare":
     "执行条件：归属 daily-tasks，仅领取招募周免费 5 张招募令，不代选招募周自选奖励",
   "other.unlockSkinAdventure":

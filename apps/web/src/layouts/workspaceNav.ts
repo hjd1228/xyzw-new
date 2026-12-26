@@ -1,5 +1,5 @@
 import {
-  Bot,
+  Clock,
   Database,
   FileText,
   Gamepad2,
@@ -69,6 +69,15 @@ export function buildTopNavItems(isAdmin: boolean): TopNavItem[] {
           p === "/workspace/admin" && sp.get("tab") === "codes",
       },
       {
+        id: "admin-schedules",
+        to: "/workspace/admin?tab=schedules",
+        label: "任务调度",
+        shortLabel: "调度",
+        icon: Clock,
+        match: (p, sp) =>
+          p === "/workspace/admin" && sp.get("tab") === "schedules",
+      },
+      {
         id: "admin-assets",
         to: "/workspace/admin?tab=assets",
         label: "共享资源",
@@ -88,25 +97,15 @@ export function buildTopNavItems(isAdmin: boolean): TopNavItem[] {
       },
     );
   }
-  items.push(
-    {
-      id: "game",
-      to: "/workspace/game",
-      label: "游戏助手",
-      shortLabel: "游戏助手",
-      icon: Gamepad2,
-      match: (p) =>
-        p === "/workspace/game" || p.startsWith("/workspace/game/"),
-    },
-    {
-      id: "task-control",
-      to: "/workspace/task-control",
-      label: "任务调度",
-      shortLabel: "任务调度",
-      icon: Bot,
-      match: (p) => p === "/workspace/task-control",
-    },
-  );
+  items.push({
+    id: "game",
+    to: "/workspace/game",
+    label: "游戏助手",
+    shortLabel: "游戏助手",
+    icon: Gamepad2,
+    match: (p) =>
+      p === "/workspace/game" || p.startsWith("/workspace/game/"),
+  });
   return items;
 }
 

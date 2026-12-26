@@ -194,7 +194,7 @@ export function ArenaRecordsSection({
         </div>
       ) : (
         <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-4 py-7 text-center text-[12px] text-[var(--ink-muted)]">
-          暂无竞技场对战记录，点击「拉取记录」同步最新战报。
+          暂无对战记录
         </div>
       )}
     </div>

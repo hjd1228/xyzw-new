@@ -10,7 +10,6 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Bell,
-  Bot,
   Gamepad2,
   KeyRound,
   LogOut,
@@ -452,20 +451,6 @@ export function WorkspaceLayout() {
           >
             <Gamepad2 className="h-[19px] w-[19px]" />
             <span>游戏助手</span>
-          </NavLink>
-          <NavLink
-            to="/workspace/task-control"
-            className={({ isActive }) =>
-              cn(
-                "flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-[10px] text-[10.5px] font-medium no-underline",
-                isActive
-                  ? "text-[var(--accent-primary)] font-semibold"
-                  : "text-[var(--ink-secondary)]"
-              )
-            }
-          >
-            <Bot className="h-[19px] w-[19px]" />
-            <span>任务调度</span>
           </NavLink>
           {isAdmin ? (
             <button

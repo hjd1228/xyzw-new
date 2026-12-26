@@ -1066,6 +1066,16 @@ function preview(
     };
     if (win.__xyzwCmdTap || typeof win.WebSocket !== "function") return;
     let listener: TapListener | null = null;
+    const earlyBuffer: TapEntry[] = [];
+    const MAX_EARLY_BUFFER = 80;
+    const shouldBufferEarly = () => {
+      try {
+        return window.sessionStorage?.getItem?.("xyzw:h5-debug-capturing") === "1";
+      } catch {
+        return false;
+      }
+    };
+    const isTapActive = () => Boolean(listener) || shouldBufferEarly();
     const stripQuery = (raw: string) => {
       try {
         const parsed = new URL(raw, location.href);
@@ -1074,46 +1084,48 @@ function preview(
         return raw.split("?")[0] ?? "";
       }
     };
-    const emit = (dir: "out" | "in", url: string, raw: unknown) => {
+    const deliver = (entry: TapEntry) => {
       const fn = listener;
-      if (!fn) return;
-      const at = Date.now();
-      const safeUrl = stripQuery(url);
-      if (raw instanceof ArrayBuffer) {
+      if (fn) {
         try {
-          fn({ dir, at, url: safeUrl, bytes: new Uint8Array(raw).slice() });
+          fn(entry);
         } catch {
           // Never disturb game WebSocket traffic.
         }
         return;
       }
+      if (shouldBufferEarly()) {
+        if (earlyBuffer.length >= MAX_EARLY_BUFFER) earlyBuffer.shift();
+        earlyBuffer.push(entry);
+      }
+    };
+    const emit = (dir: "out" | "in", url: string, raw: unknown) => {
+      if (!isTapActive()) return;
+      const at = Date.now();
+      const safeUrl = stripQuery(url);
+      if (raw instanceof ArrayBuffer) {
+        deliver({ dir, at, url: safeUrl, bytes: new Uint8Array(raw).slice() });
+        return;
+      }
       if (ArrayBuffer.isView(raw)) {
-        try {
-          fn({
-            dir,
-            at,
-            url: safeUrl,
-            bytes: new Uint8Array(
-              raw.buffer,
-              raw.byteOffset,
-              raw.byteLength,
-            ).slice(),
-          });
-        } catch {
-          // Never disturb game WebSocket traffic.
-        }
+        deliver({
+          dir,
+          at,
+          url: safeUrl,
+          bytes: new Uint8Array(
+            raw.buffer,
+            raw.byteOffset,
+            raw.byteLength,
+          ).slice(),
+        });
         return;
       }
       if (typeof Blob !== "undefined" && raw instanceof Blob) {
         void raw
           .arrayBuffer()
           .then((buf) => {
-            if (!listener) return;
-            try {
-              listener({ dir, at, url: safeUrl, bytes: new Uint8Array(buf) });
-            } catch {
-              // Ignore listener errors.
-            }
+            if (!isTapActive()) return;
+            deliver({ dir, at, url: safeUrl, bytes: new Uint8Array(buf) });
           })
           .catch(() => {});
       }
@@ -1124,7 +1136,7 @@ function preview(
       this: WebSocket,
       data: string | ArrayBufferLike | Blob | ArrayBufferView,
     ) {
-      if (listener) emit("out", this.url || "", data);
+      if (isTapActive()) emit("out", this.url || "", data);
       return origSend.call(this, data);
     };
     const PatchedWS = function (
@@ -1138,7 +1150,7 @@ function preview(
           : new NativeWS(url);
       const fallbackUrl = String(url);
       ws.addEventListener("message", (ev: MessageEvent) => {
-        if (listener) emit("in", ws.url || fallbackUrl, ev.data);
+        if (isTapActive()) emit("in", ws.url || fallbackUrl, ev.data);
       });
       return ws;
     } as unknown as typeof WebSocket;
@@ -1153,6 +1165,16 @@ function preview(
     win.__xyzwCmdTap = {
       setListener(fn) {
         listener = typeof fn === "function" ? fn : null;
+        if (listener && earlyBuffer.length > 0) {
+          const pending = earlyBuffer.splice(0);
+          for (const item of pending) {
+            try {
+              listener(item);
+            } catch {
+              // Ignore listener errors.
+            }
+          }
+        }
       },
     };
   };

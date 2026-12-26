@@ -8,6 +8,7 @@ import {
   parseCampRanking,
 } from "./campRecords.js";
 import { parseContacts, parseContactProfile } from "./contacts.js";
+import { operationParticipants } from "./operationEvents.js";
 import {
   checkWarScope,
   parseSaltGroup,
@@ -176,6 +177,19 @@ test("opponent summaries must prove identity and never invent a formation from a
       7,
     ),
   );
+  assert.deepEqual(parseSaltGroup({}, "history"), []);
+  assert.equal(operationParticipants({}, "6787038"), 0);
+  assert.equal(
+    operationParticipants({ memberScores: { "440462810": 0 } }, "6787038"),
+    1,
+  );
+  assert.throws(() =>
+    operationParticipants(
+      { legionId: 999, memberScores: { "440462810": 0 } },
+      "6787038",
+    ),
+  );
+  assert.deepEqual(parseContacts({ followCnt: 0 }, "following"), []);
   assert.throws(() =>
     parseContacts({ friendList: [{ id: 9, roleId: 8 }] }, "friends"),
   );

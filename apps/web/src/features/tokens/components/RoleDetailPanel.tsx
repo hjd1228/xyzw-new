@@ -60,7 +60,6 @@ import {
   formatResourceUnknownLabel,
   formatSignedResourceDelta,
   getResourceSourceMeta,
-  RESOURCE_VERIFICATION_NOTE,
   type FormattedResourceNumber,
   type ResourceSourceBadgeMeta,
 } from "@/features/tokens/resourceRefreshDiff";
@@ -234,16 +233,6 @@ function MonsterResourcePillRow({ item }: { item: DisplayResourceMetric }) {
         <span className="inline-flex min-w-[44px] items-center justify-end rounded-[6px] border border-[var(--border-subtle)] bg-[var(--surface-canvas)] px-2 py-0.5 font-mono text-[12px] font-semibold text-[var(--ink-primary)] tabular-nums">
           {item.value ? (
             <ExactResourceNumber formatted={item.value} label={item.label} />
-          ) : item.hasSynced ? (
-            <span
-              className={
-                item.sourceMeta?.source === "conflict"
-                  ? "text-[var(--status-danger)]"
-                  : "text-[var(--status-warn)]"
-              }
-            >
-              {item.unknownLabel ?? "未知"}
-            </span>
           ) : (
             "0"
           )}
@@ -780,15 +769,15 @@ export function RoleDetailPanel({
             <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
               资源概览
             </h3>
-            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-              {effectiveResources
-                ? `更新于 ${new Date(effectiveResources.sampledAt).toLocaleString()}${
-                    formatResourceSampleId(effectiveResources.sampleId)
-                      ? ` · #${formatResourceSampleId(effectiveResources.sampleId)}`
-                      : ""
-                  }`
-                : "点击右侧「加载」实时拉取"}
-            </span>
+            {effectiveResources && (
+              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                {`更新于 ${new Date(effectiveResources.sampledAt).toLocaleString()}${
+                  formatResourceSampleId(effectiveResources.sampleId)
+                    ? ` · #${formatResourceSampleId(effectiveResources.sampleId)}`
+                    : ""
+                }`}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-3 text-[12.5px] font-medium">
@@ -877,11 +866,6 @@ export function RoleDetailPanel({
               </div>
             </div>
 
-            {effectiveResources && (
-              <p className="text-[10.5px] leading-relaxed text-[var(--ink-muted)]">
-                {RESOURCE_VERIFICATION_NOTE}
-              </p>
-            )}
           </div>
         )}
 

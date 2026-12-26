@@ -501,7 +501,7 @@ export function AutomationApprovalPanel({
       onApprovalChangedRef.current?.(updated);
       setSaveNotice({
         tone: "ok",
-        message: `已保存逐角色授权（${updated.grants.length} 项授权、${Object.keys(updated.options).length} 项扩展设置）。保存本身不启动任务，须由对应任务开关与排程模块触发。`,
+        message: `已保存任务参数（${updated.grants.length} 项可选参数、${Object.keys(updated.options).length} 项扩展设置）。保存本身不启动任务，开启对应开关后将按系统设定的执行时间自动触发。`,
       });
     } catch (error) {
       if (seq !== reqSeqRef.current || isAbortError(error)) return;
@@ -637,7 +637,7 @@ export function AutomationApprovalPanel({
           <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 text-[14px] font-semibold text-[var(--ink-primary)]">
-              <span>27 项条件任务试算、逐角色授权与扩展选项</span>
+              <span>27 项条件任务试算、可选参数与扩展选项</span>
               {effectiveSummary.status === "synced" ? (
                 <>
                   <Badge
@@ -645,7 +645,7 @@ export function AutomationApprovalPanel({
                       (effectiveSummary.grantsCount ?? 0) > 0 ? "ok" : "neutral"
                     }
                   >
-                    已授权 {effectiveSummary.grantsCount ?? 0}/18
+                    已设参数 {effectiveSummary.grantsCount ?? 0}/18
                   </Badge>
                   <Badge
                     tone={
@@ -658,19 +658,19 @@ export function AutomationApprovalPanel({
                   </Badge>
                 </>
               ) : effectiveSummary.status === "error" ? (
-                <Badge tone="danger">授权读取失败 · 待核对</Badge>
+                <Badge tone="danger">参数读取失败 · 待核对</Badge>
               ) : effectiveSummary.status === "drifted" ? (
-                <Badge tone="warn">设置已更新 · 授权待核对</Badge>
+                <Badge tone="warn">设置已更新 · 可按需重读</Badge>
               ) : (
-                <Badge tone="neutral">授权核对中...</Badge>
+                <Badge tone="neutral">参数读取中...</Badge>
               )}
               {draftVersionMismatch && (
                 <Badge tone="danger">草稿基于旧版本 · 需重载</Badge>
               )}
             </div>
             <p className="text-[11px] text-[var(--ink-secondary)]">
-              仅绑定当前角色（{roleName}）与设置版本，不进入模板、分享短码或批量设置。4
-              项安全禁用项（人民币礼包/删信）禁止授权。
+              任务开关打开即可直接执行，不再需要单独授权；以下预算上限与军团目标为可选任务参数（改设置或续期不失效，不进入模板或分享短码）。4
+              项安全禁用项（人民币礼包/删信）按策略跳过。
             </p>
           </div>
           {expanded ? (
@@ -688,7 +688,7 @@ export function AutomationApprovalPanel({
           onClick={() => void loadApproval()}
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          重读授权
+          重读参数
         </Button>
       </div>
 
@@ -1731,7 +1731,7 @@ export function AutomationApprovalPanel({
                   onClick={() => void handleSave()}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {saving ? "保存中..." : "保存授权与扩展设置"}
+                  {saving ? "保存中..." : "保存参数与扩展设置"}
                 </Button>
                 <Button
                   type="button"

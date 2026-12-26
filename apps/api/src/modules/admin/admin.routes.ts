@@ -270,4 +270,33 @@ export function adminRoutes(
       return success(req, state);
     },
   );
+  app.get(
+    "/api/v1/system/task-schedules",
+    {
+      config: { public: true },
+      schema: { response: response(c.SystemSchedulesSchema) },
+    },
+    async (req) => success(req, tasks.readSystemSchedules()),
+  );
+  app.get(
+    path + "/system-schedules",
+    { config, schema: { response: response(c.SystemSchedulesSchema) } },
+    async (req) => success(req, tasks.readSystemSchedules()),
+  );
+  app.put(
+    path + "/system-schedules",
+    {
+      config,
+      schema: {
+        headers,
+        body: c.UpdateSystemSchedulesRequestSchema,
+        response: response(c.SystemSchedulesSchema),
+      },
+    },
+    async (req) =>
+      success(
+        req,
+        tasks.saveSystemSchedules(req.body.items, req.body.switches),
+      ),
+  );
 }

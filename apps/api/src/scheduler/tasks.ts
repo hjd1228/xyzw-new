@@ -25,6 +25,7 @@ import type {
 } from "@xyzw/contracts";
 import type { Db } from "../db/client.js";
 import { configs, runs, logs } from "../db/schema/workbench.js";
+import { createSystemSchedulesController } from "./systemSchedules.js";
 import { roles, type Role } from "../db/schema/roles.js";
 import { scannedRoles } from "../db/schema/game.js";
 import { users } from "../db/schema/auth.js";
@@ -746,10 +747,22 @@ export function createScheduler(
     syncConfig(role);
     roleChanged(role);
   }
+  const sysSchedules = createSystemSchedulesController({
+    app,
+    db,
+    cronEnabled,
+    isClosing: () => closing,
+    isMaintenance,
+    gameBusy,
+    startModule: (targetRole, moduleKey) => start(targetRole, "schedule", [moduleKey]),
+    validateCron,
+  });
+  sysSchedules.apply();
   app.addHook("onClose", async () => {
     closing = true;
     unsubscribe?.();
     clearTimeout(windowTimer);
+    sysSchedules.clear();
     for (const id of timers.keys()) unschedule(id);
     const pending = [...jobs.values()].map((job) => job.done);
     stopAll();
@@ -829,7 +842,7 @@ export function createScheduler(
         .from(configs)
         .where(eq(configs.enabled, true))
         .get()?.n ?? 0,
-    timers: timers.size,
+    timers: timers.size + sysSchedules.size(),
     interactive: interactive.size,
     jobs: jobs.size,
   });
@@ -891,6 +904,9 @@ export function createScheduler(
     };
   }
   return {
+    readSystemSchedules: sysSchedules.read,
+    saveSystemSchedules: sysSchedules.save,
+    applySystemSchedules: sysSchedules.apply,
     role,
     save,
     start,

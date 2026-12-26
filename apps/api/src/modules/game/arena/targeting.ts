@@ -38,6 +38,7 @@ export async function chooseArenaTarget(
   guard: (() => void) | undefined,
   avoid?: ArenaAvoid,
   selection?: ArenaSelection,
+  onLog?: (message: string) => void,
 ) {
   const manual = new Map(
     selection?.options.manualLineups?.map((entry) => [
@@ -48,6 +49,7 @@ export async function chooseArenaTarget(
   const skipped = new Set(avoid?.lineupTypes?.map(normalize));
   for (const refresh of [false, true]) {
     guard?.();
+    if (refresh) onLog?.("候选全部命中避战，刷新候选池…");
     const pool = parseArenaCandidates(
       await send("arena_getareatarget", { refresh }),
     );
@@ -55,7 +57,10 @@ export async function chooseArenaTarget(
     // Refresh can have its own cost. Never count a change during refresh
     // as payment for a fight that has not been issued yet.
     if (refresh && selection) await selection.verifyRefresh();
-    if (!pool.length) break;
+    if (!pool.length) {
+      onLog?.("候选池为空");
+      break;
+    }
     const players = selection
       ? sortArenaTargetsByWinRatePreference(
           pool,
@@ -63,39 +68,80 @@ export async function chooseArenaTarget(
           selection.history,
         )
       : pool;
+    if (selection && selection.history.length > 0) {
+      const statsMap = new Map<string, { wins: number; total: number }>();
+      for (const rec of selection.history) {
+        if (!rec.opponentRoleId || typeof rec.isWin !== "boolean") continue;
+        const curr = statsMap.get(rec.opponentRoleId) ?? { wins: 0, total: 0 };
+        curr.total += 1;
+        if (rec.isWin) curr.wins += 1;
+        statsMap.set(rec.opponentRoleId, curr);
+      }
+      const topHints = players
+        .filter((p) => p.roleId !== selection.selfId && statsMap.has(p.roleId))
+        .slice(0, 3)
+        .map((p) => {
+          const st = statsMap.get(p.roleId)!;
+          const rate = Math.round((st.wins / st.total) * 100);
+          return `${p.name ?? p.roleId}(${rate}%,${st.wins}/${st.total})`;
+        });
+      if (topHints.length > 0) {
+        onLog?.(`优先候选：${topHints.join(" | ")}`);
+      }
+    }
     for (const player of players) {
       const { roleId, name } = player;
       if (roleId === selection?.selfId) continue;
+      const label = name ? `${name}(${roleId})` : `ID ${roleId}`;
       const targetId = numericId.parse(Number(roleId));
-      if (avoid?.roleIds?.includes(targetId)) continue;
+      if (avoid?.roleIds?.includes(targetId)) {
+        onLog?.(`跳过对手 ${label}（ID避战）`);
+        continue;
+      }
       let lineup =
         manual.get(roleId) ??
         (name ? manual.get("name:" + name) : undefined) ??
         player.lineupType;
-      if (lineup && skipped.has(normalize(lineup))) continue;
-      // Never infer that a player is safe from an incomplete lineup. The old
-      // action still skips an unclassified target without making extra reads.
-      if (!lineup && skipped.size && !selection) continue;
+      if (lineup && skipped.has(normalize(lineup))) {
+        onLog?.(`跳过对手 ${label}（流派 ${lineup}）`);
+        continue;
+      }
       if (avoid?.heroIds || (!lineup && skipped.size)) {
         guard?.();
-        const raw = await send("role_gettargetteam", { targetId });
+        const raw = await send("role_gettargetteam", {
+          targetId,
+          teamType: 1,
+          cCMonsterId: 0,
+        });
         guard?.();
         if (avoid?.heroIds) {
           const { heroes } = parseOpponent(raw, targetId);
           if (
             !heroes.length ||
             heroes.some((h) => avoid.heroIds!.includes(h.heroId))
-          )
+          ) {
+            onLog?.(`跳过对手 ${label}（武将避战）`);
             continue;
+          }
         }
-        if (!lineup && skipped.size)
-          lineup = parseArenaTeam(raw, roleId).lineupType;
+        if (!lineup && skipped.size) {
+          try {
+            lineup = parseArenaTeam(raw, roleId).lineupType;
+          } catch {
+            lineup = null;
+          }
+        }
       }
-      if (skipped.size && (!lineup || skipped.has(normalize(lineup)))) continue;
+      if (lineup && skipped.has(normalize(lineup))) {
+        onLog?.(`跳过对手 ${label}（流派 ${lineup}）`);
+        continue;
+      }
+      onLog?.(`选中对手 ${label}（${lineup ?? "未知流派"}）`);
       return targetId;
     }
     if (!selection?.options.refreshOnAllSkipped) break;
   }
   if (!avoid && !selection) throw new Error("Missing arena opponent");
+  onLog?.("未找到可用目标");
   return undefined;
 }

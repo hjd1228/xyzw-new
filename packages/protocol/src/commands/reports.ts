@@ -18,12 +18,20 @@ const id = z.union([
     .transform(String),
 ]);
 const name = z.string().trim().min(1).max(100);
-const roster = z.object({ roleId: id.optional(), name: name.optional() });
+const roster = z.object({
+  roleId: id.optional(),
+  name: name.optional(),
+  headImg: z.string().max(1024).nullish(),
+  headUrl: z.string().max(1024).nullish(),
+  avatar: z.string().max(1024).nullish(),
+  avatarUrl: z.string().max(1024).nullish(),
+});
 const salt = roster
   .extend({
     winCnt: uint,
     loseCnt: uint.optional(),
     buildingCnt: uint.optional(),
+    mCKCnt: uint.optional(),
   })
   .refine((row) => row.roleId || row.name);
 const peach = roster
@@ -43,6 +51,7 @@ const peach = roster
 type Member = {
   id: string | null;
   name: string | null;
+  avatarUrl?: string | null;
   kills: number;
   deaths?: number;
   buildings?: number;
@@ -81,9 +90,11 @@ export function parseSalt(data: unknown) {
     rows.map((r) => ({
       id: r.roleId ?? null,
       name: r.name ?? null,
+      avatarUrl: r.headImg ?? r.headUrl ?? r.avatarUrl ?? r.avatar ?? null,
       kills: r.winCnt,
       deaths: r.loseCnt,
       buildings: r.buildingCnt,
+      streak: r.mCKCnt,
     })),
     null,
     null,
@@ -167,10 +178,11 @@ export function parseSaltPair(
   const other = sides.find((side) => side !== ownSide);
   if (!ownSide) return null;
   if (sides.length !== 2 || !other?.members.length)
-    return { ownId: ownSide.clubId, opponent: null };
+    return { ownId: ownSide.clubId, ownMembers: ownSide.members, opponent: null };
   const { sum, ...team } = totals(other.members, other.clubId, null);
   return {
     ownId: ownSide.clubId,
+    ownMembers: ownSide.members,
     opponent: { ...team, deaths: sum("deaths"), revives: sum("revives") },
   };
 }
@@ -181,7 +193,11 @@ export function parseSaltOpponent(
   return parseSaltPair(data, own)?.opponent ?? null;
 }
 export function parsePeachPair(task: unknown, record: unknown, day: string) {
-  const own = z.object({ firstLegionId: id }).parse(task).firstLegionId;
+  const rawOwn = z
+    .object({ firstLegionId: z.union([id, z.literal(-1), z.literal(0)]) })
+    .parse(task).firstLegionId;
+  if (rawOwn === -1 || rawOwn === 0) return null;
+  const own = rawOwn;
   const { enemyLegionMap, result } = z
     .object({
       enemyLegionMap: z.record(z.string(), z.unknown()),
@@ -212,12 +228,26 @@ export function parsePeach(
   const { recordsMap } = z
     .object({ recordsMap: z.record(z.string(), z.unknown()) })
     .parse(data);
-  function side(club: string, label: string | null) {
-    const rows = z.array(peach).max(500).parse(recordsMap[club]);
+  function side(club: string, label: string | null, optional = false) {
+    const entry = recordsMap[club];
+    const rows =
+      optional && entry === undefined
+        ? []
+        : z.array(peach).max(500).parse(entry);
     const { sum, ...team } = totals(
       rows.map((r) => ({
         id: r.roleInfo?.roleId ?? r.roleId ?? null,
         name: r.roleInfo?.name ?? r.name ?? null,
+        avatarUrl:
+          r.roleInfo?.headImg ??
+          r.roleInfo?.headUrl ??
+          r.roleInfo?.avatarUrl ??
+          r.roleInfo?.avatar ??
+          r.headImg ??
+          r.headUrl ??
+          r.avatarUrl ??
+          r.avatar ??
+          null,
         kills: r.killCnt,
         revives: r.reviveCnt,
         streak: r.mCKCnt,
@@ -228,7 +258,7 @@ export function parsePeach(
     return { ...team, revives: sum("revives") };
   }
   const own = side(pair.own, null),
-    opponent = side(pair.enemy.id, pair.enemy.name ?? null);
+    opponent = side(pair.enemy.id, pair.enemy.name ?? null, true);
   const ownIds = new Set(own.members.map((m) => m.id));
   if (opponent.members.some((m) => m.id && ownIds.has(m.id)))
     throw new Error("Conflicting club member");

@@ -17,6 +17,7 @@ import {
   type TowerRanking,
 } from "@/features/game/rankings";
 import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
+import { WarMemberAvatar } from "./war/WarMemberAvatar";
 
 export interface ClubTowerProgressSectionProps {
   roleId: string;
@@ -78,6 +79,7 @@ export function ClubTowerProgressSection({
     : 0;
   const topProgressLabel =
     data?.items[0]?.progress ? formatTowerProgress(data.items[0].progress) : "—";
+  const hasServer = Boolean(data?.items.some((row) => Boolean(row.serverId)));
 
   const content = (
     <div className="min-w-0 max-w-full space-y-[14px]">
@@ -93,8 +95,8 @@ export function ClubTowerProgressSection({
             </h3>
             <p className="m-0 mt-1 text-[11px] text-white/75">
               {data
-                ? `俱乐部 ID ${data.clubId} · 核对时间：${formatShanghaiDateTime(data.checkedAt)}`
-                : "查询将连接游戏服并可能顶号；仅主动点击时读取本俱乐部名册与推进成绩。"}
+                ? `俱乐部 ID ${data.clubId} · 更新于 ${formatShanghaiDateTime(data.checkedAt)}`
+                : "点击右侧按钮读取成员进度"}
             </p>
           </div>
 
@@ -155,7 +157,7 @@ export function ClubTowerProgressSection({
 
       {state.status === "idle" && (
         <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-[12px] text-[var(--ink-muted)]">
-          尚未查询。点击「查询俱乐部推进」按服务端顺序查看当前名册成员进度（0 表示第 1 章第 1 层，42 表示第 5 章第 3 层；无匹配成绩不推断未参与）。
+          点击「查询俱乐部推进」读取本俱乐部成员进度。
         </div>
       )}
 
@@ -163,7 +165,7 @@ export function ClubTowerProgressSection({
         <div className="space-y-3">
           {data.unmatchedCount > 0 && (
             <Alert tone="info">
-              另有 {data.unmatchedCount} 条怪异塔成绩未匹配当前俱乐部名册，已仅作数量提示，未把未知人员补入当前团名单。
+              另有 {data.unmatchedCount} 条怪异塔成绩未匹配当前俱乐部名册。
             </Alert>
           )}
 
@@ -179,7 +181,7 @@ export function ClubTowerProgressSection({
                   <span>成员推进明细</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                  按服务端返回顺序展示（进度降序、同进度按战力与 ID 排序；「无匹配成绩」不推断未参与）
+                  按进度降序排列（无匹配成绩不推断未参与）
                 </div>
               </div>
               <div
@@ -197,9 +199,11 @@ export function ClubTowerProgressSection({
                       <th scope="col" className="px-3.5 py-2.5">
                         成员（ID）
                       </th>
-                      <th scope="col" className="px-3.5 py-2.5">
-                        区服
-                      </th>
+                      {hasServer && (
+                        <th scope="col" className="px-3.5 py-2.5">
+                          区服
+                        </th>
+                      )}
                       <th scope="col" className="px-3.5 py-2.5 text-right">
                         战力
                       </th>
@@ -232,16 +236,27 @@ export function ClubTowerProgressSection({
                             </span>
                           </td>
                           <th scope="row" className="px-3.5 py-2.5 font-normal">
-                            <div className="font-semibold text-[var(--ink-secondary)] dark:text-[var(--ink-primary)]">
-                              {row.name ?? "未知成员"}
-                            </div>
-                            <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-                              ID {row.playerId}
+                            <div className="flex items-center gap-2">
+                              <WarMemberAvatar
+                                avatarUrl={row.avatarUrl}
+                                name={row.name ?? row.playerId}
+                                size="md"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate font-semibold text-[var(--ink-secondary)] dark:text-[var(--ink-primary)]">
+                                  {row.name ?? "未知成员"}
+                                </div>
+                                <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
+                                  ID {row.playerId}
+                                </div>
+                              </div>
                             </div>
                           </th>
-                          <td className="px-3.5 py-2.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
-                            {row.serverId ? `区服 ${row.serverId}` : "未知"}
-                          </td>
+                          {hasServer && (
+                            <td className="px-3.5 py-2.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                              {row.serverId ? `区服 ${row.serverId}` : "—"}
+                            </td>
+                          )}
                           <td
                             title={formatPowerDisplay(row.power)}
                             className="px-3.5 py-2.5 text-right font-mono text-[11px] font-semibold text-[var(--accent-primary)] tabular-nums"

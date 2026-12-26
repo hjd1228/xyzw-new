@@ -1,6 +1,7 @@
 export const queryKeys = {
   systemHealth: ["system", "health"] as const,
   maintenance: ["system", "maintenance"] as const,
+  systemTaskSchedules: ["system", "task-schedules"] as const,
   announcements: ["system", "announcements"] as const,
   changelogs: ["system", "changelogs"] as const,
   protocolStatus: ["game", "protocol", "status"] as const,
@@ -97,6 +98,7 @@ export const queryKeys = {
   adminTaskLogs: (roleId?: string) =>
     ["admin", "task-logs", roleId ?? "all"] as const,
   adminSystemStatus: ["admin", "system-status"] as const,
+  adminSystemSchedules: ["admin", "system-schedules"] as const,
   adminReleases: ["admin", "changelog"] as const,
   adminGameAssets: ["admin", "game-assets"] as const,
 };

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ARENA_FIGHT_COUNT_PRESETS,
-  type ArenaAvoid,
+  buildArenaBatchAction,
   type ArenaManualLineupEntry,
   type ArenaOverview,
   type ArenaPreferencesPayload,
@@ -37,7 +37,6 @@ import {
   computeTodayArenaScoreDelta,
   createDefaultArenaPreferences,
   isShanghaiArenaOpen,
-  isSkippedLineupType,
   type ArenaBattleLogItem,
   type ArenaLatestRunTracker,
 } from "./arenaLogic";
@@ -101,6 +100,10 @@ export function useArenaQuickController(role: RoleSummary) {
     clearReceiptsFilter,
   } = useResourceBatchController({
     roleId: role.id,
+    onBatchStarted: (batch) => {
+      if (batch.action.actionId !== "arena") return;
+      pushLog(`已启动竞技场批次（${batch.batchId.slice(0, 8)}），开始逐场挑战…`);
+    },
     onBatchTerminal: (batch) => {
       if (batch.action.actionId !== "arena") return;
       setLatestRun((prev) =>
@@ -108,9 +111,12 @@ export function useArenaQuickController(role: RoleSummary) {
           ? { ...prev, endedAt: Date.now() }
           : prev
       );
-      const completed = batch.lines[0]?.completed ?? 0;
+      const line = batch.lines[0];
+      const completed = line?.completed ?? 0;
+      const remaining = line?.remaining ?? 0;
+      const unconfirmed = line?.unconfirmed ?? 0;
       pushLog(
-        `竞技场批次结束（${batch.status}），已确认完成 ${completed} 场。`
+        `批次结束（${batch.status}${batch.reason ? ` / ${batch.reason}` : ""}）：完成 ${completed} 场，剩余 ${remaining} 场，待确认 ${unconfirmed} 场。`
       );
       void syncArenaRecords(role.id)
         .then((res) => {
@@ -451,47 +457,20 @@ export function useArenaQuickController(role: RoleSummary) {
       return;
     }
 
-    const manualSkippedRoleIds = preferences.manualLineups
-      .filter(
-        (entry) =>
-          entry.roleId !== null &&
-          isSkippedLineupType(entry.lineupType, preferences.skipLineups)
-      )
-      .map((entry) => Number(entry.roleId))
-      .filter((num) => Number.isSafeInteger(num) && num > 0);
-
-    const mergedRoleIds = Array.from(
-      new Set([...preferences.avoidRoleIds, ...manualSkippedRoleIds])
-    ).slice(0, 100);
-
-    const avoid: ArenaAvoid | undefined =
-      mergedRoleIds.length > 0 ||
-      preferences.avoidHeroIds.length > 0 ||
-      preferences.skipLineups.length > 0
-        ? {
-            ...(mergedRoleIds.length > 0 ? { roleIds: mergedRoleIds } : {}),
-            ...(preferences.avoidHeroIds.length > 0
-              ? { heroIds: preferences.avoidHeroIds }
-              : {}),
-            ...(preferences.skipLineups.length > 0
-              ? { lineupTypes: preferences.skipLineups }
-              : {}),
-          }
-        : undefined;
-
-    const planned =
-      effectiveTicketCount !== null
-        ? Math.min(parsedCount, effectiveTicketCount)
-        : parsedCount;
+    const action = buildArenaBatchAction(preferences, {
+      count: parsedCount,
+      refreshOnAllSkipped: true,
+      restoreTeamAfter: true,
+    });
 
     const ok =
-      batchControllerRef.current?.requestConfirmation({
-        actionId: "arena",
-        count: parsedCount,
-        ...(avoid ? { avoid } : {}),
-      }) ?? false;
+      batchControllerRef.current?.requestConfirmation(action) ?? false;
 
     if (ok) {
+      const planned =
+        effectiveTicketCount !== null
+          ? Math.min(parsedCount, effectiveTicketCount)
+          : parsedCount;
       setLatestRun({
         startedAt: Date.now(),
         endedAt: 0,
@@ -499,8 +478,9 @@ export function useArenaQuickController(role: RoleSummary) {
         previousRecordIds: records.map((item) => item.id),
       });
       pushLog(
-        `准备发起竞技场挑战：${parsedCount} 场（阵容 ${preferences.formationId ?? 1} 号，跳过 ${preferences.skipLineups.length} 类流派）。`
+        `发起竞技场挑战：${parsedCount} 场（阵容 ${preferences.formationId ?? 1} 号，跳过 ${preferences.skipLineups.length} 类流派）。`
       );
+      void batchControllerRef.current?.confirmStart();
       batchCardRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "nearest",
@@ -513,6 +493,21 @@ export function useArenaQuickController(role: RoleSummary) {
     pushLog("已清空当前竞技场对战记录视图。");
   };
 
+  const operationLogs = useMemo(() => {
+    const serverLogs =
+      batchState.batch?.action.actionId === "arena"
+        ? (batchState.batch.logs ?? []).map((entry, idx) => {
+            const match = /^(\d{2}:\d{2}:\d{2})\s+(.*)$/.exec(entry);
+            return {
+              id: `srv-${batchState.batch?.batchId ?? "b"}-${idx}`,
+              time: match ? match[1]! : "",
+              text: match ? match[2]! : entry,
+            };
+          })
+        : [];
+    return [...serverLogs.reverse(), ...battleLogs].slice(0, 120);
+  }, [batchState.batch, battleLogs]);
+
   return {
     activityOpen,
     apiMode,
@@ -521,7 +516,7 @@ export function useArenaQuickController(role: RoleSummary) {
     batchRunning,
     batchStartLocked,
     batchState,
-    battleLogs,
+    battleLogs: operationLogs,
     bindReceipts,
     classificationOpen,
     clearReceiptsFilter,

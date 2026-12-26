@@ -229,7 +229,11 @@ export async function daily(
     async (s) => {
       let count = remaining(4, Number(s["daily.recruitTimes"]));
       if (count > 0 && stats && available(stats["recruit:one:free"])) {
-        await send("hero_recruit", { recruitType: 3, recruitNumber: 1 });
+        await send("hero_recruit", {
+          recruitType: 3,
+          recruitNumber: 1,
+          byClub: false,
+        });
         count--;
       }
       if (count)
@@ -483,7 +487,7 @@ export async function daily(
           return;
       } else {
         if (!reserve("daily.blackMarket")) return;
-        await send("store_purchase", { goodsId: 1 });
+        await send("store_purchase");
       }
       const after = z
         .object({ role: state })
@@ -636,7 +640,7 @@ export async function daily(
     async () => {
       for (let genieId = 1; genieId <= 4; genieId++)
         if (available(times?.["genie:daily:free:" + genieId]))
-          await send("genie_sweep", { genieId });
+          await send("genie_sweep", { genieId, sweepCnt: 1 });
     },
     !!current && !!times,
   );

@@ -266,6 +266,51 @@ test("configuration only accepts allowlisted secure endpoints", () => {
     assert.throws(() => createClient({ ...options, endpoint }));
   assert.equal(createClient().getStatus("r"), "unconfigured");
 });
+test("known camp and activity rejection codes return human-readable Chinese messages", async () => {
+  const socket = new FakeSocket();
+  const client = createClient(options, () => {
+    queueMicrotask(() => socket.emit("open"));
+    return socket;
+  });
+  await client.connect("role", randomUUID());
+  for (const [code, expected] of [
+    [400000, "游戏服务拒绝请求（未解锁该功能或道具不存在）"],
+    [400010, "游戏服务拒绝请求（物品数量不足）"],
+    [700020, "游戏服务拒绝请求（已经领取过这个任务）"],
+    [800040, "游戏服务拒绝请求（没有可领取的挂机奖励）"],
+    [1000020, "游戏服务拒绝请求（今天已经领取过奖励了）"],
+    [1100010, "游戏服务拒绝请求（本周限购奖励已领取）"],
+    [2100010, "游戏服务拒绝请求（活动未开放）"],
+    [2300250, "游戏服务拒绝请求（俱乐部BOSS今日攻打次数已用完）"],
+    [3300050, "游戏服务拒绝请求（购买数量超出限制）"],
+    [4800040, "游戏服务拒绝请求（俱乐部没有报名）"],
+    [4800080, "游戏服务拒绝请求（不在规定时间内或未到报名阶段）"],
+    [7900023, "游戏服务拒绝请求（已达到使用次数上限）"],
+    [12400000, "游戏服务拒绝请求（挂机奖励领取过于频繁）"],
+    [12400160, "游戏服务拒绝请求（请先开始功法残卷收集）"],
+    [9999999, "游戏服务拒绝请求"],
+  ] as const) {
+    const pending = client.sendCommand("role", {
+      command: "club_getinfo",
+      payload: {},
+    });
+    const packet = decodeFrame(socket.frames.at(-1)!, 4096);
+    socket.emit(
+      "message",
+      encodeFrame({
+        cmd: "Club_GetInfoResp",
+        resp: packet.seq,
+        code,
+        body: bon.encode({}),
+      }),
+      true,
+    );
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.equal(result.errorMessage, expected);
+  }
+  await client.disconnect("role");
+});
 test("black market purchase accepts the store_buy response alias only before timeout", async () => {
   const socket = new FakeSocket();
   const client = createClient(options, () => {

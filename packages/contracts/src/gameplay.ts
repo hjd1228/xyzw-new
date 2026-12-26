@@ -736,6 +736,7 @@ const killDeathRatio = z.number().nonnegative().nullable().optional();
 const member = z.object({
   id: z.string().max(32).nullable(),
   name: z.string().max(100).nullable(),
+  avatarUrl: z.string().max(1024).nullable().optional(),
   kills,
   deaths: kills.optional(),
   killDeathRatio,
@@ -1054,6 +1055,9 @@ export const ActionResponseSchema = z.strictObject({
   level: z.int().nonnegative().optional(),
   tower: TowerProgressSchema.extend({
     energy: z.int().nonnegative().nullable().optional(),
+    dailyTasks: z.array(z.object({ taskId: z.union([z.literal(1), z.literal(2), z.literal(3)]), progress: z.int().nonnegative(), target: z.int().positive(), claimed: z.boolean() })).max(3).optional(),
+    mergeCost: z.object({ total: z.int().nonnegative(), claimed: z.int().nonnegative(), nextTarget: z.int().positive().nullable() }).optional(),
+    privilegeLevel: z.int().nonnegative().nullable().optional(),
   }).optional(),
   heroes: z.array(OpponentHeroSchema).max(5).optional(),
   selfHeroes: z.array(OpponentHeroSchema).max(5).refine(rows =>
@@ -1080,6 +1084,7 @@ export const ActionResponseSchema = z.strictObject({
         name: z.string().max(100),
         power: z.string().max(40).optional(),
         server: z.string().max(64).optional(),
+        avatarUrl: z.string().max(1024).optional(),
         rank: z.int().nonnegative().optional(),
         score: z.int().optional(),
       }),

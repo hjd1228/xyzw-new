@@ -75,7 +75,7 @@ export async function shopClub(
       !reserve(key)
     )
       continue;
-    await send("legion_storebuygoods", { id });
+    await send("legion_storebuygoods", { id, num: 0 });
     bought = await read();
     if (bought[id] !== used + 1) throw new Error("Club purchase not confirmed");
   }

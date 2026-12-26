@@ -165,6 +165,7 @@ const contact = z.strictObject({
   displayServerId: id.nullable(),
   level: count.nullable(),
   online: z.boolean().nullable(),
+  avatarUrl: z.string().max(1024).nullable().optional(),
 });
 const selectedProfile = z.strictObject({
   playerId: id,
@@ -173,6 +174,7 @@ const selectedProfile = z.strictObject({
   level: count.nullable(),
   serverName: text,
   clubName: text,
+  avatarUrl: z.string().max(1024).nullable().optional(),
   heroes: z
     .array(
       z.strictObject({

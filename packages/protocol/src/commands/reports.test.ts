@@ -33,6 +33,10 @@ test("salt and peach standings retain counters and discard unrelated fields", ()
     parseSalt({ roleDetailsList: Array(501).fill({ name: "a", winCnt: 0 }) }),
   );
   assert.equal(
+    parsePeachPair({ firstLegionId: -1 }, { enemyLegionMap: {} }, "261213"),
+    null,
+  );
+  assert.equal(
     parsePeachPair({ firstLegionId: 11 }, { enemyLegionMap: {} }, "261213"),
     null,
   );
@@ -53,6 +57,11 @@ test("salt and peach standings retain counters and discard unrelated fields", ()
   );
   assert.equal(sides.own.members[0]?.streak, 3);
   assert.equal(sides.opponent?.revives, 2);
+  const ownOnly = parsePeach(
+    { recordsMap: { 11: [{ roleId: 101, killCnt: 1, mCKCnt: 0 }] } },
+    pair,
+  );
+  assert.equal(ownOnly.opponent, null);
   assert.throws(() => parsePeach({ recordsMap: {} }, pair));
   assert.equal(
     requestSchema.safeParse({

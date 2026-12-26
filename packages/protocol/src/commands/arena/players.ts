@@ -97,20 +97,22 @@ export function arenaIdentity(ids: (string | null | undefined)[]) {
   return known.values().next().value ?? null;
 }
 
-// Only recognize combinations for which the game data identifies the heroes.
+// Match the old project's exact LINEUP_RULES order and labels.
 // Preserve an explicit game label. Unknown teams stay unclassified.
 export function arenaLineup(heroIds: readonly number[]) {
   const has = (...ids: number[]) => ids.every((id) => heroIds.includes(id));
-  if (has(106, 111) || has(105, 104, 110)) return "吴";
+  if (has(106, 111)) return "吴国";
   if (has(114, 111)) return "姜维";
-  if (has(108, 112, 120) || has(120, 104, 110)) return "毒";
+  if (has(108, 112, 120)) return "毒爆";
   if (has(107, 116, 118)) return "吕赵";
   if (has(104, 110, 118)) return "三蜀";
   if (has(117, 113)) return "典韦";
   if (has(101, 113)) return "司马懿";
   if (has(103)) return "关羽";
+  if (has(107, 116) && !has(118)) return "吕布";
+  if (has(120, 104, 110)) return "控制毒";
+  if (has(105, 104, 110)) return "控制吴";
   if (has(107, 108)) return "吕布华佗";
-  if (has(107, 116)) return "吕布";
   return null;
 }
 
@@ -141,13 +143,26 @@ const nestedTeam = z
     battleTeam: z.unknown(),
   })
   .partial();
+const roleInfoShape = z
+  .object({
+    name: arenaName,
+    roleName: arenaName,
+    headImg: arenaImage,
+    headUrl: arenaImage,
+    avatarUrl: arenaImage,
+    avatar: arenaImage,
+  })
+  .nullish();
 export const arenaSide = z.object({
   roleId: arenaId.nullish(),
   targetId: arenaId.nullish(),
   name: arenaName,
   roleName: arenaName,
   headImg: arenaImage,
+  headUrl: arenaImage,
   avatarUrl: arenaImage,
+  avatar: arenaImage,
+  roleInfo: roleInfoShape,
   lineupType: z.unknown().optional(),
   lineup: z.unknown().optional(),
   teamType: z.unknown().optional(),
@@ -223,12 +238,26 @@ function parsePlayer(value: unknown) {
   if (!roleId) throw new Error("Missing arena player");
   return {
     roleId,
-    name: row.name ?? row.roleName ?? null,
+    name:
+      row.name ??
+      row.roleName ??
+      row.roleInfo?.name ??
+      row.roleInfo?.roleName ??
+      null,
     serverId: row.serverId ?? null,
     rank: (row.rank ?? row.weekRank) || null,
     score: row.score ?? row.point ?? null,
     power: row.power ?? null,
-    headImg: row.headImg ?? row.avatarUrl ?? null,
+    headImg:
+      row.headImg ??
+      row.headUrl ??
+      row.avatarUrl ??
+      row.avatar ??
+      row.roleInfo?.headImg ??
+      row.roleInfo?.headUrl ??
+      row.roleInfo?.avatarUrl ??
+      row.roleInfo?.avatar ??
+      null,
     ...arenaFormation(row, roleId),
   };
 }
@@ -261,6 +290,12 @@ export function parseArenaCandidates(data: unknown) {
 
 export function parseArenaRanking(data: unknown, expectedType: 0 | 1) {
   const body = arenaBody(data);
+  if (Object.keys(body).length === 0) {
+    return {
+      list: [],
+      self: { roleId: null, rank: null, score: null },
+    };
+  }
   z.literal(expectedType).optional().parse(body.rankType);
   const key = arenaList(body, ["list", "rankList", "arenaRankList"]);
   const source = key
@@ -270,7 +305,12 @@ export function parseArenaRanking(data: unknown, expectedType: 0 | 1) {
     (a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity),
   );
   const raw =
-    body.myInfo ?? body.selfInfo ?? body.myRankInfo ?? body.self ?? body.mine;
+    body.myRank ??
+    body.myInfo ??
+    body.selfInfo ??
+    body.myRankInfo ??
+    body.self ??
+    body.mine;
   const self = raw == null ? undefined : player.parse(raw);
   return {
     list,
@@ -295,9 +335,10 @@ const phase = areaScoreFields.extend({
   phase: z.union([z.string().max(64), z.int()]).nullish().catch(null),
 });
 export function parseArenaArea(data: unknown) {
-  const area = arenaObject
-    .refine((v) => Object.keys(v).length > 0)
-    .parse(arenaBody(data).areaArena);
+  const rawArea = arenaBody(data).areaArena;
+  if (rawArea == null) return { rank: null, score: null };
+  const area = arenaObject.parse(rawArea);
+  if (Object.keys(area).length === 0) return { rank: null, score: null };
   const direct = areaScoreFields.parse(area);
   const latest =
     area.phaseInfo == null
@@ -350,7 +391,12 @@ const teamOwner = arenaSide.extend({
     .object({
       id: arenaId.nullish(),
       roleId: arenaId.nullish(),
+      name: arenaName,
+      roleName: arenaName,
       headImg: arenaImage,
+      headUrl: arenaImage,
+      avatarUrl: arenaImage,
+      avatar: arenaImage,
     })
     .nullish(),
 });
@@ -370,11 +416,45 @@ export function parseArenaTeam(data: unknown, targetId: string) {
   ]);
   const details = arenaFormation(team ?? root, targetId);
   return {
+    name:
+      team?.name ??
+      team?.roleName ??
+      team?.role?.name ??
+      team?.role?.roleName ??
+      team?.roleInfo?.name ??
+      team?.roleInfo?.roleName ??
+      root.name ??
+      root.roleName ??
+      root.role?.name ??
+      root.role?.roleName ??
+      root.roleInfo?.name ??
+      root.roleInfo?.roleName ??
+      null,
     headImg:
       team?.headImg ??
+      team?.headUrl ??
+      team?.avatarUrl ??
+      team?.avatar ??
       team?.role?.headImg ??
+      team?.role?.headUrl ??
+      team?.role?.avatarUrl ??
+      team?.role?.avatar ??
+      team?.roleInfo?.headImg ??
+      team?.roleInfo?.headUrl ??
+      team?.roleInfo?.avatarUrl ??
+      team?.roleInfo?.avatar ??
       root.headImg ??
+      root.headUrl ??
+      root.avatarUrl ??
+      root.avatar ??
       root.role?.headImg ??
+      root.role?.headUrl ??
+      root.role?.avatarUrl ??
+      root.role?.avatar ??
+      root.roleInfo?.headImg ??
+      root.roleInfo?.headUrl ??
+      root.roleInfo?.avatarUrl ??
+      root.roleInfo?.avatar ??
       null,
     ...details,
   };

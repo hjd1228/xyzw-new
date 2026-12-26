@@ -137,3 +137,15 @@ export const maintenance = sqliteTable("maintenance", {
   estimatedEndAt: text("estimated_end_at"),
   updatedAt: updated(),
 });
+export const systemSchedules = sqliteTable("system_schedules", {
+  moduleKey: text("module_key").primaryKey().$type<GameModuleKey>(),
+  enabled: integer({ mode: "boolean" }).notNull(),
+  cronExpression: text("cron_expression").notNull(),
+  updatedAt: updated(),
+});
+export const systemTaskSchedules = sqliteTable("system_task_schedules", {
+  taskKey: text("task_key").primaryKey(),
+  enabled: integer({ mode: "boolean" }).notNull(),
+  cronExpression: text("cron_expression").notNull(),
+  updatedAt: updated(),
+});

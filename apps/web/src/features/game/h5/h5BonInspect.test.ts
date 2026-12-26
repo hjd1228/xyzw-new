@@ -64,6 +64,8 @@ test("inspectH5CommandBytes decodes PX BON packet, nested body, float types, and
   const inner = encodeMap([
     ["score", encodeFloat64(1520.99998)],
     ["rank", encodeInt32(12)],
+    ["signUpMap", encodeInt32(1)],
+    ["reqSign", encodeStr("hmac-secret")],
     ["roleToken", encodeStr("super-secret-token")],
   ]);
   const outer = encodeMap([
@@ -83,11 +85,15 @@ test("inspectH5CommandBytes decodes PX BON packet, nested body, float types, and
   assert.deepEqual(inspected.body, {
     score: 1520.99998,
     rank: 12,
+    signUpMap: 1,
+    reqSign: "[REDACTED]",
     roleToken: "[REDACTED]",
   });
   assert.deepEqual(inspected.structure, {
     score: "float(1520.99998)",
     rank: "int(12)",
+    signUpMap: "int(1)",
+    reqSign: "[REDACTED]",
     roleToken: "[REDACTED]",
   });
 });

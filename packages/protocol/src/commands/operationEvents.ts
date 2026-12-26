@@ -58,21 +58,23 @@ export function parseMergeGrid(data: unknown) {
   return cells;
 }
 export function operationParticipants(data: unknown, legionId: string) {
+  const root = gameMap.parse(data);
+  if (Object.keys(root).length === 0) return 0;
   const members = z
     .record(z.string().regex(/^[1-9]\d{0,31}$/), gameCount)
     .refine((rows) => Object.keys(rows).length <= 500);
   const info = z
     .object({
-      legionId: gameId,
+      legionId: gameId.optional(),
       memberScores: members.optional(),
       scores: members.optional(),
       scoreMap: members.optional(),
     })
-    .parse(data);
+    .parse(root);
   const lists = [info.memberScores, info.scores, info.scoreMap].filter(
     (v) => v !== undefined,
   );
-  if (info.legionId !== legionId || lists.length !== 1)
+  if ((info.legionId && info.legionId !== legionId) || lists.length !== 1)
     throw new Error("Wrong or ambiguous legion participants");
   return Object.keys(lists[0]!).length;
 }

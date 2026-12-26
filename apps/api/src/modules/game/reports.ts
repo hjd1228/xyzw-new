@@ -15,6 +15,7 @@ import {
   checkWarScope,
   parsePeachPair,
   parsePeach,
+  parseClubRoster,
 } from "@xyzw/protocol";
 import type { Db } from "../../db/client.js";
 import { reports } from "../../db/schema/game.js";
@@ -26,6 +27,7 @@ import {
   saltPills,
 } from "./warRules.js";
 import { iso } from "../../plugins/auth.js";
+import { safeAvatarUrl } from "../roles/avatar.js";
 import { ApiError, conflict } from "../../plugins/errorHandler.js";
 import type { Send } from "./actions.js";
 import type { EnterBattlefield } from "@xyzw/shared";
@@ -410,8 +412,29 @@ export async function syncWar(
       own,
       data,
     );
+    const ownExtra = new Map(
+      (pair?.ownMembers ?? []).map((member) => [member.id, member]),
+    );
+    const mergedOwnMembers = own.members.map((member) => {
+      const extra = member.id ? ownExtra.get(member.id) : undefined;
+      if (!extra) return member;
+      return {
+        ...member,
+        deaths: member.deaths ?? extra.deaths,
+        revives: extra.revives,
+        streak: extra.streak ?? member.streak,
+      };
+    });
+    const ownRevives = mergedOwnMembers.every((m) => typeof m.revives === "number")
+      ? mergedOwnMembers.reduce((sum, m) => sum + (m.revives ?? 0), 0)
+      : undefined;
     sides = {
-      own: { ...own, id: pair?.ownId ?? null },
+      own: {
+        ...own,
+        id: pair?.ownId ?? null,
+        members: mergedOwnMembers,
+        ...(ownRevives !== undefined ? { revives: ownRevives } : {}),
+      },
       opponent: pair?.opponent ?? null,
       opponentStatus: status,
     };
@@ -434,6 +457,44 @@ export async function syncWar(
     checkWarScope(kills, date);
     sides = parsePeach(kills, pair);
     if (!sides.own.memberCount) return { count: 0 };
+  }
+  if (!sides.own.name || sides.own.members.some((m) => !m.avatarUrl)) {
+    try {
+      const roster = parseClubRoster(await send("legion_getinfo"));
+      if (!sides.own.id || sides.own.id === roster.clubId) {
+        const avatarMap = new Map(
+          roster.items.map((item) => [item.playerId, safeAvatarUrl(item.avatarUrl)]),
+        );
+        sides = {
+          ...sides,
+          own: {
+            ...sides.own,
+            id: sides.own.id ?? roster.clubId,
+            name: sides.own.name ?? roster.clubName,
+            members: sides.own.members.map((m) => ({
+              ...m,
+              avatarUrl:
+                safeAvatarUrl(m.avatarUrl) ??
+                (m.id ? avatarMap.get(m.id) ?? null : null),
+            })),
+          },
+        };
+      }
+    } catch {
+      // Best-effort club name & avatar backfill; never fail report sync.
+    }
+  }
+  if (sides.opponent) {
+    sides = {
+      ...sides,
+      opponent: {
+        ...sides.opponent,
+        members: sides.opponent.members.map((m) => ({
+          ...m,
+          avatarUrl: safeAvatarUrl(m.avatarUrl),
+        })),
+      },
+    };
   }
   for (const side of [sides.own, sides.opponent])
     if (side)

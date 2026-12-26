@@ -116,6 +116,17 @@ test("gacha claims require the master switch and read back each earned, unclaime
     [{ stageId: 2 }, { stageId: 3 }],
   );
 });
+test("gacha claim tolerates empty initial roleGacha fields before any draws or claims", async (t) => {
+  const f = automationFixture(t);
+  f.handlers.gacha_getinfo = () => ({
+    roleGacha: { roleId: f.actor.roleId },
+  });
+  f.settings({ "event.gachaWorkshop": true, "event.gachaClaimTotal": true });
+  const preview = await f.preview("event.gachaClaimTotal");
+  assert.equal(preview.items[0]?.status, "unavailable");
+  await f.run();
+  assert.equal(f.actions.length, 0);
+});
 test("free gacha observes the configured weekday, explicit free allowance and server timestamp", async (t) => {
   const f = automationFixture(t);
   f.settings({ "event.gachaWorkshop": true });
@@ -153,17 +164,17 @@ test("major event claims use completed month dates and fresh server ranks, then 
   });
   await f.run();
   assert.equal(f.actions.length, 0);
-  f.handlers.legionwar_getmajoreventslist = () => ({
-    warType: 2,
-    legionRankList: [{ id: 401 }],
-  });
+  f.handlers.legionwar_getmajoreventslist = ({ date }) =>
+    date === "2026/11/29"
+      ? {}
+      : { warType: 2, legionRankList: [{ id: 401 }] };
   f.handlers.legion_claimwarrankreward = ({ date }) => {
     f.actor.statistics["war:rank:reward:" + date] = 1;
   };
   await f.run();
   await f.run();
   assert.deepEqual(f.actions, [
-    { command: "legion_claimwarrankreward", payload: { date: "2026/11/29" } },
+    { command: "legion_claimwarrankreward", payload: { date: "2026/10/25" } },
   ]);
 });
 test("monthly cheering spends exactly one clapper on the chosen competitor and reads the vote count back", async (t) => {

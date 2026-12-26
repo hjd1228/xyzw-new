@@ -153,8 +153,8 @@ export function ReportListSection({
                           </Badge>
                         )}
                         <span className="break-words">
-                          {item.own.name ?? "本方俱乐部"} vs{" "}
-                          {item.opponent?.name ?? "缺少可确认的对手数据"}
+                          {item.own.name ?? "本方俱乐部"}
+                          {item.opponent ? ` vs ${item.opponent.name ?? "对手俱乐部"}` : ""}
                         </span>
                       </div>
                       <div className="flex min-w-0 flex-wrap items-center gap-1">
@@ -184,7 +184,7 @@ export function ReportListSection({
                           : ""}
                         {item.opponent
                           ? ` ｜ 对手 ${item.opponent.memberCount} 人 · 击杀 ${item.opponent.kills}`
-                          : " ｜ 缺少可确认的对手数据"}
+                          : ""}
                       </div>
                     </div>
                     <Badge tone="neutral" className="shrink-0">

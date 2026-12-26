@@ -840,7 +840,7 @@ export function GameContactsCard({
   roleId: string;
   compact?: boolean;
   autoLoad?: boolean;
-  onFillDuelTarget?: (targetId: string, playerName: string | null) => void;
+  onFillDuelTarget?: (targetId: string, playerName: string | null, meta?: { server?: string | null; power?: string | null; avatarUrl?: string | null }) => void;
   initialData?: GameContacts | null;
 }) {
   const [source, setSource] = useState<GameContactsSource>(
@@ -991,6 +991,7 @@ export function GameContactsCard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Badge tone="accent">已选资料</Badge>
+                  {matchedData.profile.avatarUrl && <img src={matchedData.profile.avatarUrl} alt={matchedData.profile.name ?? matchedData.profile.playerId} referrerPolicy="no-referrer" loading="lazy" className="h-7 w-7 shrink-0 rounded-full border border-[var(--border-subtle)] object-cover" />}
                   <span className="font-semibold text-[var(--ink-primary)]">
                     {formatNullableText(matchedData.profile.name)}
                   </span>
@@ -1007,7 +1008,8 @@ export function GameContactsCard({
                       onClick={() =>
                         onFillDuelTarget(
                           matchedData.profile!.playerId,
-                          matchedData.profile!.name
+                          matchedData.profile!.name,
+                          { power: matchedData.profile!.power, avatarUrl: matchedData.profile!.avatarUrl ?? null }
                         )
                       }
                     >
@@ -1056,7 +1058,9 @@ export function GameContactsCard({
                       isSelected ? "bg-[var(--accent-primary-soft)]/35" : ""
                     }`}
                   >
-                    <div className="min-w-0 space-y-0.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {item.avatarUrl ? <img src={item.avatarUrl} alt={item.name ?? item.playerId} referrerPolicy="no-referrer" loading="lazy" className="h-8 w-8 shrink-0 rounded-full border border-[var(--border-subtle)] object-cover" /> : <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-fill)] text-[11px] font-semibold text-[var(--ink-secondary)]">{(item.name ?? item.playerId).slice(0, 1)}</div>}
+                      <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-[var(--ink-primary)]">
                           {formatNullableText(item.name)}
@@ -1067,17 +1071,14 @@ export function GameContactsCard({
                       </div>
                       <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
                         <span>ID {item.playerId}</span>
-                        <span>
-                          原始区服 {formatNullableText(item.serverId)}
-                        </span>
-                        <span>
-                          展示区服 {formatNullableText(item.displayServerId)}
-                        </span>
+                        <span>原始区服 {formatNullableText(item.serverId)}</span>
+                        <span>展示区服 {formatNullableText(item.displayServerId)}</span>
                         <span>等级 {formatNullableInteger(item.level)}</span>
                         <span title={item.power ?? undefined}>
                           战力 {item.power ? formatPowerCompact(item.power) : "未知"}
                         </span>
                       </div>
+                    </div>
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -1086,17 +1087,7 @@ export function GameContactsCard({
                           超大整数 ID 不可查资料
                         </Badge>
                       ) : canInspectProfile ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="secondary"
-                          disabled={profileLoadingId === item.playerId}
-                          onClick={() => void fetchContacts(source, safeId)}
-                        >
-                          {profileLoadingId === item.playerId
-                            ? "读取中..."
-                            : "查资料"}
-                        </Button>
+                        <>{onFillDuelTarget && <Button type="button" size="sm" onClick={() => onFillDuelTarget(item.playerId, item.name ?? null, { server: item.displayServerId ?? item.serverId ?? null, power: item.power ?? null, avatarUrl: item.avatarUrl ?? null })}>切磋</Button>}<Button type="button" size="sm" variant="secondary" disabled={profileLoadingId === item.playerId} onClick={() => void fetchContacts(source, safeId)}>{profileLoadingId === item.playerId ? "读取中..." : "查资料"}</Button></>
                       ) : null}
                     </div>
                   </div>

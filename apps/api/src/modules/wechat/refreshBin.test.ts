@@ -114,6 +114,10 @@ test("checkProfileServer and saveRoleProfile allow merged base server in the sam
   assert.doesNotThrow(() =>
     checkProfileServer({ role: { roleId: "440462810", serverId: 1_018_232 } }, 1_018_248, true),
   );
+  // Slotted login serverId 1_018_248 with bare merged host serverId 18287 (no slot prefix) + verified roleId
+  assert.doesNotThrow(() =>
+    checkProfileServer({ role: { roleId: "440462810", serverId: 18287 } }, 1_018_248, true),
+  );
   // Conflicting slot (slot 1 vs slot 0) MUST reject even with verified roleId
   assert.throws(() =>
     checkProfileServer({ role: { roleId: "337016382", serverId: 1_018_232 } }, 18248, true),

@@ -292,11 +292,10 @@ export function ClubPvpContent({
   };
 
   useAutoFetch(
-    tab === "friends" || tab === "club" || tab === "greatRoute" || tab === "arena"
+    tab === "club" || tab === "greatRoute" || tab === "arena"
       ? `${role.id}:${tab}`
       : null,
     () => {
-      if (tab === "friends") return runSimpleAction("friends", "好友列表", true);
       if (tab === "club") return runSimpleAction("club", "本俱乐部成员", true);
       if (tab === "greatRoute") return runSimpleAction("rank.greatRoute", "伟大航路积分榜", true);
       return runSimpleAction("arena.records", "竞技场历史战报", true);
@@ -628,12 +627,21 @@ export function ClubPvpContent({
         </div>
       )}
 
-      {(tab === "friends" || tab === "club") && (
+      {tab === "friends" && (
+        <GameContactsCard
+          roleId={role.id}
+          compact
+          autoLoad
+          onFillDuelTarget={(id, name, meta) => handleFillDuelTarget(id, name, meta)}
+        />
+      )}
+
+      {tab === "club" && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-white px-4 py-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
             <div className="min-w-0">
               <div className="text-[14px] font-bold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
-                {tab === "friends" ? "游戏好友" : "俱乐部信息"}
+                俱乐部信息
               </div>
               <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                 {role.server}
@@ -748,7 +756,7 @@ export function ClubPvpContent({
             )
           ) : (
             <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-6 text-center text-[12px] text-[var(--ink-muted)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
-              暂无{tab === "friends" ? "游戏好友" : "俱乐部成员"}数据
+              暂无俱乐部成员数据
             </div>
           )}
 
@@ -756,41 +764,23 @@ export function ClubPvpContent({
             <button
               type="button"
               disabled={actionMutation.isPending || duelBusy}
-              onClick={() =>
-                void runSimpleAction(
-                  tab,
-                  tab === "friends" ? "好友列表" : "本俱乐部成员"
-                )
-              }
+              onClick={() => void runSimpleAction("club", "本俱乐部成员")}
               className="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-[10px] bg-[var(--accent-primary)] px-6 text-[13px] font-semibold text-white shadow-[0_6px_16px_rgba(41,119,86,0.22)] transition-colors hover:bg-[var(--accent-primary-hover)] disabled:opacity-50"
             >
               <RefreshCw
                 className={`h-4 w-4 ${actionMutation.isPending ? "animate-spin" : ""}`}
               />
-              <span>
-                {tab === "friends" ? "刷新游戏好友" : "刷新俱乐部信息"}
-              </span>
+              <span>刷新俱乐部信息</span>
             </button>
           </div>
 
-          {tab === "friends" && (
-            <GameContactsCard
-              roleId={role.id}
-              compact
-              autoLoad={friendsSynced && !actionMutation.isPending}
-              onFillDuelTarget={(id, name) => handleFillDuelTarget(id, name)}
-            />
-          )}
-
-          {tab === "club" && (
-            <GameOperationWorkbench
-              role={role}
-              allowedGroups={["research_camp"]}
-              defaultKind="research.upgrade"
-              title="俱乐部科技与营地手动操作"
-              compact
-            />
-          )}
+          <GameOperationWorkbench
+            role={role}
+            allowedGroups={["research_camp"]}
+            defaultKind="research.upgrade"
+            title="俱乐部科技与营地手动操作"
+            compact
+          />
         </div>
       )}
 

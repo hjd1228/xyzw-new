@@ -23,7 +23,7 @@ const MAX_OBJECT_KEYS = 80;
 const MAX_STRING_LEN = 1000;
 
 const SENSITIVE_KEY_RE =
-  /token|secret|password|cookie|session|auth|grant|sign|openid|unionid|combuser|credential|accesskey|private|jwt|csrf/i;
+  /token|secret|password|cookie|session|auth|grant|sign(?!up|in)|openid|unionid|combuser|credential|accesskey|private|jwt|csrf/i;
 
 function sanitizeDebugUrl(raw?: string): string | undefined {
   if (!raw) return undefined;

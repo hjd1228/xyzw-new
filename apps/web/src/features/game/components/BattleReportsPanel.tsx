@@ -522,8 +522,8 @@ export function BattleReportsPanel({
                         <>
                           <td className="px-4 py-3">
                             <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
-                              {item.own.name ?? "本方俱乐部"} vs{" "}
-                              {item.opponent?.name ?? "缺少可确认的对手数据"}
+                              {item.own.name ?? "本方俱乐部"}
+                              {item.opponent ? ` vs ${item.opponent.name ?? "对手俱乐部"}` : ""}
                             </div>
                             <div className="mt-1 flex min-w-0 max-w-[360px] flex-wrap items-center gap-1 text-[11px]">
                               <Badge

@@ -249,6 +249,10 @@ test("all 27 statuses can be read with no writes, private fields or implicit gra
   assert.equal(inspection.gameRoleId, "7001");
   assert.equal(
     inspection.items.filter((i) => i.status === "needs_approval").length,
+    0,
+  );
+  assert.equal(
+    inspection.items.filter((i) => i.status === "ready").length,
     2,
   );
   assert.equal(
@@ -268,7 +272,7 @@ test("all 27 statuses can be read with no writes, private fields or implicit gra
   assert.deepEqual(approval.grants, []);
   assert.equal(f.state.connected, 0);
 });
-test("approval is an explicit two-version replacement, bound to the current credential, and cleared in trash", async (t) => {
+test("task parameters are bound to role identity, preserved across setting edits and token rotation, and cleared in trash", async (t) => {
   const f = await setup(t);
   const body = await f.prepare();
   const options = {
@@ -278,12 +282,6 @@ test("approval is an explicit two-version replacement, bound to the current cred
     "daily.blackMarketFallbackItem": { item: "gold", maxCost: 375 },
   };
   await f.a.call(f.path, 409, { ...body, expectedGameRoleId: "7002" }, "PUT");
-  await f.a.call(
-    f.path,
-    409,
-    { ...body, grants: [{ key: "event.bm.supply", maxCost: 10 }] },
-    "PUT",
-  );
   await f.a.call(
     f.path,
     400,
@@ -309,31 +307,25 @@ test("approval is an explicit two-version replacement, bound to the current cred
   await f.a.call(f.path, 409, body, "PUT");
   const approved = await f.preview();
   assert.equal(approved.items[0]?.status, "ready");
+  // Ordinary setting edits must NOT clear saved task parameters or options.
   await f.a.saveSettings(f.settings, { values: { "daily.loginOnce": true } });
   const changed = await f.get();
-  assert.deepEqual(changed.grants, []);
-  assert.deepEqual(changed.options, {});
-  await f.a.call(
-    f.path,
-    409,
-    { ...body, expectedUpdatedAt: changed.updatedAt },
-    "PUT",
-  );
+  assert.deepEqual(changed.grants, after.grants);
+  assert.deepEqual(changed.options, options);
+  // Saving with a stale settingsUpdatedAt still succeeds when expectedUpdatedAt matches.
   const again = c.AutomationApprovalSchema.parse(
     await f.a.call(
       f.path,
       200,
-      {
-        ...body,
-        expectedUpdatedAt: changed.updatedAt,
-        expectedSettingsUpdatedAt: changed.settingsUpdatedAt,
-      },
+      { ...body, expectedUpdatedAt: changed.updatedAt, options },
       "PUT",
     ),
   );
+  // Token rotation for the same role identity preserves parameters; server/identity change clears them.
   f.db.update(roles).set({ encrypted: key() }).where(eq(roles.id, f.id)).run();
+  assert.deepEqual((await f.get()).grants, again.grants);
+  f.db.update(roles).set({ server: "999999" }).where(eq(roles.id, f.id)).run();
   assert.deepEqual((await f.get()).grants, []);
-  assert.ok(again.grants.length);
   await f.a.call("/roles/" + f.id, 200, undefined, "DELETE");
   await f.a.call(f.path, 404, undefined, "GET");
   await f.a.call(f.path + "/preview", 404, { keys: ["event.bm.welcome"] });
@@ -343,11 +335,7 @@ test("approval is an explicit two-version replacement, bound to the current cred
 
 test("scheduler carries a verified purchase through the real run log and never repeats a saved or finished action", async (t) => {
   const f = await setup(t);
-  const request = await f.prepare();
-  const old = await f.execute();
-  assert.equal(old.run?.status, "succeeded");
-  assert.equal(old.logs.items.length, 0);
-  await f.a.call(f.path, 200, request, "PUT");
+  await f.prepare();
   const result = await f.execute();
   assert.equal(result.run?.status, "succeeded");
   assert.equal(result.logs.items.length, 1);
@@ -362,13 +350,6 @@ test("scheduler carries a verified purchase through the real run log and never r
     audit.some(
       (e) =>
         e.action.endsWith("/settings/automation/preview") && e.status === 200,
-    ),
-  );
-  assert.ok(
-    audit.some(
-      (e) =>
-        e.action === "PUT /api/v1/roles/:roleId/settings/automation" &&
-        e.status === 200,
     ),
   );
   assert.ok(!JSON.stringify([result, audit]).includes(f.marker));

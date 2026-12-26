@@ -56,9 +56,19 @@ function candidate({
   return { ...rest, avatarUrl: publicAvatar(headImg) };
 }
 
-async function enrich(send: Send, list: c.ArenaRankItem[]) {
+async function enrich(
+  send: Send,
+  list: Array<
+    Pick<
+      c.ArenaRankItem,
+      "roleId" | "name" | "avatarUrl" | "lineupType" | "heroIds"
+    > & {
+      isSelf?: boolean;
+    }
+  >,
+) {
   const queue = list.filter(
-    (v) => !v.isSelf && (!v.lineupType || !v.avatarUrl),
+    (v) => !v.isSelf && (!v.name || !v.lineupType || !v.avatarUrl),
   );
   async function worker() {
     for (let row = queue.shift(); row; row = queue.shift()) {
@@ -66,7 +76,11 @@ async function enrich(send: Send, list: c.ArenaRankItem[]) {
       if (!Number.isSafeInteger(targetId)) continue;
       let raw: unknown;
       try {
-        raw = await send("role_gettargetteam", { targetId });
+        raw = await send("role_gettargetteam", {
+          targetId,
+          teamType: 1,
+          cCMonsterId: 0,
+        });
       } catch (error) {
         if (error instanceof GameFailure && error.rejected) continue;
         // Stop dispatching after cancellation, expiry or a transport failure.
@@ -75,6 +89,7 @@ async function enrich(send: Send, list: c.ArenaRankItem[]) {
       }
       try {
         const detail = parseArenaTeam(raw, row.roleId);
+        row.name ??= detail.name;
         row.avatarUrl ??= publicAvatar(detail.headImg);
         row.lineupType ??= detail.lineupType;
         if (detail.heroIds) row.heroIds ??= detail.heroIds;
@@ -218,6 +233,26 @@ export async function arenaOverview(
     }
   }
   const history = synced ?? readArenaRecords(db, role.id, now);
+  if (candidates.length > 0) {
+    const rankById = new Map(rankList.map((row) => [row.roleId, row]));
+    const recById = new Map<string, (typeof history.items)[number]>();
+    for (const rec of history.items) {
+      if (rec.opponentRoleId && !recById.has(rec.opponentRoleId)) {
+        recById.set(rec.opponentRoleId, rec);
+      }
+    }
+    for (const item of candidates) {
+      const ranked = rankById.get(item.roleId);
+      const rec = recById.get(item.roleId);
+      item.avatarUrl ??= ranked?.avatarUrl ?? rec?.opponentAvatarUrl ?? null;
+      item.name ??= ranked?.name ?? rec?.opponentName ?? null;
+      item.lineupType ??= ranked?.lineupType ?? rec?.detectedLineupType ?? null;
+      if (ranked?.heroIds) item.heroIds ??= ranked.heroIds;
+    }
+    if (request.enrichTopLineups) {
+      await enrich(send, candidates.slice(0, 12));
+    }
+  }
   return runStage("schema", () =>
     c.ArenaOverviewSchema.parse({
       roleId: role.id,

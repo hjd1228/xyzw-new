@@ -18,8 +18,8 @@ type Fill = Extract<RoleAction, { actionId: "monthly.fill" }>;
 type Reason = z.infer<typeof MonthlyStopSchema>;
 const count = z.int().nonnegative();
 const progressSchema = z.object({
-  myMonthInfo: z.object({ "2": z.object({ num: count }) }),
-  myArenaInfo: z.object({ num: count }),
+  myMonthInfo: z.object({ "2": z.object({ num: count.default(0) }) }),
+  myArenaInfo: z.object({ num: count.default(0) }),
 });
 const record = z.record(z.string(), z.unknown());
 export function monthlyPeriod(now = Date.now()) {

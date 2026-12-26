@@ -25,7 +25,6 @@ import multipart from "@fastify/multipart";
 import { seal, unseal, sealBytes, unsealBytes } from "../auth/crypto.js";
 import { h5Identity } from "../game/h5Bin.js";
 import { paused, readSettings } from "./settings.js";
-import { invalidateAutomation } from "./automationApproval.js";
 import {
   AccountExchangeError,
   accountBin,
@@ -578,7 +577,6 @@ export function importRoutes(
                 else saveScannedBin(db, key, refreshedTarget, selected.id, bin);
               }
               if (renew || linkedExisting) refreshScannedBin(db, key, refreshedTarget, selected, bin);
-              if (renew) invalidateAutomation(db, refreshedTarget);
             }
             if (role && bind) {
               const encrypted = seal(

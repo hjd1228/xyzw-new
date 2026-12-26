@@ -55,7 +55,11 @@ export async function readBattleVersion(send: Send) {
 
 // Keep the version and receipt history local to a single run, after any team
 // switch. Prepare a target before reserving a ticket or logging a write.
-export function arenaSession(send: Send, guard?: () => void) {
+export function arenaSession(
+  send: Send,
+  guard?: () => void,
+  onLog?: (message: string) => void,
+) {
   let version: number | undefined;
   const battles = new Set<string>();
   return async (avoid?: ArenaAvoid, selection?: ArenaSelection) => {
@@ -66,7 +70,13 @@ export function arenaSession(send: Send, guard?: () => void) {
       checkArenaArea(await send("arena_startarea"));
       version = value;
     }
-    const targetId = await chooseArenaTarget(send, guard, avoid, selection);
+    const targetId = await chooseArenaTarget(
+      send,
+      guard,
+      avoid,
+      selection,
+      onLog,
+    );
     if (targetId === undefined) return undefined;
     const battleVersion = version;
     let sent = false;

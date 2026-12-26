@@ -48,6 +48,32 @@ interface CapturedCommand {
 
 const MAX_CAPTURED = 150;
 const HEARTBEAT_CMD_RE = /^(_sys\/|heartbeat|ping|pong|heart)/i;
+const CAPTURING_STORAGE_KEY = "xyzw:h5-debug-capturing";
+
+function loadSavedCapturing(): boolean {
+  try {
+    return window.sessionStorage.getItem(CAPTURING_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveCapturing(active: boolean): void {
+  try {
+    if (active) {
+      window.sessionStorage.setItem(CAPTURING_STORAGE_KEY, "1");
+    } else {
+      window.sessionStorage.removeItem(CAPTURING_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction in private browsing.
+  }
+}
+
+function clampText(value: string | null | undefined, max: number): string | null | undefined {
+  if (typeof value !== "string") return value;
+  return value.length > max ? value.slice(0, max) : value;
+}
 
 function formatClock(ts: number): string {
   const d = new Date(ts);
@@ -87,26 +113,27 @@ function isNoiseFrame(frame: InspectedH5CommandFrame): boolean {
 }
 
 function toCaptureEntry(item: CapturedCommand): H5DebugCaptureEntry {
+  const safeUrl = clampText(item.url, 256) ?? undefined;
   if (!item.frame.ok) {
     return {
       capturedAt: new Date(item.at).toISOString(),
       dir: item.dir,
-      url: item.url,
+      url: safeUrl,
       byteLength: item.frame.byteLength,
-      decodeError: item.frame.reason,
+      decodeError: clampText(item.frame.reason, 200),
     };
   }
   return {
     capturedAt: new Date(item.at).toISOString(),
     dir: item.dir,
-    cmd: item.frame.cmd,
+    cmd: clampText(item.frame.cmd, 128),
     seq: item.frame.seq,
     resp: item.frame.resp,
     code: item.frame.code,
-    error: item.frame.error,
+    error: clampText(item.frame.error, 400),
     compressed: item.frame.compressed,
     byteLength: item.frame.byteLength,
-    url: item.url,
+    url: safeUrl,
     structure: item.frame.structure,
     body: item.frame.body,
   };
@@ -121,7 +148,7 @@ export function H5CommandDebugButton({
 }) {
   const isAdmin = useAuthStore((state) => state.user?.role === "admin");
   const [open, setOpen] = useState(false);
-  const [capturing, setCapturing] = useState(false);
+  const [capturing, setCapturing] = useState<boolean>(() => loadSavedCapturing());
   const [autoSync, setAutoSync] = useState(true);
   const [tapAvailable, setTapAvailable] = useState(false);
   const [records, setRecords] = useState<CapturedCommand[]>([]);
@@ -142,14 +169,14 @@ export function H5CommandDebugButton({
 
   useEffect(() => {
     if (!isAdmin) return;
-    const win = getSameOriginH5Window(frame) as H5WindowWithCmdTap | null;
-    const tap = win?.__xyzwCmdTap;
-    setTapAvailable(Boolean(tap));
-    if (!tap || !capturing) {
-      tap?.setListener(null);
-      return;
-    }
-    tap.setListener((entry) => {
+    saveCapturing(capturing);
+  }, [capturing, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let attachedTap: H5WindowWithCmdTap["__xyzwCmdTap"] | null = null;
+
+    const handleEntry = (entry: H5CmdTapEntry) => {
       const inspected = inspectH5CommandBytes(entry.bytes);
       const id = nextIdRef.current++;
       const next: CapturedCommand = {
@@ -163,9 +190,42 @@ export function H5CommandDebugButton({
       if (!isNoiseFrame(inspected)) {
         enqueueSyncRef.current(toCaptureEntry(next));
       }
-    });
+    };
+
+    const syncTapAttachment = () => {
+      const win = getSameOriginH5Window(frame) as H5WindowWithCmdTap | null;
+      const tap = win?.__xyzwCmdTap ?? null;
+      setTapAvailable(Boolean(tap));
+      if (!capturing) {
+        if (attachedTap) {
+          attachedTap.setListener(null);
+          attachedTap = null;
+        }
+        tap?.setListener(null);
+        return;
+      }
+      if (tap && tap !== attachedTap) {
+        attachedTap?.setListener(null);
+        tap.setListener(handleEntry);
+        attachedTap = tap;
+      } else if (!tap) {
+        attachedTap = null;
+      }
+    };
+
+    syncTapAttachment();
+    frame?.addEventListener("load", syncTapAttachment);
+    const pollTimer = capturing
+      ? window.setInterval(syncTapAttachment, 1500)
+      : null;
+
     return () => {
-      tap.setListener(null);
+      frame?.removeEventListener("load", syncTapAttachment);
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+      }
+      attachedTap?.setListener(null);
+      attachedTap = null;
     };
   }, [frame, capturing, isAdmin]);
 

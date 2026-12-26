@@ -102,6 +102,7 @@ export async function runGenie(
         genieId,
         battleTeam,
         lordWeaponId: role.lordWeaponId,
+        petUId: "",
       });
       role = await read();
       const after = role.genie[genieId] ?? -1;
@@ -124,7 +125,7 @@ export async function runGenie(
       active(paid, false) &&
       reserve(paid)
     ) {
-      await send("genie_sweep", { genieId: faction });
+      await send("genie_sweep", { genieId: faction, sweepCnt: 1 });
       if (balance((await read()).items ?? {}, 1021) !== ticket - 1)
         throw new Error("Sweep ticket not confirmed");
     }

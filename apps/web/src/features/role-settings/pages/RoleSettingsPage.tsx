@@ -61,6 +61,11 @@ import {
   AutomationApprovalPanel,
   type AutomationApprovalSyncState,
 } from "@/features/role-settings/components/AutomationApprovalPanel";
+import {
+  SystemScheduleSummaryCard,
+  SystemSwitchTimeBadge,
+} from "@/features/role-settings/components/SystemScheduleSummaryCard";
+import { InlineAutomationOption } from "@/features/role-settings/components/InlineAutomationOption";
 import { resolveEffectiveApprovalSummary } from "@/features/role-settings/automation";
 import {
   BATCH_SETTINGS_MAX_ROLES,
@@ -106,10 +111,6 @@ import {
   useTaskConfigsQuery,
   useUpdateTaskConfigMutation,
 } from "@/features/task-control/api";
-import {
-  GAME_MODULE_SHORT_LABELS,
-  ScheduleEditorDialog,
-} from "@/features/task-control/components/ScheduleEditorDialog";
 import { TemplateManagerDialog } from "@/features/task-control/components/TemplateManagerDialog";
 import {
   pickValidRoleSettingValues,
@@ -1010,46 +1011,6 @@ export function RoleSettingsPage({
     }
   };
 
-  const handleSaveScheduleConfig = async (
-    targetRoleId: string,
-    payload: UpdateTaskScheduleRequest
-  ) => {
-    await updateTaskConfigMutation.mutateAsync({ roleId: targetRoleId, payload });
-    setNotice({
-      tone: "ok",
-      message: "定时排程与调度模块已更新至服务端（上海时区）。",
-    });
-  };
-
-  const handleEnableMissingModules = async () => {
-    if (!currentSchedule || scheduleLinkage.missingModules.length === 0) return;
-    setNotice(null);
-    const nextModules = Array.from(
-      new Set([...currentSchedule.enabledModules, ...scheduleLinkage.missingModules])
-    );
-    try {
-      await updateTaskConfigMutation.mutateAsync({
-        roleId: currentSchedule.roleId,
-        payload: {
-          enabled: currentSchedule.enabled,
-          cronExpression: currentSchedule.cronExpression,
-          enabledModules: nextModules,
-        },
-      });
-      setNotice({
-        tone: "ok",
-        message: `已补齐调度模块：${scheduleLinkage.missingModules
-          .map((m) => GAME_MODULE_SHORT_LABELS[m])
-          .join("、")}。`,
-      });
-    } catch (error) {
-      setNotice({
-        tone: "danger",
-        message: formatErrorText(error, "补齐调度模块失败"),
-      });
-    }
-  };
-
   const handleApplyTemplate = async (
     tpl: RoleTaskTemplate,
     includeSchedule: boolean
@@ -1276,6 +1237,7 @@ export function RoleSettingsPage({
   const filteredItems = useMemo(() => {
     const q = query.trim().toLowerCase();
     return ROLE_TASK_SETTINGS_CATALOG.filter((item) => {
+      if (item.key === "club.monthlyCheer") return false;
       if (!itemBelongsToCategory(item, category)) return false;
       const support = getSettingSupportMeta(item.key);
       if (availabilityFilter === "supported" && support.status !== "supported") {
@@ -1462,23 +1424,6 @@ export function RoleSettingsPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {!isBatchMode && currentSchedule && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setScheduleEditorOpen(true)}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              <span>
-                {currentSchedule.enabled ? currentSchedule.cronExpression : "排程"}
-              </span>
-              {scheduleLinkage.missingModules.length > 0 && (
-                <span className="ml-0.5 rounded-full bg-[var(--status-warn-soft)] px-1.5 text-[10px] font-semibold text-[var(--status-warn)]">
-                  缺{scheduleLinkage.missingModules.length}
-                </span>
-              )}
-            </Button>
-          )}
           {!isBatchMode && role && (
             <>
               <Button
@@ -1488,14 +1433,6 @@ export function RoleSettingsPage({
               >
                 <CalendarDays className="h-3.5 w-3.5" />
                 今日进度
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setApprovalDrawerOpen(true)}
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                授权核对
               </Button>
             </>
           )}
@@ -1704,27 +1641,6 @@ export function RoleSettingsPage({
         </div>
       )}
 
-      {!isBatchMode && scheduleLinkage.missingModules.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--status-warn)]/35 bg-[var(--status-warn-soft)] px-3.5 py-2 text-[12px] text-[var(--status-warn)] dark:border-[var(--status-warn)]/40 dark:bg-[var(--status-warn-soft)]/25 dark:text-[var(--status-warn)]">
-          <div className="flex items-center gap-2">
-            <Link2 className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              排程未勾选：
-              {scheduleLinkage.missingModules
-                .map((m) => GAME_MODULE_SHORT_LABELS[m])
-                .join("、")}
-            </span>
-          </div>
-          <Button
-            size="sm"
-            disabled={updateTaskConfigMutation.isPending}
-            onClick={() => void handleEnableMissingModules()}
-          >
-            一键补齐
-          </Button>
-        </div>
-      )}
-
       {settingsQuery.isError && (
         <Alert tone="danger" title="加载失败">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1748,15 +1664,11 @@ export function RoleSettingsPage({
 
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
 
+      <SystemScheduleSummaryCard values={values} onOpenLogin={() => handleSelectCategory("login")} />
+
       {/* 1:1 Monster Desktop Task Settings Layout: Left Tabs + Right Scrollable Module Cards */}
       <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white shadow-[0_12px_32px_rgba(15,82,65,0.06)] dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)] overflow-hidden">
-        <div
-          className={
-            embeddedInModal
-              ? "flex flex-col md:flex-row min-h-[min(560px,calc(82dvh-160px))]"
-              : "flex flex-col md:flex-row min-h-[min(720px,calc(100vh-200px))]"
-          }
-        >
+        <div className={embeddedInModal ? "flex flex-col md:flex-row min-h-[min(560px,calc(82dvh-160px))]" : "flex flex-col md:flex-row min-h-[min(720px,calc(100vh-200px))]"}>
           {/* Left Navigation Rail (136px desktop, horizontal scroll on mobile) */}
           <nav
             aria-label="任务设置分类"
@@ -2004,9 +1916,12 @@ export function RoleSettingsPage({
                                     {!isBatchMode &&
                                     effectiveApproval.status === "synced" &&
                                     effectiveApproval.grantedKeys.has(item.key)
-                                      ? "已授权"
+                                      ? "已设参数"
                                       : APPROVAL_REQUIRED_BADGE}
                                   </Badge>
+                                )}
+                                {item.type === "switch" && support.status !== "unimplemented" && (
+                                  <SystemSwitchTimeBadge taskKey={item.key} />
                                 )}
                                 {tooltipText && (
                                   <button
@@ -2025,6 +1940,9 @@ export function RoleSettingsPage({
                                 )}
                               </div>
                               {renderDependencyHint(item)}
+                              {!isBatchMode && role && (
+                                <InlineAutomationOption roleId={role.id} settingKey={item.key} />
+                              )}
                               {tooltipText && openHelpKey === item.key && (
                                 <p className="m-0 mt-1 text-[11px] leading-[1.45] text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
                                   {tooltipText}
@@ -2150,9 +2068,12 @@ export function RoleSettingsPage({
                                                 {!isBatchMode &&
                                                 effectiveApproval.status === "synced" &&
                                                 effectiveApproval.grantedKeys.has(item.key)
-                                                  ? "已授权"
+                                                  ? "已设参数"
                                                   : APPROVAL_REQUIRED_BADGE}
                                               </Badge>
+                                            )}
+                                            {item.type === "switch" && support.status !== "unimplemented" && (
+                                              <SystemSwitchTimeBadge taskKey={item.key} />
                                             )}
                                             {tooltipText && (
                                               <button
@@ -2171,6 +2092,9 @@ export function RoleSettingsPage({
                                             )}
                                           </div>
                                           {renderDependencyHint(item)}
+                                          {!isBatchMode && role && (
+                                            <InlineAutomationOption roleId={role.id} settingKey={item.key} />
+                                          )}
                                           {tooltipText && openHelpKey === item.key && (
                                             <p className="m-0 mt-1 text-[11px] leading-[1.45] text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
                                               {tooltipText}
@@ -2205,25 +2129,6 @@ export function RoleSettingsPage({
           maxWidthClassName="sm:max-w-[640px]"
         >
           <DailyTaskStatusCard roleId={role.id} />
-        </Dialog>
-      )}
-
-      {/* Optional Automation Approval Dialog */}
-      {!isBatchMode && role && (
-        <Dialog
-          open={approvalDrawerOpen}
-          onOpenChange={setApprovalDrawerOpen}
-          title={`自动化授权 · ${role.name}`}
-          maxWidthClassName="sm:max-w-[760px]"
-        >
-          <AutomationApprovalPanel
-            key={role.id}
-            roleId={role.id}
-            roleName={role.name}
-            roleSettingsUpdatedAt={settingsQuery.data?.updatedAt ?? null}
-            currentSettings={values}
-            onApprovalStateChange={setApprovalSyncState}
-          />
         </Dialog>
       )}
 
@@ -2501,17 +2406,6 @@ export function RoleSettingsPage({
         applying={isSaving || updateTaskConfigMutation.isPending}
         onApplyTemplate={handleApplyTemplate}
       />
-
-      {currentSchedule && (
-        <ScheduleEditorDialog
-          open={scheduleEditorOpen}
-          onOpenChange={setScheduleEditorOpen}
-          config={currentSchedule}
-          roleSettings={pickValidRoleSettingValues(values)}
-          submitting={updateTaskConfigMutation.isPending}
-          onSave={handleSaveScheduleConfig}
-        />
-      )}
     </div>
   );
 }

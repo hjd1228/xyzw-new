@@ -75,12 +75,16 @@ async function majorEvent(ctx: Inspect): Promise<Plan> {
       continue;
     const key = "war:rank:reward:" + date;
     if (uint.parse(stats[key] ?? 0) > 0) continue;
+    const rawEvents = z
+      .record(z.string(), z.unknown())
+      .parse(await ctx.read("legionwar_getmajoreventslist", { date }));
+    if (Object.keys(rawEvents).length === 0) continue;
     const data = z
       .object({
         warType: id,
         legionRankList: z.array(z.object({})).min(1).max(1000),
       })
-      .parse(await ctx.read("legionwar_getmajoreventslist", { date }));
+      .parse(rawEvents);
     check(data.warType === (replacements[0]?.seasonLegionWarType ?? 2));
     return {
       reason: "领取已结束且有排名的大事件礼包 " + date,

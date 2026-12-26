@@ -282,13 +282,11 @@ export function ArenaHeroAndToolbar({
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
           <span>
             {overview
-              ? `最近更新：${new Date(overview.checkedAt).toLocaleString("zh-CN", { hour12: false })}`
-              : "点击「刷新数据」同步当前排名、目标与对战记录（不会自动连服）。"}
+              ? `更新于 ${new Date(overview.checkedAt).toLocaleString("zh-CN", { hour12: false })}`
+              : "未同步"}
           </span>
           {apiMode === "compat" && (
-            <span className="text-[var(--status-warn)]">
-              当前为兼容模式（切阵自动恢复与胜率优先选敌待后端接口上线）
-            </span>
+            <span className="text-[var(--status-warn)]">兼容模式</span>
           )}
         </div>
       </div>

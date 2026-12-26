@@ -14,8 +14,8 @@ import { currentLevel, jadeLevels, upgrade } from "./upgrade.js";
 const gacha = z.object({
   roleGacha: z.object({
     roleId: numericId,
-    stageGachaCnt: uint,
-    claimedStageIdMap: flags,
+    stageGachaCnt: uint.default(0),
+    claimedStageIdMap: flags.default({}),
   }),
 });
 async function gachaState(ctx: Inspect) {

@@ -347,11 +347,17 @@ test("skin reserves include the new maximum and respect both daily and event cap
     "event.skinKeepTimes": "10",
     "event.skinFormation": "1",
   });
-  const state = {
+  const state: {
+    actId: number;
+    todayUseTickCnt: number;
+    useTickCnt: number;
+    levelRewardMap: Record<string, number> | null;
+    towerData: { 4: { fighting: boolean } };
+  } = {
     actId: 2612111,
     todayUseTickCnt: 1,
     useTickCnt: 5,
-    levelRewardMap: {},
+    levelRewardMap: null,
     towerData: { 4: { fighting: false } },
   };
   const calls: string[] = [];

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { commands } from "@xyzw/protocol";
-import { fillMonthly, monthlyPeriod } from "./monthly.js";
+import { fillMonthly, monthlyPeriod, monthlyStatus } from "./monthly.js";
 import type { Send } from "./actions.js";
 
 function setup() {
@@ -229,4 +229,18 @@ test("a bad battle version, empty area or ambiguous first target cannot spend a 
     assert.equal(state.active, 2);
     assert.equal(calls.includes("fight_startareaarena"), false);
   }
+});
+
+test("monthlyStatus defaults omitted myArenaInfo.num to zero", async () => {
+  const send: Send = async (command) => {
+    assert.equal(command, "activity_get");
+    return {
+      activity: {
+        myMonthInfo: { 2: { num: 3, rounds: 1 } },
+        myArenaInfo: { rounds: 1, openTime: 1796054400 },
+      },
+    };
+  };
+  const status = await monthlyStatus(send);
+  assert.deepEqual(status.progress, { fish: 3, arena: 0 });
 });

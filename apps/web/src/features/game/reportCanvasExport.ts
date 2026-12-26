@@ -178,14 +178,59 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function formatExportKd(
+  kills: number,
+  deaths: number | undefined,
+  ratio: number | null | undefined,
+): string {
+  if (typeof ratio === "number" && Number.isFinite(ratio)) {
+    return ratio.toFixed(2);
+  }
+  if (typeof deaths === "number" && Number.isFinite(deaths) && deaths > 0) {
+    return (kills / deaths).toFixed(2);
+  }
+  return "—";
+}
+
+async function loadAvatarImages(
+  members: WarReportDetail["own"]["members"],
+): Promise<Map<string, HTMLImageElement>> {
+  const map = new Map<string, HTMLImageElement>();
+  const urls = Array.from(
+    new Set(members.map((m) => m.avatarUrl).filter((u): u is string => Boolean(u))),
+  );
+  await Promise.all(
+    urls.map(
+      (url) =>
+        new Promise<void>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.referrerPolicy = "no-referrer";
+          const timer = window.setTimeout(resolve, 2500);
+          img.onload = () => {
+            window.clearTimeout(timer);
+            map.set(url, img);
+            resolve();
+          };
+          img.onerror = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          img.src = url;
+        }),
+    ),
+  );
+  return map;
+}
+
 /**
  * Render and download a clean PNG report image (landscape or portrait) for a
  * Salt War or Peach Garden standings report using native HTML5 Canvas.
  */
-export function exportWarReportPng(
+export async function exportWarReportPng(
   report: WarReportDetail,
   layout: "landscape" | "portrait"
-): void {
+): Promise<void> {
   const scale = 2;
   const padding = 32;
   const headerH = 88;
@@ -195,11 +240,14 @@ export function exportWarReportPng(
   const titleLabel = report.mode === "peach" ? "蟠桃园战报" : "盐场军团战报";
 
   const ownMembers = [...report.own.members].sort((a, b) => b.kills - a.kills);
-  const oppMembers = report.opponent
-    ? [...report.opponent.members].sort((a, b) => b.kills - a.kills)
-    : [];
+  const showOpponent = report.mode !== "club_war" && Boolean(report.opponent);
+  const oppMembers =
+    showOpponent && report.opponent
+      ? [...report.opponent.members].sort((a, b) => b.kills - a.kills)
+      : [];
+  const avatarImages = await loadAvatarImages([...ownMembers, ...oppMembers]);
 
-  const isLandscape = layout === "landscape" && Boolean(report.opponent);
+  const isLandscape = layout === "landscape" && showOpponent;
   const width = isLandscape ? 1280 : 760;
 
   let height: number;
@@ -216,7 +264,7 @@ export function exportWarReportPng(
   } else {
     const ownBlock =
       summaryH + 16 + tableHeaderH + Math.max(ownMembers.length, 1) * rowH + 24;
-    const oppBlock = report.opponent
+    const oppBlock = showOpponent
       ? summaryH + 16 + tableHeaderH + Math.max(oppMembers.length, 1) * rowH + 24
       : 0;
     height = padding * 2 + headerH + ownBlock + oppBlock + 32;
@@ -241,7 +289,9 @@ export function exportWarReportPng(
 
   ctx.fillStyle = "#94A3B8";
   ctx.font = "400 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-  const vsLine = `${report.own.name ?? "本方俱乐部"} vs ${report.opponent?.name ?? "无对手明细"}   ·   更新于 ${new Date(report.updatedAt).toLocaleString("zh-CN")}`;
+  const vsLine = showOpponent && report.opponent
+    ? `${report.own.name ?? "本方俱乐部"} vs ${report.opponent.name ?? "对手俱乐部"}   ·   更新于 ${new Date(report.updatedAt).toLocaleString("zh-CN")}`
+    : `${report.own.name ?? "本方俱乐部"}   ·   更新于 ${new Date(report.updatedAt).toLocaleString("zh-CN")}`;
   ctx.fillText(vsLine, padding, padding + 56);
 
   const drawSideBlock = (
@@ -279,9 +329,11 @@ export function exportWarReportPng(
     ctx.fillText(`参战 ${side.memberCount} 人`, x + blockW - 16, y + 24);
     ctx.textAlign = "left";
 
+    const sideKd = formatExportKd(side.kills, side.deaths, side.killDeathRatio);
     const metrics = [
       `击杀 ${side.kills}`,
       side.deaths !== undefined ? `阵亡 ${side.deaths}` : null,
+      sideKd !== "—" ? `K/D ${sideKd}` : null,
       side.buildings !== undefined ? `攻城 ${side.buildings}` : null,
       side.revives !== undefined ? `复活 ${side.revives}` : null,
     ].filter((m): m is string => Boolean(m));
@@ -301,16 +353,18 @@ export function exportWarReportPng(
     // Table header
     ctx.fillStyle = "#94A3B8";
     ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-    const colKills = x + blockW - 220;
-    const colDeaths = x + blockW - 160;
-    const colBuild = x + blockW - 100;
-    const colRevive = x + blockW - 44;
+    const colKills = x + blockW - 252;
+    const colDeaths = x + blockW - 200;
+    const colKd = x + blockW - 144;
+    const colBuild = x + blockW - 88;
+    const colRevive = x + blockW - 36;
 
     ctx.fillText("#", x + 14, tableY + 22);
-    ctx.fillText("成员", x + 44, tableY + 22);
+    ctx.fillText("成员", x + 66, tableY + 22);
     ctx.textAlign = "right";
     ctx.fillText("击杀", colKills, tableY + 22);
     ctx.fillText("阵亡", colDeaths, tableY + 22);
+    ctx.fillText("K/D", colKd, tableY + 22);
     ctx.fillText("攻城", colBuild, tableY + 22);
     ctx.fillText("复活", colRevive, tableY + 22);
     ctx.textAlign = "left";
@@ -332,14 +386,33 @@ export function exportWarReportPng(
       ctx.font = "500 12px ui-monospace, SFMono-Regular, monospace";
       ctx.fillText(String(idx + 1), x + 14, ry + 20);
 
+      // Circular avatar (real game avatar image if CORS-loadable, else initial badge)
+      const displayName = m.name ?? m.id ?? `成员 ${idx + 1}`;
+      const avatarX = x + 48;
+      const avatarY = ry + rowH / 2;
+      const loadedImg = m.avatarUrl ? avatarImages.get(m.avatarUrl) : undefined;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(avatarX, avatarY, 10, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      if (loadedImg) {
+        ctx.drawImage(loadedImg, avatarX - 10, avatarY - 10, 20, 20);
+      } else {
+        ctx.fillStyle = accent === "#38BDF8" ? "rgba(56,189,248,0.22)" : "rgba(251,146,60,0.22)";
+        ctx.fillRect(avatarX - 10, avatarY - 10, 20, 20);
+        ctx.fillStyle = accent;
+        ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(displayName.slice(0, 1), avatarX, avatarY + 3.5);
+        ctx.textAlign = "left";
+      }
+      ctx.restore();
+
       ctx.fillStyle = "#F1F5F9";
       ctx.font = "500 13px -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif";
-      const nameMaxW = Math.max(100, colKills - (x + 44) - 48);
-      ctx.fillText(
-        truncateText(ctx, m.name ?? m.id ?? `成员 ${idx + 1}`, nameMaxW),
-        x + 44,
-        ry + 20
-      );
+      const nameMaxW = Math.max(96, colKills - (x + 66) - 42);
+      ctx.fillText(truncateText(ctx, displayName, nameMaxW), x + 66, ry + 20);
 
       ctx.textAlign = "right";
       ctx.font = "600 12px ui-monospace, SFMono-Regular, monospace";
@@ -347,6 +420,9 @@ export function exportWarReportPng(
       ctx.fillText(String(m.kills), colKills, ry + 20);
       ctx.fillStyle = "#CBD5E1";
       ctx.fillText(m.deaths !== undefined ? String(m.deaths) : "—", colDeaths, ry + 20);
+      ctx.fillStyle = "#38BDF8";
+      ctx.fillText(formatExportKd(m.kills, m.deaths, m.killDeathRatio), colKd, ry + 20);
+      ctx.fillStyle = "#CBD5E1";
       ctx.fillText(m.buildings !== undefined ? String(m.buildings) : "—", colBuild, ry + 20);
       ctx.fillText(m.revives !== undefined ? String(m.revives) : "—", colRevive, ry + 20);
       ctx.textAlign = "left";
@@ -355,7 +431,7 @@ export function exportWarReportPng(
     return tableY + tableH;
   };
 
-  if (isLandscape && report.opponent) {
+  if (isLandscape && showOpponent && report.opponent) {
     const gap = 24;
     const colW = (width - padding * 2 - gap) / 2;
     drawSideBlock(
@@ -387,7 +463,7 @@ export function exportWarReportPng(
       report.own,
       ownMembers
     );
-    if (report.opponent) {
+    if (showOpponent && report.opponent) {
       drawSideBlock(
         padding,
         nextY + 24,

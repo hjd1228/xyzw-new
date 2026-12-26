@@ -47,8 +47,8 @@ export const AUTOMATION_CHECK_STATUS_META: Readonly<
 > = {
   ready: { label: "本次条件满足", tone: "ok" },
   disabled: { label: "开关未开", tone: "neutral" },
-  needs_approval: { label: "待逐角色授权", tone: "warn" },
-  over_limit: { label: "超出授权额度", tone: "danger" },
+  needs_approval: { label: "军团目标待核对", tone: "warn" },
+  over_limit: { label: "超出设定上限", tone: "danger" },
   unavailable: { label: "条件未满足", tone: "neutral" },
   incomplete: { label: "缺少可靠依据", tone: "warn" },
   attempted: { label: "本周期已尝试", tone: "accent" },
@@ -76,7 +76,7 @@ export const TORCH_OPTIONS = [
 ] as const;
 
 export const PUSH_TORCH_ENTRY_SUMMARY =
-  "推图卡槽默认关闭，启用后按已核实的对手匹配；推图自动火把（B2）默认关闭，需按角色在设置页逐角色授权后生效（跨类型每日上限 1 次）。「通用阵容设置」中的默认阵容仅用于阵容检查调度模块，点击跳转不会启动推图、切换卡槽或消耗资源。切换失败、等待期间配置或阵容变化、断线及主动停止均请手动核对当前卡槽。";
+  "推图卡槽默认关闭，启用后按已核实的对手匹配；推图自动火把（B2）默认关闭，在设置页配置火把类型后生效（跨类型每日上限 1 次，改普通设置不失效）。「通用阵容设置」中的默认阵容仅用于阵容检查调度模块，点击跳转不会启动推图、切换卡槽或消耗资源。切换失败、等待期间配置或阵容变化、断线及主动停止均请手动核对当前卡槽。";
 
 export type TorchApprovalDisplayState =
   | { kind: "loading"; badgeLabel: string; tone: "neutral" }

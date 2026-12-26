@@ -404,7 +404,7 @@ test("an expired write and generic disconnect are never repeated or treated as r
   assert.equal(state.calls.filter((c) => c === "item_openbox").length, 1);
 });
 
-test("successful rotation invalidates even unsaved approval forms without changing the settings version", async (t) => {
+test("successful rotation preserves unsaved parameter forms and settings version for the same identity", async (t) => {
   const { read, a, id } = await setup(t);
   const path = "/roles/" + id + "/settings/automation";
   const get = async () =>
@@ -421,18 +421,12 @@ test("successful rotation invalidates even unsaved approval forms without changi
   const updated = await get();
   assert.equal(updated.gameRoleId, first.gameRoleId);
   assert.equal(updated.settingsUpdatedAt, first.settingsUpdatedAt);
-  assert.ok(updated.updatedAt > first.updatedAt);
-  await a.call(path, 409, form, "PUT");
-  assert.deepEqual((await get()).options, {});
-  await a.call(
-    path,
-    200,
-    { ...form, expectedUpdatedAt: updated.updatedAt },
-    "PUT",
-  );
+  assert.equal(updated.updatedAt, first.updatedAt);
+  await a.call(path, 200, form, "PUT");
+  assert.deepEqual((await get()).options, form.options);
 });
 
-test("the same approved identity retains its resource baseline and loses old grants on renewal", async (t) => {
+test("the same role identity retains its resource baseline and saved options on renewal", async (t) => {
   const { read, a, id, db } = await setup(t);
   const path = "/roles/" + id + "/settings/automation";
   const get = async () =>
@@ -456,8 +450,8 @@ test("the same approved identity retains its resource baseline and loses old gra
   const resources = c.ResourcesSchema.parse(await read());
   assert.equal(resources.items.find((i) => i.key === "diamond")?.delta, -8);
   const changed = await get();
-  assert.ok(changed.updatedAt > saved.updatedAt);
-  assert.deepEqual(changed.options, {});
+  assert.equal(changed.updatedAt, saved.updatedAt);
+  assert.deepEqual(changed.options, saved.options);
   assert.deepEqual(changed.grants, []);
 });
 

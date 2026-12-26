@@ -492,7 +492,8 @@ test("B4 workbench panels and quick modals mount cleanly without misnomer 全服
     React.createElement(WeirdTowerContent, { role: roleA, onClose: () => {} }),
     client
   );
-  assert.ok(quickTowerHtml.includes("查询当前层数"));
+  assert.ok(quickTowerHtml.includes("俱乐部统计"));
+  assert.ok(quickTowerHtml.includes("个人操作"));
   assert.ok(quickTowerHtml.includes("本俱乐部怪异塔推进榜"));
 });
 

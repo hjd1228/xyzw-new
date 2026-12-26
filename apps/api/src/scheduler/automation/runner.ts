@@ -137,12 +137,12 @@ async function inspect(
   if (expense && expense.amount > expense.balance)
     return result("unavailable", "可用余额不足");
   if (AutomationApprovalKeySchema.safeParse(key).success) {
-    if (!grant || ("legionId" in grant && grant.legionId !== offer.legionId))
-      return result("needs_approval", "请对当前角色、目标和额度单独确认");
-    if ("maxCost" in grant) {
+    if (grant && "legionId" in grant && grant.legionId !== offer.legionId)
+      return result("needs_approval", "当前目标军团与已设置军团不一致");
+    if (grant && "maxCost" in grant) {
       if (!expense) return result("incomplete", "缺少可核对的消耗数量");
       if (expense.amount > grant.maxCost)
-        return result("over_limit", "预计消耗超过已确认的单次上限");
+        return result("over_limit", "预计消耗超过已设置的单次上限");
     }
   } else if (expense) return result("incomplete", "免费动作出现消耗，已停止");
   return result("ready", offer.reason);
@@ -207,10 +207,7 @@ export async function runAutomation(
     .filter((k) => automationModule(k) === module && state.values[k])
     .sort((a, b) => priority(a) - priority(b));
   if (!active.length) return;
-  if (
-    !state.approval.gameRoleId &&
-    active.some((k) => !AutomationApprovalKeySchema.safeParse(k).success)
-  ) {
+  if (!state.approval.gameRoleId) {
     await send("role_getroleinfo");
     const next = readAutomation(db, role);
     if (
@@ -235,13 +232,6 @@ export async function runAutomation(
   for (const key of active) {
     if (key === "daily.recruitBuyIfShort" && welfareUnknown) {
       log("招募福利未能核实，本轮不补购招募令", "warn");
-      continue;
-    }
-    if (
-      AutomationApprovalKeySchema.safeParse(key).success &&
-      !approval.grants.some((g) => g.key === key)
-    ) {
-      log(key + " 尚未对本角色确认，已跳过", "warn");
       continue;
     }
     for (let step = 0; step < 10; step++) {

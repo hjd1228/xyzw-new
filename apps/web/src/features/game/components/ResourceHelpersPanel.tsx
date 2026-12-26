@@ -28,11 +28,8 @@ import {
   type ActionResponse,
   type ResourceAction,
 } from "@/features/game/api";
-import {
-  ResourceBatchCard,
-  ResourceBatchReceiptsSlot,
-  useResourceBatchController,
-} from "@/features/game/components/ResourceBatchCard";
+import { ResourceBatchCard, ResourceBatchReceiptsSlot, useResourceBatchController } from "@/features/game/components/ResourceBatchCard";
+import { ChestPointsPlannerCard } from "@/features/game/components/resources/ChestPointsPlannerCard";
 import { isResourceBatchStartLocked } from "@/features/game/resourceBatches";
 import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
 import { useTriggerTaskRunMutation } from "@/features/task-control/api";
@@ -491,7 +488,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
       />
 
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
-
+      <ChestPointsPlannerCard roleId={role.id} resourceMap={resourceMap} hasSyncedResources={Boolean(effectiveResources)} disabled={batchStartLocked} onRefreshInventory={handleRefreshInventory} />
       <div ref={batchCardRef}>
         <ResourceBatchCard
           roleId={role.id}

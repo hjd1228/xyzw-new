@@ -65,7 +65,6 @@ import {
   formatResourceUnknownLabel,
   formatSignedResourceDelta,
   getResourceSourceMeta,
-  RESOURCE_VERIFICATION_NOTE,
   type FormattedResourceNumber,
   type ResourceSourceBadgeMeta,
 } from "@/features/tokens/resourceRefreshDiff";
@@ -171,19 +170,9 @@ function ResourceItemRow({
               label={item.label}
               className="font-semibold text-[var(--ink-primary)]"
             />
-          ) : item.hasSynced ? (
-            <span
-              className={`font-mono text-[12px] font-semibold ${
-                item.sourceMeta?.source === "conflict"
-                  ? "text-[var(--status-danger)]"
-                  : "text-[var(--status-warn)]"
-              }`}
-            >
-              {item.unknownLabel ?? "未知"}
-            </span>
           ) : (
             <span className="font-mono font-semibold text-[var(--ink-primary)] tabular-nums">
-              —
+              0
             </span>
           )}
           {item.refreshDelta && (
@@ -777,15 +766,15 @@ export function RoleOverviewCard({
           >
             <Coins className="h-4 w-4 text-[var(--accent-primary)]" />
             <span>资源概览</span>
-            <span className="text-[11px] font-normal text-[var(--ink-muted)] tabular-nums">
-              {effectiveResources
-                ? `上次更新 ${new Date(effectiveResources.sampledAt).toLocaleString()}${
-                    formatResourceSampleId(effectiveResources.sampleId)
-                      ? ` · 采样 #${formatResourceSampleId(effectiveResources.sampleId)}`
-                      : ""
-                  }`
-                : "展开自动刷新"}
-            </span>
+            {effectiveResources && (
+              <span className="text-[11px] font-normal text-[var(--ink-muted)] tabular-nums">
+                {`上次更新 ${new Date(effectiveResources.sampledAt).toLocaleString()}${
+                  formatResourceSampleId(effectiveResources.sampleId)
+                    ? ` · 采样 #${formatResourceSampleId(effectiveResources.sampleId)}`
+                    : ""
+                }`}
+              </span>
+            )}
           </button>
           <div className="flex items-center gap-1.5">
             {resourcesOpen && (
@@ -881,12 +870,6 @@ export function RoleOverviewCard({
                 ))}
               </div>
             </div>
-
-            {effectiveResources && (
-              <p className="text-[10px] leading-relaxed text-[var(--ink-muted)]">
-                {RESOURCE_VERIFICATION_NOTE}
-              </p>
-            )}
 
             {logsOpen && (
               <div className="border-t border-[var(--border-subtle)] pt-3">

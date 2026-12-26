@@ -8,10 +8,13 @@ const list = z.object({
   activity: z.array(z.object({ type: counter }).loose()).max(500),
   myTotalInfo: z.record(z.string(), z.unknown()).optional(),
 });
+const activityTime = z
+  .union([counter, z.date().transform((d) => d.getTime())])
+  .refine((n) => Number.isSafeInteger(n) && n >= 0);
 const event = z.object({
   id: counter.positive(),
-  openTime: counter,
-  endTime: counter,
+  openTime: activityTime,
+  endTime: activityTime,
   data: z.object({
     rounds: counter.positive(),
     rewards: z

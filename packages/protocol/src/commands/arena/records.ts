@@ -60,8 +60,16 @@ const wire = z.object({
   targetId: arenaId.nullish(),
   roleId: arenaId.nullish(),
   oppositeName: arenaName,
+  name: arenaName,
+  roleName: arenaName,
   oppositeHead: arenaImage,
   oppositeHeadImg: arenaImage,
+  oppositeHeadUrl: arenaImage,
+  oppositeAvatar: arenaImage,
+  headImg: arenaImage,
+  headUrl: arenaImage,
+  avatarUrl: arenaImage,
+  avatar: arenaImage,
   scoreDelta: signed.nullish(),
   pointDelta: signed.nullish(),
   scoreChange: signed.nullish(),
@@ -157,12 +165,31 @@ function opponentOf(row: Wire, selfId: string | null) {
     opponentRoleId,
     isWin,
     opponentName:
-      row.oppositeName ?? opponent?.name ?? opponent?.roleName ?? null,
+      row.oppositeName ??
+      opponent?.name ??
+      opponent?.roleName ??
+      opponent?.roleInfo?.name ??
+      opponent?.roleInfo?.roleName ??
+      row.name ??
+      row.roleName ??
+      null,
     oppositeHead:
       row.oppositeHead ??
       row.oppositeHeadImg ??
+      row.oppositeHeadUrl ??
+      row.oppositeAvatar ??
       opponent?.headImg ??
+      opponent?.headUrl ??
       opponent?.avatarUrl ??
+      opponent?.avatar ??
+      opponent?.roleInfo?.headImg ??
+      opponent?.roleInfo?.headUrl ??
+      opponent?.roleInfo?.avatarUrl ??
+      opponent?.roleInfo?.avatar ??
+      row.headImg ??
+      row.headUrl ??
+      row.avatarUrl ??
+      row.avatar ??
       null,
     detectedLineupType: opponent
       ? arenaFormation(opponent, opponentRoleId).lineupType
@@ -219,6 +246,7 @@ function parseRecord(value: unknown, selfId: string | null) {
 
 export function parseArenaRecords(data: unknown, selfId: string | null) {
   const body = arenaBody(data);
+  if (Object.keys(body).length === 0) return [];
   const field = arenaList(body, [
     "list",
     "records",

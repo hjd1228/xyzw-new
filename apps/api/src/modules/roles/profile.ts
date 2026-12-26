@@ -19,13 +19,19 @@ export function saveRoleProfile(
   data: unknown,
   options: { skipDailySnapshot?: boolean } = {},
 ) {
-  const mismatch = () =>
-    new ApiError(502, "PROTOCOL_ERROR", "游戏角色身份不一致，已停止本次操作");
+  const mismatch = (detail?: string) =>
+    new ApiError(
+      502,
+      "PROTOCOL_ERROR",
+      detail
+        ? `游戏角色身份不一致（${detail}），已停止本次操作`
+        : "游戏角色身份不一致，已停止本次操作",
+    );
   let id: string | undefined;
   try {
     id = readProfileRoleId(data);
   } catch {
-    throw mismatch();
+    throw mismatch("角色 ID 字段解析失败");
   }
   const avatarUrl = readAvatarUrl(data);
   const profile = z
@@ -54,12 +60,11 @@ export function saveRoleProfile(
     .leftJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
     .where(filter)
     .get();
-  if (
-    !known ||
-    (id && known.gameRoleId && known.gameRoleId !== id) ||
-    (id && known.scannedGameRoleId && known.scannedGameRoleId !== id)
-  )
-    throw mismatch();
+  if (!known) throw mismatch("角色记录或凭据已变化");
+  if (id && known.gameRoleId && known.gameRoleId !== id)
+    throw mismatch(`角色 ID 不一致：本地 ${known.gameRoleId}，回包 ${id}`);
+  if (id && known.scannedGameRoleId && known.scannedGameRoleId !== id)
+    throw mismatch(`扫码角色 ID 不一致：本地 ${known.scannedGameRoleId}，回包 ${id}`);
   if (known.scannedServerId !== null) {
     try {
       const verifiedRoleId = Boolean(
@@ -67,7 +72,11 @@ export function saveRoleProfile(
       );
       checkProfileServer(data, known.scannedServerId, verifiedRoleId);
     } catch {
-      throw mismatch();
+      const r = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+      const roleObj = r.role && typeof r.role === "object" ? (r.role as Record<string, unknown>) : {};
+      const rawServer = roleObj.serverId ?? roleObj.server_id ?? roleObj.serverid ?? r.serverId ?? r.server_id;
+      const shown = typeof rawServer === "number" || typeof rawServer === "string" || typeof rawServer === "bigint" ? String(rawServer) : "无";
+      throw mismatch(`区服不一致：本地 ${known.scannedServerId}，回包 ${shown}`);
     }
   }
   if (id || avatarUrl || power !== undefined)

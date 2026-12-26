@@ -197,7 +197,8 @@ export function checkProfileServer(
     if (
       hasVerifiedRoleId &&
       actual !== null &&
-      Math.floor(actual / 1_000_000) === expectedSlot
+      (Math.floor(actual / 1_000_000) === expectedSlot ||
+        (expectedSlot > 0 && Math.floor(actual / 1_000_000) === 0))
     )
       continue;
     throw new GameResponseError("fields");

@@ -192,7 +192,7 @@ export function ArenaPreferencesSection({
               <input
                 type="text"
                 disabled={disabled}
-                placeholder="逗号分隔，如 10023, 10045"
+                placeholder="如 10023, 10045"
                 value={avoidRoleText}
                 onChange={(e) => setAvoidRoleText(e.target.value)}
                 onBlur={() =>
@@ -330,7 +330,7 @@ export function ArenaPreferencesSection({
               <input
                 type="text"
                 disabled={disabled}
-                placeholder="纯数字 ID（优先）"
+                placeholder="数字 ID"
                 value={manualRoleId}
                 onChange={(e) => onManualRoleIdChange(e.target.value)}
                 className={`${controlClass} font-mono`}
@@ -344,7 +344,7 @@ export function ArenaPreferencesSection({
               <input
                 type="text"
                 disabled={disabled}
-                placeholder="无 ID 时按昵称匹配"
+                placeholder="昵称"
                 value={manualName}
                 onChange={(e) => onManualNameChange(e.target.value)}
                 className={controlClass}
@@ -408,9 +408,7 @@ export function ArenaPreferencesSection({
               ))}
             </div>
           ) : (
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              暂无手动分类。可在下方「排行榜」行尾一键点击标记流派，自动覆盖系统识别结果。
-            </p>
+            <p className="text-[11px] text-[var(--ink-muted)]">暂无手动分类</p>
           )}
         </div>
       </details>

@@ -23,11 +23,12 @@ export function enabled(values: RoleSettingValues, key: AutomationKey) {
   return values[key] && (!parent || values[parent] === true);
 }
 
-// Bind a consent to the actual credential, not just a user-editable role name.
-// The digest is server-only and is never used as a game credential.
+// Bind saved task parameters to the role identity (not the rotating token
+// ciphertext) so rebinding to a different role/server resets them while
+// normal setting changes and token renewals preserve them.
 function scope(role: Role, id: string | null) {
   return createHash("sha256")
-    .update(JSON.stringify([role.id, role.server, id, role.encrypted]))
+    .update(JSON.stringify([role.id, role.server, id]))
     .digest("hex");
 }
 export function readAutomation(db: Db, owner: Pick<Role, "id" | "userId">) {
@@ -56,11 +57,7 @@ export function readAutomation(db: Db, owner: Pick<Role, "id" | "userId">) {
       : (numericId.safeParse(scanned ?? role.gameRoleId).data ?? null);
   const settings = readSettings(db, role);
   const binding = scope(role, gameRoleId);
-  const valid =
-    !!stored &&
-    !!gameRoleId &&
-    stored.scope === binding &&
-    stored.settingsUpdatedAt === settings.updatedAt;
+  const valid = !!stored && !!gameRoleId && stored.scope === binding;
   const approval = AutomationApprovalSchema.parse({
     roleId: role.id,
     gameRoleId,
@@ -99,17 +96,15 @@ export function saveAutomation(
 ): AutomationApproval {
   return db.transaction(
     () => {
-      const { approval, values, binding } = readAutomation(db, role);
+      const { approval, binding } = readAutomation(db, role);
       if (
         request.expectedGameRoleId !== approval.gameRoleId ||
-        request.expectedUpdatedAt !== approval.updatedAt ||
-        request.expectedSettingsUpdatedAt !== approval.settingsUpdatedAt ||
-        request.grants.some((g) => !enabled(values, g.key))
+        request.expectedUpdatedAt !== approval.updatedAt
       )
         throw new ApiError(
           409,
           "CONFLICT",
-          "角色身份、开关或授权已变化，请重新核对",
+          "角色身份或任务参数版本已变化，请重新加载后保存",
           [approval],
         );
       const updatedAt = iso(

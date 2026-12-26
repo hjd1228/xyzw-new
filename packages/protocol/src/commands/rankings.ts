@@ -53,7 +53,15 @@ const ranked = identity.extend({
   score,
 });
 const redCount = uint.nullish().catch(undefined);
-const player = ranked.extend({ roleId: id, red: redCount });
+const player = ranked.extend({
+  roleId: id,
+  red: redCount,
+  headImg: z.string().max(1024).nullish(),
+  headUrl: z.string().max(1024).nullish(),
+  avatar: z.string().max(1024).nullish(),
+  avatarUrl: z.string().max(1024).nullish(),
+  roleInfo: z.object({ headImg: z.string().max(1024).nullish() }).nullish(),
+});
 const club = ranked.extend({
   id: id.optional(),
   legionId: id.optional(),
@@ -92,7 +100,7 @@ export function parsePlayerRanking(data: unknown, board: "server" | "peak") {
   if (board === "peak" && body.rankType !== undefined && body.rankType !== 1)
     throw new Error("Unexpected arena rank type");
   return sorted(
-    body.list.map(({ roleId, name, serverId, power, rank, score, red }) => ({
+    body.list.map(({ roleId, name, serverId, power, rank, score, red, headImg, headUrl, avatar, avatarUrl, roleInfo }) => ({
       playerId: roleId,
       name,
       serverId: serverId ?? null,
@@ -100,6 +108,7 @@ export function parsePlayerRanking(data: unknown, board: "server" | "peak") {
       rank,
       score,
       redQuench: red ?? null,
+      avatarUrl: headImg ?? headUrl ?? avatarUrl ?? avatar ?? roleInfo?.headImg ?? null,
     })),
     (r) => r.playerId,
   );
@@ -151,7 +160,26 @@ const member = identity.extend({
   roleId: id.optional(),
   id: id.optional(),
   roleName: name,
-  custom: z.object({ name, power }).nullish(),
+  realServerId: id.nullish(),
+  areaId: id.nullish(),
+  headImg: z.string().max(1024).nullish(),
+  headUrl: z.string().max(1024).nullish(),
+  avatar: z.string().max(1024).nullish(),
+  avatarUrl: z.string().max(1024).nullish(),
+  roleInfo: z
+    .object({
+      headImg: z.string().max(1024).nullish(),
+      serverId: id.nullish(),
+    })
+    .nullish(),
+  custom: z
+    .object({
+      name,
+      power,
+      headImg: z.string().max(1024).nullish(),
+      serverId: id.nullish(),
+    })
+    .nullish(),
 });
 const roster = z.object({
   id: id.optional(),
@@ -196,7 +224,21 @@ export function parseClubRoster(data: unknown) {
       playerId,
       name: m.name ?? m.roleName ?? m.custom?.name ?? null,
       power: m.power ?? m.custom?.power ?? null,
-      serverId: m.serverId ?? null,
+      serverId:
+        m.serverId ??
+        m.custom?.serverId ??
+        m.roleInfo?.serverId ??
+        m.realServerId ??
+        m.areaId ??
+        null,
+      avatarUrl:
+        m.headImg ??
+        m.headUrl ??
+        m.avatarUrl ??
+        m.avatar ??
+        m.roleInfo?.headImg ??
+        m.custom?.headImg ??
+        null,
     };
   });
   return { clubId, clubName: group.name, items };
@@ -205,17 +247,22 @@ export function parseTowerRanking(
   group: ReturnType<typeof parseClubRoster>,
   data: unknown,
 ) {
+  const rawObj = z.record(z.string(), z.unknown()).parse(data);
+  const empty = Object.keys(rawObj).length === 0;
   const { memberScores, legionId } = z
     .object({
       legionId: id.optional(),
       memberScores: z
         .record(key, uint)
-        .refine((v) => Object.keys(v).length <= 500),
+        .refine((v) => Object.keys(v).length <= 500)
+        .optional(),
     })
-    .parse(data);
+    .parse(rawObj);
+  if (!empty && memberScores === undefined)
+    throw new Error("Missing tower memberScores");
   if (legionId && legionId !== group.clubId)
     throw new Error("Tower scores for another club");
-  const remaining = new Map(Object.entries(memberScores));
+  const remaining = new Map(Object.entries(memberScores ?? {}));
   const items = group.items.map((m) => {
     const towerId = remaining.get(m.playerId);
     remaining.delete(m.playerId);

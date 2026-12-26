@@ -7,9 +7,13 @@ export class GameFailure extends Error {
   }
 }
 export function commandFailure(reason?: string) {
+  if (
+    reason === "游戏服务拒绝请求" ||
+    reason?.startsWith("游戏服务拒绝请求（")
+  ) {
+    return new GameFailure(reason, true);
+  }
   switch (reason) {
-    case "游戏服务拒绝请求":
-      return new GameFailure(reason, true);
     case "指令超时":
     case "游戏回包解析失败":
       return new GameFailure(reason);

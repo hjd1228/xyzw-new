@@ -52,6 +52,15 @@ test("arena phase order and role statistics preserve score zero, null and unrank
     rank: null,
     score: null,
   });
+  assert.deepEqual(parseArenaArea({}), { rank: null, score: null });
+  assert.deepEqual(parseArenaArea({ areaArena: null }), {
+    rank: null,
+    score: null,
+  });
+  assert.deepEqual(parseArenaArea({ areaArena: {} }), {
+    rank: null,
+    score: null,
+  });
   assert.deepEqual(
     parseArenaArea({
       areaArena: {
@@ -115,6 +124,23 @@ test("arena list projections are ordered, bounded, unique and lossless for displ
     heroIds: [107, 116, 118],
     headImg: "https://cdn.example.org/a",
   });
+  assert.deepEqual(parseArenaRanking({}, 0), {
+    list: [],
+    self: { roleId: null, rank: null, score: null },
+  });
+  const liveMyRank = parseArenaRanking(
+    {
+      list: [{ roleId: 331127910, rank: 1, score: 1644.32, power: 1000 }],
+      myRank: { roleId: 337016382, rank: 16, score: 1281.32, power: 500 },
+      total: 200,
+    },
+    0,
+  );
+  assert.deepEqual(liveMyRank.self, {
+    roleId: "337016382",
+    rank: 16,
+    score: 1281,
+  });
   assert.throws(() => parseArenaRanking(data, 1));
   assert.throws(() => parseArenaRanking({ list: [player, player] }, 0));
   assert.throws(() => parseArenaTargets({ target: player }));
@@ -146,6 +172,7 @@ test("arena team details keep the expected identity and only project allowed fie
     },
   };
   assert.deepEqual(parseArenaTeam(team, "12"), {
+    name: null,
     heroIds: [107, 108],
     lineupType: "吕布华佗",
     headImg: "https://img.example.org/a",

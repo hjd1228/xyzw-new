@@ -11,6 +11,8 @@ import { Tabs } from "@/components/ui/Tabs";
 import { fetchPeachLineup } from "@/features/game/api";
 import { exportWarReportPng } from "@/features/game/reportCanvasExport";
 import { PeachDuelSeries } from "./DuelSeriesControls";
+import { WarMemberAvatar } from "./war/WarMemberAvatar";
+import { WarTopRankComparisonPanel } from "./war/WarTopRankComparisonPanel";
 import {
   ALLIANCE_BADGE_CLASS,
   createEmptyPeachLineupState,
@@ -302,14 +304,13 @@ function MemberTable({
                       {idx + 1}
                     </td>
                     <td className="px-3 py-2 font-sans">
-                      <div className="font-medium text-[var(--ink-primary)]">
-                        {m.name ?? m.id ?? `成员 ${idx + 1}`}
-                      </div>
-                      {m.name && m.id && (
-                        <div className="font-mono text-[10px] text-[var(--ink-muted)]">
-                          ID {m.id}
+                      <div className="flex items-center gap-2">
+                        <WarMemberAvatar avatarUrl={m.avatarUrl} name={m.name ?? m.id ?? `成员 ${idx + 1}`} size="md" />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-[var(--ink-primary)]">{m.name ?? m.id ?? `成员 ${idx + 1}`}</div>
+                          {m.name && m.id && <div className="font-mono text-[10px] text-[var(--ink-muted)]">ID {m.id}</div>}
                         </div>
-                      )}
+                      </div>
                     </td>
                     <td className="px-2.5 py-2 text-right font-semibold text-[var(--ink-primary)]">
                       {m.kills}
@@ -531,19 +532,21 @@ export function WarStandingsDetail({
         <PeachDuelSeries roleId={report.roleId} date={report.date} reportId={report.id} opponent={report.opponent} />
       )}
       {/* Both sides aggregate scoreboard */}
-      <div className="grid gap-2.5 sm:grid-cols-2">
+      <div className={report.opponent ? "grid gap-2.5 sm:grid-cols-2" : "grid gap-2.5"}>
         <SummaryStatCard
           title="本方俱乐部"
           side={report.own}
           mode={report.mode}
           tone="accent"
         />
-        <SummaryStatCard
-          title="对手俱乐部"
-          side={report.opponent}
-          mode={report.mode}
-          tone="neutral"
-        />
+        {report.opponent && (
+          <SummaryStatCard
+            title="对手俱乐部"
+            side={report.opponent}
+            mode={report.mode}
+            tone="neutral"
+          />
+        )}
       </div>
 
       {/* Peach opponent current lineup result / error box */}
@@ -662,7 +665,7 @@ export function WarStandingsDetail({
           />
         ) : (
           <Badge tone="neutral">
-            本方成员共 {report.own.members.length} 人（缺少可确认的对手数据）
+            本方成员共 {report.own.members.length} 人
           </Badge>
         )}
 
@@ -676,12 +679,7 @@ export function WarStandingsDetail({
               className="h-8 pl-8 text-[12px]"
             />
           </div>
-          <select
-            aria-label="成员排序方式"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortField)}
-            className="h-8 rounded-[8px] border border-transparent bg-[var(--surface-fill)] px-2.5 text-[12px] text-[var(--ink-primary)]"
-          >
+          <select aria-label="成员排序方式" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortField)} className="h-8 rounded-[8px] border border-transparent bg-[var(--surface-fill)] px-2.5 text-[12px] text-[var(--ink-primary)]">
             <option value="kills">按击杀排序</option>
             {report.mode === "club_war" && (
               <>
@@ -696,7 +694,7 @@ export function WarStandingsDetail({
         </div>
       </div>
 
-      {/* Member tables */}
+      <WarTopRankComparisonPanel own={report.own} opponent={report.opponent} mode={report.mode} />
       {effectiveSide === "both" && report.opponent ? (
         <div className="grid gap-3 lg:grid-cols-2">
           <MemberTable

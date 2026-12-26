@@ -34,6 +34,7 @@ import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
 import { readBatchBalances } from "./resources.js";
 import { ApiError, conflict } from "../../plugins/errorHandler.js";
 import { readProfileRoleId } from "../wechat/direct.js";
+import { safeAvatarUrl } from "../roles/avatar.js";
 import {
   ARENA_HELPER_PACE_MS,
   arenaLevelAllowed,
@@ -307,6 +308,57 @@ export async function action(
       );
       if (actionId === "tower" && v.towerId !== undefined) {
         const towerId = number.parse(v.towerId);
+        const today = new Intl.DateTimeFormat("en-CA", {
+          timeZone: "Asia/Shanghai",
+          year: "2-digit",
+          month: "2-digit",
+          day: "2-digit",
+        })
+          .format(new Date())
+          .replaceAll("-", "");
+        const taskMap = object.safeParse(v.taskMap).data;
+        const claimMap = object.safeParse(v.taskClaimMap).data;
+        const todayProgress = object.safeParse(taskMap?.[today]).data;
+        const todayClaim = object.safeParse(claimMap?.[today]).data;
+        const targets: ReadonlyArray<[1 | 2 | 3, number]> = [
+          [1, 3],
+          [2, 6],
+          [3, 10],
+        ];
+        const isFlagSet = (raw: unknown) => {
+          if (raw === true || raw === "true") return true;
+          const n = number.safeParse(raw).data;
+          return typeof n === "number" && n > 0;
+        };
+        const dailyTasks = targets.map(([taskId, target]) => {
+          const rawProg = todayProgress?.[String(taskId)];
+          const rawClaim = todayClaim?.[String(taskId)];
+          const progress = number.safeParse(rawProg).data ?? 0;
+          const claimed = isFlagSet(rawClaim);
+          return { taskId, progress, target, claimed };
+        });
+        const privObj = object.safeParse(v.legionPrivilege).data;
+        const privilegeLevel = privObj
+          ? Object.values(privObj).filter((val) => isFlagSet(val)).length
+          : null;
+        let mergeCost:
+          | { total: number; claimed: number; nextTarget: number | null }
+          | undefined;
+        try {
+          const mergeRaw = object.parse(
+            await send("mergebox_getinfo", { actType: 1 }),
+          );
+          const mergeObj = object.safeParse(
+            mergeRaw.mergeBox ?? mergeRaw.info ?? mergeRaw,
+          ).data;
+          const total = number.safeParse(mergeObj?.costTotalCnt).data;
+          const claimed = number.safeParse(mergeObj?.costClaimCnt).data;
+          if (total !== undefined && claimed !== undefined) {
+            mergeCost = { total, claimed, nextTarget: null };
+          }
+        } catch {
+          // Best-effort mergebox status; never fail tower query.
+        }
         return {
           level: towerId,
           tower: {
@@ -314,6 +366,9 @@ export async function action(
             chapter: Math.floor(towerId / 10) + 1,
             floor: (towerId % 10) + 1,
             energy: number.safeParse(v.energy).data ?? null,
+            dailyTasks,
+            ...(mergeCost ? { mergeCost } : {}),
+            privilegeLevel,
           },
         };
       }
@@ -370,11 +425,12 @@ export async function action(
     case "club": {
       const roster = parseClubRoster(await send("legion_getinfo"));
       return {
-        items: roster.items.map(({ playerId, name, power, serverId }) => ({
+        items: roster.items.map(({ playerId, name, power, serverId, avatarUrl }) => ({
           id: z.int().positive().parse(Number(playerId)),
           name: name ?? "ID " + playerId,
           power: power ?? undefined,
           server: serverId ?? undefined,
+          avatarUrl: safeAvatarUrl(avatarUrl) ?? undefined,
         })),
       };
     }
@@ -403,6 +459,7 @@ export async function action(
           name: r.name ?? "ID " + r.playerId,
           power: r.power ?? undefined,
           server: r.displayServerId ?? r.serverId ?? undefined,
+          avatarUrl: safeAvatarUrl(r.avatarUrl) ?? undefined,
         })),
       };
     }
@@ -435,6 +492,16 @@ export async function action(
             .transform(String)
             .optional()
             .parse(row.server ?? row.serverId),
+          avatarUrl:
+            safeAvatarUrl(
+              typeof row.headImg === "string"
+                ? row.headImg
+                : typeof row.avatarUrl === "string"
+                  ? row.avatarUrl
+                  : typeof row.headUrl === "string"
+                    ? row.headUrl
+                    : null,
+            ) ?? undefined,
         })),
       };
     }

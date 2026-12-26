@@ -146,7 +146,23 @@ export async function executeResourceBatch(
       arenaLevelOk: arenaLevelAllowed(role, !!selection),
     };
   }
-  const prepareArena = arenaSession(send, () => check(true));
+  const logTime = () =>
+    new Date().toLocaleTimeString("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      hour12: false,
+    });
+  const appendLog = (message: string) => {
+    const line = `${logTime()} ${message}`.slice(0, 240);
+    batch.logs = [...(batch.logs ?? []), line].slice(-120);
+  };
+  const prepareArena = arenaSession(
+    send,
+    () => check(true),
+    (msg) => {
+      appendLog(msg);
+      persist();
+    },
+  );
   async function run(line: Line, arena: boolean) {
     while (line.remaining) {
       check(arena);
@@ -161,6 +177,9 @@ export async function executeResourceBatch(
       if (!free && before < n) throw new Halt("insufficient_balance");
       let consume: () => Promise<unknown>;
       if (arena) {
+        const fightIndex = line.completed + 1;
+        appendLog(`第 ${fightIndex} 场：筛选对手…`);
+        persist();
         const fight = await prepareArena(
           action.actionId === "arena" ? action.avoid : undefined,
           selection,
@@ -181,11 +200,27 @@ export async function executeResourceBatch(
       line.unconfirmed = n;
       persist();
       let failed = false;
+      let fightWon: boolean | undefined;
       try {
-        const result = acknowledgment.parse(await consume());
+        const rawResult = await consume();
+        const result = acknowledgment.parse(rawResult);
         failed = result.success === false;
+        if (arena && rawResult && typeof rawResult === "object") {
+          const bd = (rawResult as { battleData?: { result?: { isWin?: unknown } } })
+            .battleData;
+          if (typeof bd?.result?.isWin === "boolean") fightWon = bd.result.isWin;
+        }
       } catch {
         failed = true;
+      }
+      if (arena) {
+        appendLog(
+          failed
+            ? `第 ${line.completed + 1} 场：战斗请求失败`
+            : `第 ${line.completed + 1} 场：${
+                fightWon === true ? "胜利" : fightWon === false ? "失败" : "已完成"
+              }`,
+        );
       }
       // No repeat writes, including when an acknowledgement was lost.
       samePeriod();

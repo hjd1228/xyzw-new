@@ -41,7 +41,6 @@ import {
   formatResourceUnknownLabel,
   formatSignedResourceDelta,
   getResourceSourceMeta,
-  RESOURCE_VERIFICATION_NOTE,
 } from "@/features/tokens/resourceRefreshDiff";
 import {
   ExactResourceNumber,
@@ -962,11 +961,6 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
             expandable={true}
             className="mx-4 mt-3"
           />
-          {effectiveResources && (
-            <p className="mx-4 mt-2 text-[11px] text-[var(--ink-muted)]">
-              {RESOURCE_VERIFICATION_NOTE}
-            </p>
-          )}
           <div className="grid grid-cols-2 gap-2.5 p-4 sm:grid-cols-3">
             {[
               ...CORE_ASSET_METRICS,

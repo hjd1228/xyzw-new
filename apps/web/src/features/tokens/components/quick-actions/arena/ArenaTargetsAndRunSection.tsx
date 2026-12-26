@@ -97,7 +97,7 @@ export function ArenaTargetsAndRunSection({
           </div>
         ) : (
           <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-4 py-6 text-center text-[12px] text-[var(--ink-muted)]">
-            暂无可推荐目标，请先刷新数据或调整跳过流派规则。
+            暂无推荐目标
           </div>
         )}
 
@@ -233,13 +233,13 @@ export function ArenaTargetsAndRunSection({
               </div>
             ) : (
               <p className="text-center text-[12px] text-[var(--ink-muted)] py-2">
-                本轮已触发，完成并同步对战记录后将自动汇总胜负与积分变化。
+                等待同步战果…
               </p>
             )}
           </>
         ) : (
           <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-4 py-5 text-center text-[12px] text-[var(--ink-muted)]">
-            尚未发起本轮挑战，选择阵容与场次后点击「开始战斗」即可实时追踪。
+            尚未开始挑战
           </div>
         )}
       </div>

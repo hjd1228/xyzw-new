@@ -253,7 +253,12 @@ export async function weirdTower(
         if (battles.has(id)) throw new Error("Repeated tower battle");
         battles.add(id);
         if (!canClimb()) return;
-        await send("evotower_fight", { battleNum: 1, winNum: 1, isSkip: false });
+        await send("evotower_fight", {
+          battleNum: 1,
+          winNum: 1,
+          isSkip: false,
+          isAuto: false,
+        });
         current = await read();
         if (
           current.energy === before.energy &&

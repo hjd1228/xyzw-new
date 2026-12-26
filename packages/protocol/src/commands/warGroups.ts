@@ -99,6 +99,15 @@ export function checkWarScope(
   }
 }
 export function parseSaltGroup(data: unknown, source: "live" | "history") {
+  if (
+    source === "history" &&
+    data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    Object.keys(data).length === 0
+  ) {
+    return [];
+  }
   const field = source === "live" ? "opponentList" : "legionRankList";
   const items = boundedRows(club, 500)
     .parse(readField(data, [field]))

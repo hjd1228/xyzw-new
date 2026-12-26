@@ -382,11 +382,12 @@ export function RankingBoardsSection({
                         </Badge>
                       </td>
                       <th scope="row" className="px-3 py-2 font-normal">
-                        <div className="font-medium text-[var(--ink-primary)]">
-                          {row.name ?? "未知玩家"}
-                        </div>
-                        <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">
-                          ID {row.playerId}
+                        <div className="flex items-center gap-2">
+                          {row.avatarUrl ? <img src={row.avatarUrl} alt={row.name ?? row.playerId} referrerPolicy="no-referrer" loading="lazy" className="h-7 w-7 shrink-0 rounded-full border border-[var(--border-subtle)] object-cover" /> : <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-fill)] text-[10px] font-semibold text-[var(--ink-secondary)]">{(row.name ?? row.playerId).slice(0, 1)}</div>}
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-[var(--ink-primary)]">{row.name ?? "未知玩家"}</div>
+                            <div className="font-mono text-[10px] text-[var(--ink-muted)] tabular-nums">ID {row.playerId}</div>
+                          </div>
                         </div>
                       </th>
                       <td className="px-3 py-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">

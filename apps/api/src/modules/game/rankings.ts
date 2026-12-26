@@ -10,6 +10,7 @@ import {
   parseTowerRanking,
 } from "@xyzw/protocol";
 import { iso } from "../../plugins/auth.js";
+import { safeAvatarUrl } from "../roles/avatar.js";
 import { guessAlliance } from "./warRules.js";
 import type { Send } from "./actions.js";
 
@@ -28,7 +29,12 @@ export async function readRanking(
         board === "peak"
           ? await send("arena_getarearank", { rankType: 1 })
           : await send("rank_getserverrank");
-      return finish({ items: parsePlayerRanking(data, board) });
+      return finish({
+        items: parsePlayerRanking(data, board).map((row) => ({
+          ...row,
+          avatarUrl: safeAvatarUrl(row.avatarUrl),
+        })),
+      });
     }
     case "club":
     case "gold": {
@@ -52,9 +58,17 @@ export async function readRanking(
     }
     case "tower": {
       const group = parseClubRoster(await send("legion_getinfo"));
-      return finish(
-        parseTowerRanking(group, await send("evotower_getlegionjoinmembers")),
+      const ranked = parseTowerRanking(
+        group,
+        await send("evotower_getlegionjoinmembers"),
       );
+      return finish({
+        ...ranked,
+        items: ranked.items.map((row) => ({
+          ...row,
+          avatarUrl: safeAvatarUrl(row.avatarUrl),
+        })),
+      });
     }
   }
 }

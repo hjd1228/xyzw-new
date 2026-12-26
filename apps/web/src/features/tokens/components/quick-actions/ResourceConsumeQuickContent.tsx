@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
 import { useAutoFetch } from "@/lib/useAutoFetch";
 import { useRoleActionMutation } from "@/features/game/api";
+import { ChestPointsPlannerCard } from "@/features/game/components/resources/ChestPointsPlannerCard";
 import {
   ResourceBatchCard,
   ResourceBatchReceiptsSlot,
@@ -207,7 +208,7 @@ export function ResourceConsumeContent({ role, onClose }: QuickActionProps) {
                     {chip.label}
                   </div>
                   <div className="font-mono text-[15px] font-bold leading-tight text-[var(--ink-primary)] tabular-nums dark:text-[var(--ink-primary)]">
-                    {typeof val === "number" ? val : "—"}
+                    {typeof val === "number" ? val : 0}
                   </div>
                 </div>
               </div>
@@ -218,6 +219,14 @@ export function ResourceConsumeContent({ role, onClose }: QuickActionProps) {
 
       {refreshError && <Alert tone="danger">{refreshError}</Alert>}
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}
+
+      <ChestPointsPlannerCard
+        roleId={role.id}
+        resourceMap={resourceMap}
+        hasSyncedResources={Boolean(effectiveResources)}
+        disabled={batchStartLocked}
+        onRefreshInventory={handleRefresh}
+      />
 
       {/* Card 2: 快捷执行 / 工具操作 */}
       <div className="rounded-[14px] border border-[var(--border-subtle)] bg-white p-4 space-y-3 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">

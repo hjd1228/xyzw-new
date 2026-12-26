@@ -7,7 +7,7 @@ const PL_MAGIC = 0x706c;
 const LZ4_MAGIC = 0x184d2204;
 
 const SENSITIVE_KEY_RE =
-  /token|secret|password|cookie|session|auth|grant|sign|openid|unionid|combuser|credential|accesskey|private/i;
+  /token|secret|password|cookie|session|auth|grant|sign(?!up|in)|openid|unionid|combuser|credential|accesskey|private|jwt|csrf/i;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 

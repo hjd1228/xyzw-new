@@ -57,21 +57,12 @@ import {
 } from "@/features/admin/api";
 import { ManagedReleasesPanel } from "@/features/admin/components/ManagedReleasesPanel";
 import { GameAssetsAdminSection } from "@/features/admin/components/GameAssetsAdminSection";
+import { SystemSchedulesAdminSection } from "@/features/admin/components/SystemSchedulesAdminSection";
 
-type AdminTab = "users" | "codes" | "tickets" | "logs" | "ops" | "assets" | "system";
-const VALID_ADMIN_TABS: readonly AdminTab[] = [
-  "users",
-  "codes",
-  "tickets",
-  "logs",
-  "ops",
-  "assets",
-  "system",
-];
+type AdminTab = "users" | "codes" | "tickets" | "logs" | "ops" | "assets" | "schedules" | "system";
+const VALID_ADMIN_TABS: readonly AdminTab[] = ["users", "codes", "tickets", "logs", "ops", "assets", "schedules", "system"];
 function parseAdminTab(raw: string | null): AdminTab {
-  return VALID_ADMIN_TABS.includes(raw as AdminTab)
-    ? (raw as AdminTab)
-    : "users";
+  return VALID_ADMIN_TABS.includes(raw as AdminTab) ? (raw as AdminTab) : "users";
 }
 type CodeFilter = "all" | CodeBatchType;
 
@@ -535,6 +526,7 @@ export function AdminOverviewPage() {
             { value: "logs", label: "任务日志" },
             { value: "ops", label: "广播与联系" },
             { value: "assets", label: "共享资源" },
+            { value: "schedules", label: "任务调度" },
             { value: "system", label: "维护与状态" },
           ]}
         />
@@ -1270,6 +1262,10 @@ export function AdminOverviewPage() {
       )}
 
       {tab === "assets" && <GameAssetsAdminSection enabled={canAccessAdmin} />}
+
+      {tab === "schedules" && (
+        <SystemSchedulesAdminSection enabled={canAccessAdmin} />
+      )}
 
       {tab === "system" && (
         <div className="grid gap-5 lg:grid-cols-2">

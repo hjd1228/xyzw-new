@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import type {
-  ChangelogEntry,
-  MaintenanceConfig,
-  SystemHealth,
+import {
+  SystemSchedulesSchema,
+  type ChangelogEntry,
+  type MaintenanceConfig,
+  type SystemHealth,
 } from "@xyzw/contracts";
 import { apiFetch } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
@@ -56,6 +57,21 @@ export function useChangelogsQuery() {
     queryKey: queryKeys.changelogs,
     queryFn: () =>
       apiFetch<{ items: ChangelogEntry[] }>("/api/v1/system/changelogs"),
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+export function useSystemTaskSchedulesQuery(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.systemTaskSchedules,
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>("/api/v1/system/task-schedules", {
+        cache: "no-store",
+      });
+      return SystemSchedulesSchema.parse(raw);
+    },
+    enabled,
     staleTime: 60_000,
     retry: false,
   });

@@ -682,7 +682,7 @@ export function mapPeakRankingToArenaRankList(
     score:
       typeof item.score === "number" && item.score >= 0 ? item.score : null,
     power: item.power,
-    avatarUrl: null,
+    avatarUrl: item.avatarUrl ?? null,
     lineupType: null,
     isSelf: Boolean(selfId && item.playerId === selfId),
   }));

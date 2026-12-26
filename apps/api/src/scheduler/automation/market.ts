@@ -66,14 +66,17 @@ const product = z.object({
     .min(1)
     .max(10),
 });
+const activityTime = z
+  .union([uint, z.date().transform((d) => d.getTime())])
+  .refine((n) => Number.isSafeInteger(n) && n >= 0);
 const events = z.object({
   activity: z
     .array(
       z.object({
         id: id,
         type: uint,
-        openTime: uint,
-        endTime: id,
+        openTime: activityTime,
+        endTime: activityTime.refine((n) => n > 0),
         data: z.unknown(),
       }),
     )

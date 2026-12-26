@@ -23,7 +23,11 @@ const ranked = {
   score: z.int().nullable(),
   redQuench: count.nullable().optional(),
 };
-const player = z.strictObject({ ...ranked, playerId: gameId });
+const player = z.strictObject({
+  ...ranked,
+  playerId: gameId,
+  avatarUrl: z.string().max(1024).nullable().optional(),
+});
 const club = z.strictObject({
   ...ranked,
   clubId: gameId,
@@ -37,6 +41,7 @@ export const TowerProgressSchema = z.strictObject({
 const member = z.strictObject({
   ...identity,
   playerId: gameId,
+  avatarUrl: z.string().max(1024).nullable().optional(),
   progress: TowerProgressSchema.nullable(),
 });
 export const RankingSchema = z

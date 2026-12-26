@@ -6,10 +6,10 @@ const tower = z.object({
   actId: z.int().positive(),
   todayUseTickCnt: z.int().min(0).max(11),
   useTickCnt: z.int().min(0).max(60),
-  levelRewardMap: z.record(
-    z.string(),
-    z.union([z.boolean(), z.int().nonnegative()]),
-  ),
+  levelRewardMap: z
+    .record(z.string(), z.union([z.boolean(), z.int().nonnegative()]))
+    .nullish()
+    .transform((v) => v ?? {}),
   towerData: z.record(z.string(), z.object({ fighting: z.boolean() })),
 });
 const info = z.union([

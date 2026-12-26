@@ -10,7 +10,6 @@ import { roles, type Role } from "../../db/schema/roles.js";
 import { iso } from "../../plugins/auth.js";
 import { conflict } from "../../plugins/errorHandler.js";
 import { seal } from "../auth/crypto.js";
-import { invalidateAutomation } from "../roles/automationApproval.js";
 import {
   checkProfileServer,
   readLoginRoleId,
@@ -129,7 +128,6 @@ export function directRenewal(
             1
           )
             throw conflict();
-          invalidateAutomation(db, role);
           audit(200);
         },
         { behavior: "immediate" },

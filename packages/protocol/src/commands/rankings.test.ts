@@ -61,6 +61,7 @@ test("B4 player identity, ties, unknown ranks, zero scores and exact power", () 
     playerId: "12",
     serverId: null,
     name: null,
+    avatarUrl: null,
     power: "9007199254740993",
     score: 0,
     redQuench: 0,
@@ -137,8 +138,11 @@ test("B4 tower scores join by current member ID, preserving zero and unknown sep
       .items[0]?.playerId,
     "8",
   );
+  const emptyBoard = parseTowerRanking(group, {});
+  assert.equal(emptyBoard.unmatchedCount, 0);
+  assert.ok(emptyBoard.items.every((item) => item.progress === null));
   for (const raw of [
-    {},
+    { extra: 1 },
     { memberScores: [] },
     { memberScores: { 10: -1 } },
     { memberScores: {}, legionId: 9 },

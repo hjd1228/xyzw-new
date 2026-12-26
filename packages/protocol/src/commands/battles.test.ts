@@ -92,8 +92,22 @@ test("arena and PVP take an explicit version, refresh is boolean, skipped tower 
       .success,
   );
   assert.ok(
-    !commands.hero_recruit.payload.safeParse({ ...draw, recruitType: 3 })
+    commands.hero_recruit.payload.safeParse({ ...draw, recruitType: 3 })
       .success,
+  );
+  assert.ok(
+    !commands.hero_recruit.payload.safeParse({
+      ...draw,
+      recruitType: 3,
+      byClub: true,
+    }).success,
+  );
+  assert.ok(
+    !commands.hero_recruit.payload.safeParse({
+      ...draw,
+      recruitType: 3,
+      recruitNumber: 10,
+    }).success,
   );
 });
 

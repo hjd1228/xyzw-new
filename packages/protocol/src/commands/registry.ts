@@ -73,6 +73,7 @@ export const commands = {
       heroId: id,
       itemId: id,
       pearlId: z.int().nonnegative(),
+      targetHeroId: z.literal(-1).optional(),
     }),
     response,
   },
@@ -385,6 +386,7 @@ export const commands = {
         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 101, 102, 103, 104, 201, 202,
         203, 204, 205,
       ]),
+      num: z.literal(0).optional(),
     }),
     response,
   },
@@ -405,6 +407,7 @@ export const commands = {
     payload: z.strictObject({
       genieId: id.max(5),
       lordWeaponId: z.int().nonnegative(),
+      petUId: z.literal("").optional(),
       battleTeam: z
         .record(z.string().regex(/^[0-4]$/), id)
         .refine(
@@ -417,7 +420,7 @@ export const commands = {
   },
   store_purchase: {
     title: "黑市采购",
-    payload: z.strictObject({ goodsId: z.literal(1) }),
+    payload: z.strictObject({ goodsId: z.literal(1).optional() }),
     response,
   },
   collection_claimfreereward: query("珍宝阁免费福利"),
@@ -471,6 +474,7 @@ export const commands = {
       battleNum: z.literal(1),
       winNum: z.literal(1),
       isSkip: z.literal(false),
+      isAuto: z.literal(false).optional(),
     }),
     response,
   },
@@ -488,7 +492,10 @@ export const commands = {
   genie_sweep: {
     title: "灯神扫荡",
     payload: z.union([
-      z.strictObject({ genieId: z.int().min(1).max(4) }),
+      z.strictObject({
+        genieId: z.int().min(1).max(4),
+        sweepCnt: z.literal(1).optional(),
+      }),
       z.strictObject({ genieId: z.literal(5), sweepCnt: z.literal(1) }),
     ]),
     response,
@@ -518,7 +525,11 @@ export const commands = {
   },
   role_gettargetteam: {
     title: "对手",
-    payload: z.strictObject({ targetId: id }),
+    payload: z.strictObject({
+      targetId: id,
+      teamType: z.int().nonnegative().optional(),
+      cCMonsterId: z.int().nonnegative().optional(),
+    }),
     response,
   },
   friend_batch: {
@@ -573,6 +584,7 @@ export const commands = {
       z.strictObject({
         recruitType: z.literal(3),
         recruitNumber: z.literal(1),
+        byClub: z.literal(false).optional(),
       }),
     ]),
     response,

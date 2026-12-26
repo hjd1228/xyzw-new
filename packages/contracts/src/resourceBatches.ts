@@ -139,6 +139,7 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
   initial: MonthlySchema.strict().nullable(),
   progress: MonthlySchema.strict().nullable(),
   lines: z.array(lineSchema).min(1).max(2),
+  logs: z.array(z.string().max(240)).max(120).optional(),
 }).refine((b) => {
   const plan = resourceBatchPlan(b.action, b.initial);
   const monthly = b.action.actionId === "monthly.fill";

@@ -297,3 +297,21 @@ test("a negative acknowledgement stops the rest of the job even when a subsequen
   assert.equal(f.actions.length, 1);
   assert.equal(f.actor.diamond, 99400);
 });
+
+test("BON Date timestamps on activity openTime/endTime are accepted for black market offers", async (t) => {
+  const f = market(t);
+  const key = "event.bm.welcome";
+  f.settings({ [key]: true });
+  f.approve([{ key, maxCost: 600 }]);
+  Object.assign(f.store, {
+    openTime: new Date(Date.now() - 60000),
+    endTime: new Date(Date.now() + 300000),
+  });
+  Object.assign(f.week, {
+    openTime: new Date(Date.now() - 60000),
+    endTime: new Date(Date.now() + 300000),
+  });
+  const quote = await f.preview(key);
+  assert.equal(quote.items[0]?.status, "ready");
+  assert.equal(quote.items[0]?.expense?.amount, 600);
+});

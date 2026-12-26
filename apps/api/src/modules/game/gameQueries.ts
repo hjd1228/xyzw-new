@@ -25,6 +25,7 @@ import { iso } from "../../plugins/auth.js";
 import { conflict, missing } from "../../plugins/errorHandler.js";
 import { GameFailure } from "../../scheduler/gameFailure.js";
 import { readProfileRoleId } from "../wechat/direct.js";
+import { safeAvatarUrl } from "../roles/avatar.js";
 import { z } from "zod";
 import type { Send } from "./actions.js";
 import { battlefield, shanghaiDay } from "./reports.js";
@@ -49,7 +50,10 @@ export async function gameContacts(
       : await send("friend_getfollowinfo", {
           friendId: z.int().positive().parse(Number(selfId)),
         });
-  const items = parseContacts(data, source);
+  const items = parseContacts(data, source).map((item) => ({
+    ...item,
+    avatarUrl: safeAvatarUrl(item.avatarUrl),
+  }));
   let profile = null;
   if (targetId !== undefined) {
     if (
@@ -57,7 +61,7 @@ export async function gameContacts(
       !items.some((item) => item.playerId === String(targetId))
     )
       throw missing();
-    profile = parseContactProfile(
+    const rawProfile = parseContactProfile(
       await send("rank_getroleinfo", {
         roleId: targetId,
         includeBottleTeam: false,
@@ -68,6 +72,7 @@ export async function gameContacts(
       }),
       targetId,
     );
+    profile = { ...rawProfile, avatarUrl: safeAvatarUrl(rawProfile.avatarUrl) };
   }
   return GameContactsSchema.parse({
     roleId,

@@ -41,6 +41,22 @@ const battlefieldTarget = z.strictObject({
   battlefieldId: z.string().min(1).max(128),
 });
 const perConnectionLimit = 32;
+const REJECTION_MESSAGES: ReadonlyMap<number, string> = new Map([
+  [400000, "未解锁该功能或道具不存在"],
+  [400010, "物品数量不足"],
+  [700020, "已经领取过这个任务"],
+  [800040, "没有可领取的挂机奖励"],
+  [1000020, "今天已经领取过奖励了"],
+  [1100010, "本周限购奖励已领取"],
+  [2100010, "活动未开放"],
+  [2300250, "俱乐部BOSS今日攻打次数已用完"],
+  [3300050, "购买数量超出限制"],
+  [4800040, "俱乐部没有报名"],
+  [4800080, "不在规定时间内或未到报名阶段"],
+  [7900023, "已达到使用次数上限"],
+  [12400000, "挂机奖励领取过于频繁"],
+  [12400160, "请先开始功法残卷收集"],
+]);
 const responseCommands = new Map<string, CommandName>(
   (Object.keys(commands) as CommandName[]).map((cmd) => [cmd + "resp", cmd]),
 );
@@ -325,7 +341,11 @@ export function createClient(
               msg.code &&
               !(waiter.name === "pkroom_appoint" && msg.code === 11900050)
             ) {
-              waiter.finish(undefined, "游戏服务拒绝请求");
+              const detail = REJECTION_MESSAGES.get(msg.code);
+              waiter.finish(
+                undefined,
+                detail ? `游戏服务拒绝请求（${detail}）` : "游戏服务拒绝请求",
+              );
               return;
             }
             const data = commands[waiter.name].response.parse(msg.body);

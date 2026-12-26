@@ -54,7 +54,7 @@ export function ArenaRankListSection({
 
       {topRows.length === 0 ? (
         <div className="rounded-[10px] border border-dashed border-[var(--border-subtle)] bg-[var(--surface-tinted)] px-4 py-8 text-center text-[12px] text-[var(--ink-muted)]">
-          暂无榜单数据，请点击上方「刷新数据」同步当前竞技场排名。
+          暂无榜单数据
         </div>
       ) : (
         <div

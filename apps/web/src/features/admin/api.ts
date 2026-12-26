@@ -18,7 +18,10 @@ import {
   ManagedReleaseSchema,
   NotificationConfirmationListSchema,
   ReleaseVersionSchema,
+  SystemSchedulesSchema,
+  UpdateSystemSchedulesRequestSchema,
   type AccessCodeItem,
+  type UpdateSystemSchedulesRequest,
   type AdminSystemStatusSchema,
   type AdminTaskLogsSchema,
   type AdminUserSummary,
@@ -247,6 +250,43 @@ export function useBroadcastChangelogMutation() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.changelogs });
       void queryClient.invalidateQueries({ queryKey: queryKeys.notifications });
       void queryClient.invalidateQueries({ queryKey: queryKeys.adminReleases });
+    },
+  });
+}
+
+export function useAdminSystemSchedulesQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.adminSystemSchedules,
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>("/api/v1/admin/system-schedules", {
+        cache: "no-store",
+      });
+      return SystemSchedulesSchema.parse(raw);
+    },
+    enabled,
+    retry: false,
+  });
+}
+
+export function useUpdateAdminSystemSchedulesMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: UpdateSystemSchedulesRequest) => {
+      const body = UpdateSystemSchedulesRequestSchema.parse(payload);
+      const raw = await apiFetch<unknown>("/api/v1/admin/system-schedules", {
+        method: "PUT",
+        body: JSON.stringify(body),
+        cache: "no-store",
+      });
+      return SystemSchedulesSchema.parse(raw);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.adminSystemSchedules,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.systemTaskSchedules,
+      });
     },
   });
 }

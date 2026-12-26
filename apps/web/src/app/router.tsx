@@ -78,11 +78,6 @@ const RoleSettingsPage = lazy(() =>
     default: m.RoleSettingsPage,
   }))
 );
-const TaskControlPage = lazy(() =>
-  import("@/features/task-control/pages/TaskControlPage").then((m) => ({
-    default: m.TaskControlPage,
-  }))
-);
 const AccountPage = lazy(() =>
   import("@/features/account/pages/AccountPage").then((m) => ({
     default: m.AccountPage,
@@ -146,7 +141,7 @@ export const router = createBrowserRouter([
           { path: "game", element: withSuspense(<GameHubPage />) },
           { path: "game/:roleId", element: withSuspense(<GamePlayerPage />) },
           { path: "settings/:roleId", element: withSuspense(<RoleSettingsPage />) },
-          { path: "task-control", element: withSuspense(<TaskControlPage />) },
+          { path: "task-control", element: <Navigate to="/workspace/tokens" replace /> },
           { path: "account", element: withSuspense(<AccountPage />) },
           { path: "admin", element: withSuspense(<AdminOverviewPage />) },
         ],
