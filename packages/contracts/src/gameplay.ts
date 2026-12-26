@@ -1112,6 +1112,7 @@ export const H5FeaturesSchema = z
           id: H5FeatureIdSchema,
           name: z.string().min(1).max(64),
           category: z.string().min(1).max(32),
+          description: z.string().min(1).max(200).optional(),
           published: z.boolean(),
           version: z.string().min(1).max(64).optional(),
           conflictsWith: H5FeatureConflictsSchema.optional(),

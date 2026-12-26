@@ -1052,3 +1052,18 @@ test("H5 requires explicit prerequisites, orders them and pins compatibility to 
   assert.equal((await read(second.page, "d1.js")).statusCode, 200);
   assert.equal((await read(second.page, "d2.js")).statusCode, 200);
 });
+
+test("bundled deploy/h5-scripts/manifest.json loads all 26 H5 scripts cleanly without d1", () => {
+  const manifest = join(process.cwd(), "../../deploy/h5-scripts/manifest.json");
+  const loaded = gameData({ H5_FEATURE_MANIFEST: manifest });
+  assert.equal(loaded.features.length, 26);
+  assert.equal(loaded.bundles.size, 26);
+  assert.equal(
+    loaded.features.some((f) => f.id === "d1"),
+    false,
+  );
+  const f4 = loaded.features.find((f) => f.id === "f4");
+  const f5 = loaded.features.find((f) => f.id === "f5");
+  assert.deepEqual(f4?.conflictsWith, ["f5"]);
+  assert.deepEqual(f5?.conflictsWith, ["f4"]);
+});
