@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
   pull-requests: write
 
 jobs:
@@ -16,13 +17,13 @@ jobs:
       - name: Auto-assign maintainer
         if: github.event.action == 'opened' || github.event.action == 'reopened'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: gh pr edit "$PR_NUMBER" -R "$REPO" --add-assignee wingera
 
       - name: Auto-label by changed paths
-        uses: actions/labeler@v6
+        uses: actions/labeler@v7
         with:
           repo-token: "${{ secrets.GITHUB_TOKEN }}"
           configuration-path: ".github/labeler.yml"
