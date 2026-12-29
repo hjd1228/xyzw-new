@@ -23,6 +23,8 @@
 
 环境配置：`XYZW_DEPLOY_KEY` 是专用受限 SSH 私钥（Secret），`XYZW_DEPLOY_HOST`、`XYZW_DEPLOY_USER`、`XYZW_DEPLOY_KNOWN_HOSTS` 是环境变量。主机密钥须由可信 SSH 会话核实，不能在流水线中临时扫描后盲目信任。不要复用 root 密钥或应用密钥，也不要把部署密钥放入源码、artifact 或公开日志。
 
+触发验收应区分 `workflow_dispatch` 与真实 `push`：手动执行成功并不证明推送触发已经验收。使用有仓库及 workflow 权限的用户 OAuth/PAT 推送；GitHub Actions 自带的 `GITHUB_TOKEN` 所产生的 push 通常不会递归触发工作流。遇到推送后没有运行记录时，先核实实际使用的 Git 凭据、Actions 开关和事件记录，不要仅重复手动运行便宣称自动发布已验证。
+
 构建产物通过 `scripts/deployBundle.ts` 打包，只包含 Git 跟踪源码及五个工作区 dist，不携带 `node_modules`、数据库或本地配置。服务器预先安装固定版本的 `scripts/deployRelease.py` 为 `/usr/local/sbin/xyzw-release`；专用 SSH key 使用强制命令，仅接受 `deploy` 并调用这个无参数安装程序，禁止 Shell、PTY、端口与 Agent 转发。精确 sudo 规则只允许该安装程序，不允许任意 `systemctl` 或命令。固定安装程序的升级须单独审核并手动安装，不随每次源码发布更新。
 
 服务器安装程序在解析 tar 扩展头前先限制 gzip 总解压体积为 64 MiB，再检查归档路径、文件类型、数量、体积和必需文件，拒绝链接、运行数据与环境文件。依赖由独立低权限构建账号在 CPU/内存受限的 systemd 单元内安装，单元具备运行期限且失败/超时后停止并确认整个单元退出；随后再次检查源码/静态文件无链接并收紧权限。依赖目录豁免只限明确的工作区位置，静态目录不允许任何豁免，root 复制静态文件时再次拒绝链接和非普通文件。安装期间旧站继续服务。发布前只停止 `xyzw-api.service`、备份 SQLite，原子切换应用链接，通过健康检查后才切换前端链接；保留旧哈希静态资源给尚未刷新的页面。不会修改 `/etc/xyzw/api.env`、证书、原 Nginx 或 3x-ui/Xray，也不改 443/2096。
