@@ -91,12 +91,14 @@ test("real Nginx only serves released image bytes, strips credentials, caches su
   writeFileSync(join(tmp, "site/game/sample.wasm"), Buffer.alloc(8192, 1));
   writeFileSync(join(tmp, "site/index.html"), "workbench");
   const path = join(tmp, "nginx.conf");
-  const args = ["-p", tmp, "-c", path];
+  const args = ["-e", join(tmp, "logs/error.log"), "-p", tmp, "-c", path];
   writeFileSync(
     path,
     `pid nginx.pid; error_log logs/error.log warn;
     events { worker_connections 64; }
-    http { types { application/wasm wasm; } access_log off; server { listen 127.0.0.1:${listener.port}; ${config} } }`,
+    http { client_body_temp_path client_temp; proxy_temp_path proxy_temp;
+    fastcgi_temp_path fastcgi_temp; uwsgi_temp_path uwsgi_temp; scgi_temp_path scgi_temp;
+    types { application/wasm wasm; } access_log off; server { listen 127.0.0.1:${listener.port}; ${config} } }`,
   );
   execFileSync("nginx", ["-t", ...args], { stdio: "pipe" });
   const child = spawn(
@@ -238,7 +240,10 @@ test("real Nginx only serves released image bytes, strips credentials, caches su
   for (const path of [
     object + "?x=1",
     object.replace(".png", ".js"),
-    object.replace("/5f/", "/aa/"),
+    object.replace(
+      "/objects/" + image.sha256.slice(0, 2) + "/",
+      "/objects/" + (image.sha256.startsWith("aa") ? "bb" : "aa") + "/",
+    ),
     object.replace("/game-assets/objects/", "/_xyzw-assets/86400/"),
     object.replace("/objects/", "//objects/"),
     "/game-assets/",

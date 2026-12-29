@@ -17,6 +17,18 @@
 3. 在已有证书的 HTTPS server 块内 include [nginx/xyzw.conf](nginx/xyzw.conf)，按实际安装目录调整 root。配置 HTTP 到 HTTPS 跳转。测试 `nginx -t` 后重载。20 MiB 请求上限包含 multipart 开销，后端对 BIN 文件另限 16 MiB。
 4. 探测 `GET /healthz` 应得到 200 和 data.status。使用已登录浏览器确认 /ws 返回 101、心跳持续，验证穿过代理的 BIN 上传和 SPA 深链接。游戏 WSS 的 ready 表示配置就绪。邮件重置依赖 SMTP_URL 和 SMTP_FROM，需用授权的测试邮箱验收投递。不要记录查询串、Cookie 或请求体。
 
+## GitHub Actions 自动发布
+
+`.github/workflows/ci.yml` 对 PR 和 `main` 执行构建、类型检查、全量测试、真实 Nginx 集成测试、部署归档安全测试及生产依赖审计。只有 `main` 的 push 或手动触发、且全部检查通过后，才使用 `production` 环境部署；该环境应只允许 `main`，PR 不获得部署密钥。Actions 均固定到审核过的提交 SHA，生产发布不取消执行中的安装或迁移。
+
+环境配置：`XYZW_DEPLOY_KEY` 是专用受限 SSH 私钥（Secret），`XYZW_DEPLOY_HOST`、`XYZW_DEPLOY_USER`、`XYZW_DEPLOY_KNOWN_HOSTS` 是环境变量。主机密钥须由可信 SSH 会话核实，不能在流水线中临时扫描后盲目信任。不要复用 root 密钥或应用密钥，也不要把部署密钥放入源码、artifact 或公开日志。
+
+构建产物通过 `scripts/deployBundle.ts` 打包，只包含 Git 跟踪源码及五个工作区 dist，不携带 `node_modules`、数据库或本地配置。服务器预先安装固定版本的 `scripts/deployRelease.py` 为 `/usr/local/sbin/xyzw-release`；专用 SSH key 使用强制命令，仅接受 `deploy` 并调用这个无参数安装程序，禁止 Shell、PTY、端口与 Agent 转发。精确 sudo 规则只允许该安装程序，不允许任意 `systemctl` 或命令。固定安装程序的升级须单独审核并手动安装，不随每次源码发布更新。
+
+服务器安装程序在解析 tar 扩展头前先限制 gzip 总解压体积为 64 MiB，再检查归档路径、文件类型、数量、体积和必需文件，拒绝链接、运行数据与环境文件。依赖由独立低权限构建账号在 CPU/内存受限的 systemd 单元内安装，单元具备运行期限且失败/超时后停止并确认整个单元退出；随后再次检查源码/静态文件无链接并收紧权限。依赖目录豁免只限明确的工作区位置，静态目录不允许任何豁免，root 复制静态文件时再次拒绝链接和非普通文件。安装期间旧站继续服务。发布前只停止 `xyzw-api.service`、备份 SQLite，原子切换应用链接，通过健康检查后才切换前端链接；保留旧哈希静态资源给尚未刷新的页面。不会修改 `/etc/xyzw/api.env`、证书、原 Nginx 或 3x-ui/Xray，也不改 443/2096。
+
+应用密钥和数据库保存在发布目录外。失败且迁移文件未改变时自动回退旧应用；若迁移文件改变后 API 健康失败，停止新 API，保留旧前端及数据库备份并报告人工恢复，**不会假定旧代码兼容新数据库**。迁移前持久化 `/srv/xyzw/operations/recovery-required.json`，成功发布后删除；失败或中断时保留该标记，阻止所有后续自动重试，管理员核对数据库和最后成功发行、完成人工恢复后才能解除。成功发布记录在 `/etc/xyzw/release.json`，依赖安装日志和锁在 `/srv/xyzw/operations/`，数据库备份在 `/srv/xyzw/backups/`；历史发行需按容量规划审核清理。
+
 ## 从工作区静态目录迁移
 
 站点模板的 Web 根目录改为 `/srv/xyzw/web/current`。首次采用前先将一份经过验证的完整构建放进独立发布目录，确认 Nginx 账号可读取，再切换站点根目录。不要把 `current` 指向开发工作区。启动脚本仍负责本地构建和启动，重新构建不会自动切换站点。

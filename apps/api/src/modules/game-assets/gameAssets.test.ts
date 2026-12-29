@@ -244,7 +244,10 @@ test("public index and proxy gate exclude private, candidate, inactive, invalid 
     objectPath + "?test",
     objectPath.replace(".png", ".js"),
     objectPath.replace(".png", ".webp"),
-    objectPath.replace("/5f/", "/aa/"),
+    objectPath.replace(
+      "/objects/" + image.sha256.slice(0, 2) + "/",
+      "/objects/" + (image.sha256.startsWith("aa") ? "bb" : "aa") + "/",
+    ),
     "/game-assets/state/approvals.json",
     "/game-assets/objects/ab/offline.png",
   ]) {

@@ -31,6 +31,7 @@ const approved = [
   /^\.github\/ISSUE_TEMPLATE\/(?:bug_report|config|feature_request|question)\.yml$/,
   /^\.github\/workflows\/(?:ci|pr-triage)\.yml$/,
   /^scripts\/start\.(?:sh|bat)$/,
+  /^scripts\/deployRelease(?:\.test)?\.py$/,
   /^(?:\.gitattributes|\.editorconfig|\.gitignore|\.node-version|package(?:-lock)?\.json|tsconfig\.base\.json|README\.md|LICENSE)$/,
   /^apps\/api\/\.env\.example$/,
   /^(?:apps\/(?:api|web)|packages\/(?:shared|contracts|protocol))\/(?:package\.json|tsconfig\.json|(?:vite|drizzle)\.config\.ts|src\/.+\.tsx?)$/,

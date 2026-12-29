@@ -1,44 +1,109 @@
-name: CI
+name: CI and Production Deploy
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Never cancel an in-progress production install or database migration.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: xyzw-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
-    name: Typecheck, Build & Structure Guard
+    name: Build, Test and Security Gates
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
-
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Setup Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
-          node-version-file: ".node-version"
-          cache: "npm"
-
+          node-version-file: .node-version
+          cache: npm
       - name: Install dependencies
         run: npm ci
-
-      - name: Structure guard check
+      - name: Structure guard
         run: npm run check:structure
-
       - name: Build all workspaces
         run: npm run build
-
       - name: Strict TypeScript typecheck
         run: npm run typecheck
-
-      - name: Production dependency audit (high/critical)
+      - name: Install Nginx for real proxy tests
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends nginx
+      - name: All project tests
+        run: npm test
+      - name: Deployment installer safety tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/deployRelease.test.py
+      - name: Source release safety check
+        run: npm run release:check
+      - name: Production dependency audit
         run: npm audit --omit=dev --audit-level=high
+      - name: Prepare reviewed production artifact
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node scripts/deployBundle.ts
+      - name: Save deployment artifact
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: xyzw-${{ github.sha }}
+          path: deploy/build/deployment.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy XYZW Only
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://${{ vars.XYZW_DEPLOY_HOST }}:8443
+    steps:
+      - name: Download verified artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: xyzw-${{ github.sha }}
+          path: artifact
+      - name: Configure dedicated restricted SSH credential
+        env:
+          DEPLOY_KEY: ${{ secrets.XYZW_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ vars.XYZW_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_KEY"
+          test -n "$KNOWN_HOSTS"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_KEY" > "$HOME/.ssh/xyzw_deploy"
+          printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/xyzw_deploy" "$HOME/.ssh/known_hosts"
+      - name: Install isolated release and verify server health
+        env:
+          DEPLOY_HOST: ${{ vars.XYZW_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.XYZW_DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          test -s artifact/deployment.tar.gz
+          ssh -F /dev/null -T -i "$HOME/.ssh/xyzw_deploy" \
+            -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o ConnectTimeout=20 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            "$DEPLOY_USER@$DEPLOY_HOST" deploy < artifact/deployment.tar.gz
+      - name: Public HTTPS health check
+        env:
+          DEPLOY_HOST: ${{ vars.XYZW_DEPLOY_HOST }}
+        run: |
+          curl --fail --silent --show-error --retry 3 --retry-all-errors \
+            --connect-timeout 20 --max-time 30 "https://$DEPLOY_HOST:8443/healthz" \
+            | python3 -c 'import json,sys; assert json.load(sys.stdin)["data"]["status"] == "ok"'
+      - name: Remove ephemeral SSH key
+        if: always()
+        run: rm -f "$HOME/.ssh/xyzw_deploy"
