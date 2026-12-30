@@ -129,7 +129,7 @@ export function RoleQuickActionModal({
       description={`${role.server} · ${meta.subtitle}`}
       maxWidthClassName={meta.maxWidth}
     >
-      {actionId === "jar" && <JarStatusPanel key={role.id} roleId={role.id} />}
+      {actionId === "jar" && <JarStatusPanel key={role.id} roleId={role.id} autoRefresh />}
       {actionId === "h5" && <H5LaunchModalContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "lineup" && <CloudLineupContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "push" && <PushStageContent key={role.id} role={role} onClose={onClose} />}

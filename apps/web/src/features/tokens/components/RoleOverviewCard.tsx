@@ -112,6 +112,7 @@ interface DisplayResourceMetric {
 }
 
 interface RoleOverviewCardProps {
+  autoRefresh?: boolean;
   role: RoleWithOptionalPower;
   selected: boolean;
   isActiveRole: boolean;
@@ -264,6 +265,7 @@ const CONNECTION_LABELS: Record<
 
 export function RoleOverviewCard({
   role,
+  autoRefresh,
   selected,
   isActiveRole,
   groupLabel,
@@ -310,7 +312,7 @@ export function RoleOverviewCard({
     refreshError,
     handleRefresh: handleReloadResources,
   } = useRoleResourceRefresh({
-    role,
+    role, autoRefresh,
     onSuccessAfterDiff: async () => {
       // Refresh role list so updated avatarUrl, gameRoleId, and power (when persisted) stay synced
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
@@ -479,11 +481,8 @@ export function RoleOverviewCard({
   };
 
   const handleToggleResources = () => {
-    const nextOpen = !resourcesOpen;
-    setResourcesOpen(nextOpen);
-    if (nextOpen && !isRefreshing) {
-      void handleReloadResources();
-    }
+    if (!resourcesOpen && !isRefreshing) void handleReloadResources();
+    setResourcesOpen(!resourcesOpen);
   };
 
   return (

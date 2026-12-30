@@ -31,6 +31,7 @@ export const queryKeys = {
   publicWechatContact: (slug: string) =>
     ["public", "wechat-contacts", slug] as const,
   gameResources: (roleId: string) => ["game", roleId, "resources"] as const,
+  gameJar: (roleId: string) => ["jar", roleId] as const,
   gameResourceLogs: (roleId: string) =>
     ["game", roleId, "resource-logs"] as const,
   gameCurrentLineups: (roleId: string) =>

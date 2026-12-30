@@ -281,6 +281,7 @@ export function useRoleResourcesQuery(roleId: string, enabled = false) {
         })
       );
       writeCachedRoleResources(roleId, data);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.gameJar(roleId), exact: true });
       queryClient.setQueryData<{ items: RoleSummary[] }>(
         queryKeys.roles,
         (prev) => {
@@ -294,8 +295,7 @@ export function useRoleResourcesQuery(roleId: string, enabled = false) {
       );
       return data;
     },
-    enabled,
-    staleTime: 60_000,
+    enabled, staleTime: 60_000,
     retry: false,
   });
 }
