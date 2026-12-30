@@ -49,6 +49,41 @@ test("a lost start is persisted and cannot be replayed by a new operation id", a
   assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
 });
 
+test("a definitively rejected start can resume without stopping again", async t => {
+  const f = setup(t), rejectedId = randomUUID(), start = f.handlers.bottlehelper_start;
+  const originalDeadline = f.state.stopTime;
+  f.handlers.bottlehelper_start = () => { throw new GameFailure("游戏服务拒绝请求（操作过于频繁）", true); };
+  await assert.rejects(f.run(rejectedId), { message: "游戏服务拒绝请求（操作过于频繁）" });
+  assert.equal(f.state.stopTime, 0);
+  const rejected = jarStatus(f.db, f.role).operation;
+  assert.equal(rejected?.phase, "stop_confirmed");
+  assert.match(rejected?.message ?? "", /游戏拒绝启动发条/);
+  assert.equal(rejected?.beforeStopTime, originalDeadline);
+  await assert.rejects(f.run(rejectedId), /本批次结果未确认/);
+  f.handlers.bottlehelper_start = start;
+  const recoveryId = randomUUID();
+  await f.run(recoveryId);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start", "bottlehelper_start"]);
+  const rows = f.db.select().from(jarResetOperations).all();
+  assert.equal(rows.find(r => r.operationId === rejectedId)?.phase, "resolved");
+  assert.equal(rows.find(r => r.operationId === recoveryId)?.phase, "completed");
+  assert.equal(rows.find(r => r.operationId === recoveryId)?.beforeStopTime, originalDeadline);
+});
+
+test("a rejected read after start is not proof that the write was rejected", async t => {
+  const f = setup(t), read = f.handlers.role_getroleinfo!;
+  let reads = 0;
+  f.handlers.role_getroleinfo = payload => {
+    if (++reads === 3) throw new GameFailure("游戏服务拒绝请求（操作过于频繁）", true);
+    return read(payload);
+  };
+  f.handlers.bottlehelper_start = () => ({ success: true });
+  await assert.rejects(f.run(), /操作过于频繁/);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "start_sent");
+  await assert.rejects(f.run(), /发条旧操作未确认/);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
+});
+
 test("unconfirmed stop with a running readback only resolves without another stop or start", async t => {
   const f = setup(t); f.handlers.bottlehelper_stop = () => ({ success: true });
   await assert.rejects(f.run());
@@ -92,4 +127,17 @@ test("a queued request cannot bypass a legacy uncertain daily attempt", async t 
   await f.run();
   assert.deepEqual(f.actions, []);
   assert.equal(jarStatus(f.db, f.role).operation?.phase, "resolved");
+});
+
+test("a recovery skipped by the legacy guard keeps the original stop evidence", async t => {
+  const f = setup(t), oldId = randomUUID(), oldDeadline = f.state.stopTime;
+  f.state.stopTime = 0;
+  f.db.insert(jarResetOperations).values({ roleId: f.role.id, operationId: oldId,
+    server: f.role.server, gameRoleId: f.role.gameRoleId!, phase: "stop_confirmed",
+    beforeStopTime: oldDeadline, afterStopTime: null, message: "stopped", updatedAt: new Date().toISOString() }).run();
+  f.db.insert(dailyActions).values({ roleId: f.role.id, key: "living.refillJarClock", day: gameDate() }).run();
+  await f.run();
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "stop_confirmed");
+  assert.equal(jarStatus(f.db, f.role).operation?.beforeStopTime, oldDeadline);
+  assert.deepEqual(f.actions, []);
 });

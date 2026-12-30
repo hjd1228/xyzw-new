@@ -8,6 +8,13 @@ import { iso } from "../../plugins/auth.js";
 export type ChestSnapshot = { diamond: number; wood: number; remaining: number };
 export type ChestExecution = ReturnType<typeof chestExecution>;
 
+// Only at the single scheduler's startup: no previous sender is still live.
+// Keep the reservation so a fresh snapshot must prove the write took effect.
+export function recoverInterruptedChestSteps(db: Db) {
+  db.update(dailyChestSteps).set({ status: "unknown", updatedAt: iso() })
+    .where(eq(dailyChestSteps.status, "in_flight")).run();
+}
+
 export function chestExecution(db: Db, roleId: string, day: string) {
   const where = and(eq(dailyChestSteps.roleId, roleId), eq(dailyChestSteps.day, day));
   const rows = () => db.select().from(dailyChestSteps).where(where).all();

@@ -90,6 +90,36 @@ test("sharing receipts without a success field retain the legacy accepted contra
     f.actor.dailyTask.complete[2] = 1;
     return {};
   };
-  await execute(f);
+  assert.equal(await execute(f), undefined);
   assert.equal(f.actions.filter(a => a.command === "system_mysharecallback").length, 1);
+});
+
+test("an acknowledged share with unchanged official progress is incomplete without replay", async (t) => {
+  const f = automationFixture(t);
+  f.settings({ "daily.shareOnce": true, "daily.friendGold": true });
+  f.handlers.system_mysharecallback = () => ({ success: true });
+  f.handlers.friend_batch = () => {
+    f.actor.dailyTask.complete[3] = 3;
+    return {};
+  };
+  const pending = /部分未完成.*daily\.shareOnce.*0\/1.*待核验/;
+  assert.match((await execute(f)) ?? "", pending);
+  assert.match((await execute(f)) ?? "", pending);
+  assert.equal(f.actor.dailyTask.complete[3], 3);
+  assert.deepEqual(f.actions.map(a => a.command), ["system_mysharecallback", "friend_batch"]);
+  f.actor.dailyTask.complete[2] = -1;
+  assert.equal(await execute(f), undefined);
+  assert.equal(f.actions.length, 2);
+});
+
+test("a share read-back from a different task cycle cannot confirm completion or authorize claims", async (t) => {
+  const f = automationFixture(t);
+  f.settings({ "daily.shareOnce": true });
+  f.handlers.system_mysharecallback = () => {
+    f.actor.dailyTask.dailyTime -= 1;
+    f.actor.dailyTask.complete[2] = 1;
+    return { success: true };
+  };
+  await assert.rejects(execute(f), /Daily task day changed/);
+  assert.deepEqual(f.actions.map(a => a.command), ["system_mysharecallback"]);
 });

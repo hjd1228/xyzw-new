@@ -13,6 +13,8 @@ import { eq } from "drizzle-orm";
 import { roles } from "../db/schema/roles.js";
 import { seal } from "../modules/auth/crypto.js";
 import { createScheduler } from "./tasks.js";
+import { chestExecution } from "./daily/dailyChestExecution.js";
+import { dailyChestSteps } from "../db/schema/chest.js";
 import type { GameProtocolAdapter } from "@xyzw/shared";
 import type { CommandName } from "@xyzw/protocol";
 import type { WsEvent } from "@xyzw/contracts";
@@ -142,6 +144,39 @@ test("an in-flight step cannot be replayed by another concurrent execution", asy
     assert.match(String(await f.run()), /部分失败.*待核验/);
     assert.deepEqual(f.opens(), [{ itemId: 2005, number: 1 }]);
   } finally { release(); await first; }
+});
+
+test("scheduler startup recovers an orphaned step only after confirming its consumption", async (t) => {
+  const f = setup(t, 20);
+  const ledger = chestExecution(f.db, f.role.id, gameDate());
+  // Simulate termination after persisting the reservation but before saving
+  // its outcome. The restarted scheduler has no live sender for this step.
+  assert.equal(ledger.begin(true, { diamond: 1, wood: 20, remaining: 3 }), "diamond.1");
+  const statuses = () => f.db.select().from(dailyChestSteps).all().map(row => [row.step, row.status]);
+  assert.deepEqual(statuses(), [["diamond.1", "in_flight"]]);
+  const app = Fastify({ logger: false });
+  const adapter: GameProtocolAdapter = {
+    adapterName: "chest-restart-test", isStub: false,
+    getStatus: () => "disconnected", onPacket: () => () => {},
+    async connect() { assert.fail("startup recovery must not connect to the game"); },
+    async disconnect() {},
+    async sendCommand() { assert.fail("startup recovery must not send commands"); },
+  };
+  try {
+    createScheduler(app, f.db, { emit() {} } as never, adapter, "1".repeat(64),
+      () => false, false, { answers: new Map(), bundles: new Map(), features: [] }, false);
+    assert.deepEqual(statuses(), [["diamond.1", "unknown"]]);
+    assert.match(String(await f.run()), /部分失败.*待核验/);
+    assert.deepEqual(f.opens(), []);
+
+    // A later read confirms the prior write, so continue with the outstanding
+    // wooden batch without replaying or refunding the diamond reservation.
+    f.actor.items[2005] = 0;
+    f.actor.dailyTask.complete[7] = 1;
+    assert.equal(await f.run(), undefined);
+    assert.deepEqual(f.opens(), [{ itemId: 2001, number: 10 }]);
+    assert.deepEqual(statuses(), [["diamond.1", "confirmed"], ["wood.1", "confirmed"]]);
+  } finally { await app.close(); }
 });
 
 test("a failed wooden step is not repeatedly retried while its original failure stays observable", async (t) => {

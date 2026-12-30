@@ -72,6 +72,7 @@ async function setup(
         let data: unknown = {};
         if (command === "role_getroleinfo")
           data = { role: structuredClone(player) };
+        if (command === "friend_batch") player.dailyTask.complete[3] = 3;
         if (command === "legacy_getinfo")
           data = { roleLegacy: { hangUpBeginTime: 0 } };
         if (command === "apex_getroleinfo")
@@ -155,6 +156,19 @@ test("a signed sign-in map does not stop unrelated daily work before the first c
   assert.equal(f.player.items[2001], 4);
   assert.ok(f.calls.includes("friend_batch"));
   assert.ok(!f.calls.includes("system_signinreward"));
+});
+
+test("a scheduled share receipt without official progress does not succeed or replay", async (t) => {
+  const f = await setup(t, "08:00", { "daily.shareOnce": true }, [
+    ["daily.shareOnce", morning],
+  ]);
+  await f.trigger(morning);
+  assert.equal(f.history()[0]?.status, "failed");
+  assert.match(f.history()[0]?.summary ?? "", /daily\.shareOnce.*官方进度 0\/1.*待核验/);
+  await f.a.call("/tasks/" + f.id + "/run", 200, { modules: ["daily-tasks"] });
+  await next();
+  assert.equal(f.history().at(-1)?.status, "failed");
+  assert.equal(f.calls.filter(command => command === "system_mysharecallback").length, 1);
 });
 
 test("an 08:05 hangup timer never runs the market, other daily settings or a disabled timer", async (t) => {
@@ -382,6 +396,7 @@ test("the role cron covers unconfigured actions and leaves managed tasks alone, 
     "role_getroleinfo",
     "friend_batch",
     "role_getroleinfo",
+    "system_getdatabundlever",
   ]);
   await f.a.call("/tasks/" + f.id + "/run", 200, { modules: ["daily-tasks"] });
   await next();

@@ -184,7 +184,7 @@ export async function claimDailyTaskRewards(options: {
   roleId: string;
   day: string;
   stamp: number;
-  initialRaw: unknown;
+  progressRaw: unknown;
   hasDailyProgressWrite: boolean;
   active: () => boolean;
   send: Send;
@@ -197,7 +197,7 @@ export async function claimDailyTaskRewards(options: {
     roleId,
     day,
     stamp,
-    initialRaw,
+    progressRaw,
     hasDailyProgressWrite,
     active,
     send,
@@ -229,9 +229,9 @@ export async function claimDailyTaskRewards(options: {
 
   let state: DailyTaskState;
   if (hasDailyProgressWrite) {
-    state = await readFresh();
+    state = parseState(progressRaw);
   } else {
-    const parsed = dailyTaskSnapshot.safeParse(initialRaw);
+    const parsed = dailyTaskSnapshot.safeParse(progressRaw);
     if (
       !parsed.success ||
       parsed.data.role.dailyTask.dailyTime !== stamp ||

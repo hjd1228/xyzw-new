@@ -33,9 +33,10 @@ const conditions = [
   [13, "daily.arena", 1],
   [14, "daily.collectAnyJar", 1],
 ] as const;
-export function progressToday(data: unknown, now = Date.now()) {
+export function progressToday(data: unknown, now = Date.now(), expectedStamp?: number) {
   const state = snapshot.safeParse(data).data?.role.dailyTask;
-  if (!state || shanghaiDay(state.dailyTime * 1000) !== shanghaiDay(now))
+  if (!state || (expectedStamp !== undefined && state.dailyTime !== expectedStamp) ||
+      shanghaiDay(state.dailyTime * 1000) !== shanghaiDay(now))
     return;
   return state.complete;
 }

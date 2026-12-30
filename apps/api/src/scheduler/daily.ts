@@ -33,7 +33,7 @@ import { runSkin } from "./skin.js";
 import { runStay, stayKeys } from "./stay.js";
 import { GameFailure, unavailableReward } from "./gameFailure.js";
 import { readAssets } from "../modules/game/resources.js";
-import { recordDailyOutcome } from "../modules/task-control/dailyStatus.js";
+import { progressToday, recordDailyOutcome } from "../modules/task-control/dailyStatus.js";
 import { claimAchievements } from "./achievements.js";
 import { claimDailyTaskRewards, hasDailyProgressSwitch, isDailyProgressKey } from "./dailyRewards.js";
 import { weeklyQuiz } from "./study.js";
@@ -114,6 +114,9 @@ export async function daily(
     return claimed;
   }
   let partialFailure: string | undefined, dailyProgressed = false;
+  // These actions lack their own final progress check. Verify both a new
+  // write and a prior reservation that still has an unmet target.
+  const toVerify = new Map<Switch, readonly [condition: number, target: number]>();
   const SKIPPED = Symbol("skipped");
   const ALREADY = Symbol("already");
   const isSkipped = (result: unknown): result is { skipReason: string } =>
@@ -124,6 +127,7 @@ export async function daily(
     work: (v: RoleSettingValues) => Promise<unknown>,
     when = true,
     once = true,
+    verify?: readonly [condition: number, target: number],
   ) {
     supported.add(key);
     const v = settings();
@@ -142,6 +146,7 @@ export async function daily(
       return;
     }
     if (gameDate() !== day) throw new Error("Task day changed");
+    if (verify) toVerify.set(key, verify);
     if (once && !reserve(key)) return;
     try {
       const result = await work(v);
@@ -249,6 +254,8 @@ export async function daily(
         );
     },
     remaining(4, Number(v["daily.recruitTimes"])) > 0,
+    true,
+    [4, Number(v["daily.recruitTimes"])],
   );
   await run(
     "daily.arena",
@@ -308,11 +315,15 @@ export async function daily(
     "daily.shareOnce",
     () => send("system_mysharecallback", { type: 3, isSkipShareCard: true }),
     remaining(2, 1) > 0,
+    true,
+    [2, 1],
   );
   await run(
     "daily.friendGold",
     () => send("friend_batch", { friendId: 0 }),
     remaining(3, 3) > 0,
+    true,
+    [3, 3],
   );
   await run(
     "living.refillJarClock",
@@ -703,13 +714,27 @@ export async function daily(
     true,
     false,
   );
-  if (current && gameDate() === day && hasDailyProgressSwitch(settings()))
-    await claimDailyTaskRewards({
-      db, roleId: id, day, stamp: current.dailyTime, initialRaw: initial,
-      hasDailyProgressWrite: dailyProgressed,
-      active: () => hasDailyProgressSwitch(settings()),
+  const rewardsActive = () => hasDailyProgressSwitch(settings());
+  if (toVerify.size && gameDate() !== day) throw new Error("Task day changed");
+  if (current && gameDate() === day && (toVerify.size || rewardsActive())) {
+    // Use the same read-back for completion and for reward eligibility.
+    const progressRaw = dailyProgressed ? await send("role_getroleinfo") : initial;
+    const progress = progressToday(progressRaw, Date.now(), current.dailyTime);
+    for (const [key, [condition, target]] of toVerify) {
+      const value = progress?.[condition] ?? 0;
+      if (progress && (value === -1 || value >= target)) continue;
+      const detail = progress
+        ? `官方进度 ${value}/${target}，结果待核验`
+        : "未取得同一任务周期的官方进度，结果待核验";
+      log(key + " · " + detail, "warn");
+      partialFailure ??= "本轮部分未完成 · " + key + "：" + detail;
+    }
+    if (rewardsActive()) await claimDailyTaskRewards({
+      db, roleId: id, day, stamp: current.dailyTime, progressRaw,
+      hasDailyProgressWrite: dailyProgressed, active: rewardsActive,
       send, definitions, log, wait,
     });
+  }
   const skipped = Object.entries(settings()).filter(
     ([key, value]) =>
       value === true && !key.startsWith("login.") && !supported.has(key),
