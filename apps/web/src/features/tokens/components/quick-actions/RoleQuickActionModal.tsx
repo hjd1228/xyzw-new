@@ -1,3 +1,4 @@
+import { JarStatusPanel } from "@/features/game/jar/JarStatusPanel";
 import { Dialog } from "@/components/ui/Dialog";
 import {
   BattleAndClubRouter,
@@ -16,6 +17,7 @@ import { ArenaQuickContent } from "./arena/ArenaQuickContent";
 import type { RoleSummary } from "@xyzw/contracts";
 
 export type RoleQuickActionId =
+  | "jar"
   | "h5"
   | "lineup"
   | "push"
@@ -30,6 +32,7 @@ const ACTION_META: Record<
   RoleQuickActionId,
   { title: string; subtitle: string; maxWidth: string }
 > = {
+  jar: { title: "罐子发条", subtitle: "计时状态 / 主动续时 / 重置记录", maxWidth: "sm:max-w-[620px]" },
   h5: {
     title: "H5游戏",
     subtitle: "勾选 H5 脚本后直接启动",
@@ -126,6 +129,7 @@ export function RoleQuickActionModal({
       description={`${role.server} · ${meta.subtitle}`}
       maxWidthClassName={meta.maxWidth}
     >
+      {actionId === "jar" && <JarStatusPanel key={role.id} roleId={role.id} />}
       {actionId === "h5" && <H5LaunchModalContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "lineup" && <CloudLineupContent key={role.id} role={role} onClose={onClose} />}
       {actionId === "push" && <PushStageContent key={role.id} role={role} onClose={onClose} />}

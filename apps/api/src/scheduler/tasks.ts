@@ -1,3 +1,4 @@
+import { createStartJarReset, failQueuedJarReset } from "./jar/jobs.js";
 import { commandFailure, GameFailure } from "./gameFailure.js";
 import { taskFailure } from "./schedules/report.js";
 import { taskCommands } from "./schedules/commands.js";
@@ -317,6 +318,7 @@ export function createScheduler(
           })
           .where(and(eq(runs.id, id), eq(runs.activeRole, roleId)))
           .run();
+      if (terminal) failQueuedJarReset(db, roleId, id);
       return append(
         job,
         message,
@@ -395,8 +397,7 @@ export function createScheduler(
           return;
         }
         const send = batch.wrap(commands.forModule(module, session.send), module);
-        const settings = () =>
-          scheduledSettings(readSettings(db, current).values, scope);
+        const settings = () => scheduledSettings(readSettings(db, current).values, scope);
         const v = settings();
         const readOptions = () => readAutomation(db, current).approval.options;
         if (
@@ -404,7 +405,7 @@ export function createScheduler(
           module === "camp-challenge" ||
           module === "apex-challenge"
         ) {
-          await runAutomation(
+          const automationFailure = await runAutomation(
             db,
             current,
             module,
@@ -413,11 +414,12 @@ export function createScheduler(
             (text, level) => log(job, text, level),
             scope?.keys,
           );
+          partialFailure ??= automationFailure;
         }
         switch (module) {
           case "daily-tasks":
-            if (!scope || scope.daily)
-              partialFailure = await daily(
+            if (!scope || scope.daily) {
+              const dailyFailure = await daily(
                 db,
                 id,
                 settings,
@@ -427,7 +429,10 @@ export function createScheduler(
                 definitions,
                 readOptions,
                 wait,
+                { runId: job.run.id, manual: scope?.manualJar },
               );
+              partialFailure ??= dailyFailure;
+            }
             if (!scope || scope.extras)
               await runExtras(
                 db,
@@ -553,6 +558,7 @@ export function createScheduler(
     trigger: Run["trigger"],
     requested?: GameModuleKey[],
     scope?: ScheduleScope,
+    runId: string = randomUUID(),
   ) {
     const id = current.id;
     if (closing || isMaintenance())
@@ -564,7 +570,7 @@ export function createScheduler(
     const modules = [...new Set(selected)];
     if (!modules.length) throw invalidSchedule();
     const run: Run = {
-      id: randomUUID(),
+      id: runId,
       roleId: id,
       roleName: current.name,
       userId: current.userId,
@@ -595,6 +601,7 @@ export function createScheduler(
       });
     return run;
   }
+  const startJarReset = createStartJarReset(db, start);
   const unsubscribe = adapter.onLoginConflict?.((id) => {
     const operation = interactive.get(id);
     const owner = jobs.get(id)?.run.userId ?? operation?.owner;
@@ -905,6 +912,7 @@ export function createScheduler(
     role,
     save,
     start,
+    startJarReset,
     stop,
     stopAll,
     roleChanged,

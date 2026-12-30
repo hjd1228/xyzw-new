@@ -164,6 +164,10 @@ export const AutomationOptionsSchema = z.strictObject({
   // Daily chest batch size: omitted or 10 opens a full batch of 10 (default,
   // matching game client behavior when stock >= 10); explicit 3 opts out to
   // the legacy remaining 1–3 count.
+  // Legacy wire fields are accepted for stored settings/import compatibility.
+  // Daily execution now applies the uniform resource policy for all enabled roles.
+  "daily.preferDiamondChest": z.literal(true).optional(),
+  "daily.arenaTicketFallback": z.literal(1).optional(),
   "daily.woodenChestBatchSize": z.literal([3, 10]).optional(),
   "club.campFormation": z.literal("current").optional(),
   "dungeon.lampSlot": z.enum(["5", "6"]).optional(),

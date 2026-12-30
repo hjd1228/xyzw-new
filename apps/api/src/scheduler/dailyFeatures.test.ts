@@ -254,7 +254,7 @@ test("runFreeFishing completes all 3 free casts with 0 rod loss and handles part
   assert.equal(frozen.casts.length, 1);
 });
 
-test("daily() runs 3 free arena battles even after task 13 is claimed and enforces strict free-only readback", async (t) => {
+test("daily() skips an already claimed arena goal and retains free-only helper readback", async (t) => {
   const nowMs = Date.parse("2026-12-28T10:00:00+08:00");
   t.mock.timers.enable({ apis: ["Date"], now: nowMs });
   const nowSec = Math.floor(nowMs / 1000);
@@ -350,16 +350,15 @@ test("daily() runs 3 free arena battles even after task 13 is claimed and enforc
       waits.push(ms);
     },
   );
-  // Even though condition 13 is already -1, daily.arena finishes the remaining 2 free battles
-  assert.equal(fights, 2);
-  assert.equal(arenaUsed, 3);
+  // Completed daily goals no longer authorize extra arena fights.
+  assert.equal(fights, 0);
+  assert.equal(arenaUsed, 1);
   assert.equal(tickets, 4);
-  assert.equal(presetQueries, 1);
+  assert.equal(presetQueries, 0);
   // And living.normalFish finishes all 3 free casts with 0 rods spent
   assert.equal(fishUsed, 3);
   assert.equal(rods, 8);
   assert.deepEqual(waits, [
-    ARENA_HELPER_PACE_MS,
     MONTHLY_FISH_PACE_MS,
     MONTHLY_FISH_PACE_MS,
   ]);
@@ -369,7 +368,7 @@ test("daily() runs 3 free arena battles even after task 13 is claimed and enforc
     .all()
     .map((r) => r.key)
     .sort();
-  assert.deepEqual(reservedKeys, ["daily.arena", "living.normalFish"]);
+  assert.deepEqual(reservedKeys, ["living.normalFish"]);
 
   // Paid ticket deduction during first-ever free arena must fail closed
   const paidFirstEver = checked(async (cmd) => {
@@ -1180,46 +1179,28 @@ test("a paid receipt, failure flag or counter jump cannot pass as the last free 
   }
 });
 
-test("counters disappearing between daily snapshot and preflight are not first-ever attempts", async (t) => {
+test("free-only helpers reject counters disappearing after an initial snapshot", async (t) => {
   const now = Date.parse("2026-12-28T10:00:00+08:00");
   t.mock.timers.enable({ apis: ["Date"], now });
-  const { db, id } = setupDb();
-  t.after(() => db.$client.close());
-  const settings = RoleSettingValuesSchema.parse({
-    "daily.arena": true,
-    "living.normalFish": true,
-  });
-  let reads = 0;
-  await daily(
-    db,
-    id,
-    () => settings,
-    async (cmd) => {
-      assert.equal(cmd, "role_getroleinfo");
-      const initial = reads++ === 0;
-      return {
-        role: {
-          levelId: 500,
-          diamond: 0,
-          gold: 0,
-          items: { 1007: 5, 1011: 9 },
-          dailyTask: { dailyTime: now / 1000, complete: {} },
-          statistics: initial
-            ? { "area:arena:last": 2, "ar:normal:lo:cnt": 3 }
-            : {},
-          statisticsTime: initial
-            ? {
-                "area:arena:last": now / 1000,
-                "artifact:normal:lottery:time": now / 1000,
-              }
-            : {},
-        },
-      };
-    },
-    () => {},
-  );
-  assert.equal(reads, 3);
-  assert.equal(db.select().from(dailyActions).all().length, 0);
+  const settings = RoleSettingValuesSchema.parse({ "daily.arena": true, "living.normalFish": true });
+  const initial = { role: {
+    levelId: 500, diamond: 0, gold: 0, items: { 1007: 5, 1011: 9 },
+    dailyTask: { dailyTime: now / 1000, complete: {} },
+    statistics: { "area:arena:last": 2, "ar:normal:lo:cnt": 3 },
+    statisticsTime: { "area:arena:last": now / 1000, "artifact:normal:lottery:time": now / 1000 },
+  } };
+  for (const kind of ["arena", "fish"]) {
+    let reads = 0;
+    const send: Send = async (cmd) => {
+      assert.equal(cmd, "role_getroleinfo"); reads++;
+      return { role: { ...initial.role, statistics: {}, statisticsTime: {} } };
+    };
+    const result = kind === "arena"
+      ? await runDailyArena(send, () => settings, "1", "2026/12/28", () => {}, noWait, undefined, initial)
+      : await runFreeFishing(send, () => settings, "2026/12/28", () => true, () => {}, noWait, initial);
+    assert.equal(result, "skipped");
+    assert.equal(reads, 1);
+  }
 });
 
 test("a current dream timestamp cannot confirm a different selected team", async (t) => {

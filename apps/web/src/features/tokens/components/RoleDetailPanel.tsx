@@ -33,6 +33,7 @@ import { Switch } from "@/components/ui/Switch";
 import { ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
+import { JarStatusPanel } from "@/features/game/jar/JarStatusPanel";
 import { ResourceLogsSection } from "@/features/game/components/ResourceLogsSection";
 import {
   parseSettingsConflicts,
@@ -98,6 +99,7 @@ interface QuickFeatureButton {
 }
 
 const MONSTER_QUICK_FEATURES: readonly QuickFeatureButton[] = [
+  { actionId: "jar", label: "罐子发条", icon: RefreshCw },
   { actionId: "lineup", label: "云端阵容", icon: Users },
   { actionId: "push", label: "推图", icon: Compass, badge: "NEW" },
   { actionId: "monthly", label: "月度任务", icon: CalendarDays },
@@ -870,6 +872,7 @@ export function RoleDetailPanel({
         )}
       </section>
 
+      <JarStatusPanel roleId={role.id} />
       {/* Monster 3-Column Quick Actions Grid */}
       <section className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] p-4 space-y-3">
         <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">

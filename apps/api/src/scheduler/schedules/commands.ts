@@ -4,8 +4,10 @@ import { defaultPaceWait, type PaceWait } from "../../modules/game/battles.js";
 import { GameFailure } from "../gameFailure.js";
 import { taskReads } from "./report.js";
 
-const PROFILE_INTERVAL_MS = 250;
-const PROFILE_BACKOFF_MS = 1000;
+// Conservative client pacing, not a claim about the server's exact quota.
+// Twenty successful profiles were followed by throttling in live task logs.
+const PROFILE_INTERVAL_MS = 3500;
+const PROFILE_BACKOFF_MS = [5000, 10000] as const;
 const throttled = "游戏服务拒绝请求（操作太快，请稍后再试）";
 
 // One per job, shared by its modules. Never reuse a pre-write profile as a
@@ -29,23 +31,24 @@ export function taskCommands(
       lastProfile = Date.now();
       return send("role_getroleinfo", payload);
     }
-    try {
-      return await issue(
-        lastProfile === undefined
-          ? 0
-          : Math.max(0, PROFILE_INTERVAL_MS - (Date.now() - lastProfile)),
-      );
-    } catch (error) {
-      if (
-        !(
-          error instanceof GameFailure &&
-          error.rejected &&
-          error.message === throttled
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await issue(
+          attempt
+            ? PROFILE_BACKOFF_MS[attempt - 1]!
+            : lastProfile === undefined
+              ? 0
+              : Math.max(0, PROFILE_INTERVAL_MS - (Date.now() - lastProfile)),
+        );
+      } catch (error) {
+        if (
+          attempt === PROFILE_BACKOFF_MS.length ||
+          !(error instanceof GameFailure && error.rejected && error.message === throttled)
         )
-      )
-        throw error;
-      log("角色查询被限流，等待 1 秒后仅重试本次查询", "warn");
-      return issue(PROFILE_BACKOFF_MS);
+          throw error;
+        const delay = PROFILE_BACKOFF_MS[attempt]!;
+        log(`角色查询被限流，等待 ${delay / 1000} 秒后仅重试本次查询（${attempt + 1}/2）`, "warn");
+      }
     }
   }
 

@@ -70,7 +70,7 @@ export const SETTING_EXECUTION_CONDITIONS: Readonly<Record<string, string>> = {
     "执行条件：上海周六 17:20 至 17:55，团长或副团长，校验服务端报名窗口及场次",
   "club.peachSignup":
     "执行条件：上海周日 17:20 至 17:55，团长或副团长，核对蟠桃报名日期",
-  "living.refillJarClock": "执行条件：盐罐计时已到期，启动后回读计时",
+  "living.refillJarClock": "执行条件：任务触发时主动停止并重启发条，单轮一次，成功后5分钟冷却；回读确认计时，不领取盐罐奖励",
   "living.weeklyQuiz":
     "执行条件：默认使用服务器本地题库（亦可在扩展选项启用同版游戏题表），整组题目有明确答案且无冲突时执行，按本周新增正确数领奖",
   "dungeon.weirdTowerPass":

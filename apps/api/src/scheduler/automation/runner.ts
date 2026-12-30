@@ -22,6 +22,7 @@ import {
 import { shanghaiDay } from "../../modules/game/reports.js";
 import { iso } from "../../plugins/auth.js";
 import { conflict } from "../../plugins/errorHandler.js";
+import { GameFailure } from "../gameFailure.js";
 import type { Definitions } from "./definitions.js";
 import {
   inspector,
@@ -193,6 +194,13 @@ export async function runAutomation(
   selected?: ReadonlySet<string>,
 ) {
   let state = readAutomation(db, role);
+  let partialFailure: string | undefined;
+  // Only independent, zero-cost claims may be isolated after a verified
+  // same-identity, same-period readback. Never relax paid/action safety.
+  const independentClaims: readonly AutomationKey[] = [
+    "event.gachaClaimTotal", "club.bigEventGift", "event.apexClaimTask",
+    "event.apexClaimBet", "club.campClaimReputationReward",
+  ];
   // Re-evaluate shortfalls after free rewards, and evaluate camp reward
   // tiers after any authorized upgrade. Order never comes from a request.
   const priority = (key: AutomationKey) =>
@@ -326,26 +334,49 @@ export async function runAutomation(
       } catch (error) {
         failure = { error };
       }
+      const isolate = () => independentClaims.includes(key) && !check.expense &&
+        (!failure ||
+          (failure.error instanceof GameFailure && failure.error.rejected) ||
+          (failure.error instanceof Error && failure.error.message === "Automation rejected"));
+      const recordPartial = () => {
+        partialFailure ??= "本轮部分失败 · " + key + " 领取结果未确认";
+        log(key + " 领取结果未确认，未重发本项，继续其他独立任务", "warn");
+      };
       try {
         const next = await view();
         if (
           start !== shanghaiDay() ||
           next.role.dailyTask.dailyTime !== ctx.role.dailyTask.dailyTime ||
-          !(await work.verify(next))
+          !unchanged(state, readAutomation(db, role))
         )
+          throw conflict();
+        if (!(await work.verify(next))) {
+          if (isolate()) {
+            recordPartial();
+            ctx = next;
+            break;
+          }
           throw new Error("Unconfirmed automation");
+        }
         ctx = next;
       } catch (error) {
         log(key + " 下发后结果未确认，停止后续操作，请核对游戏进度", "warn");
         throw failure?.error ?? error;
+      }
+      if (failure) {
+        if (isolate()) {
+          recordPartial();
+          break;
+        }
+        throw failure.error;
       }
       log(
         key +
           " 回读已确认" +
           (check.expense ? "，消耗 " + check.expense.amount : ""),
       );
-      if (failure) throw failure.error;
       if (occurrenceKey === key) break;
     }
   }
+  return partialFailure;
 }

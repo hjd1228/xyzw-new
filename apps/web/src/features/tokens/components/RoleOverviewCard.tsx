@@ -38,6 +38,7 @@ import { Switch } from "@/components/ui/Switch";
 import { ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
+import { JarStatusPanel } from "@/features/game/jar/JarStatusPanel";
 import { ResourceLogsSection } from "@/features/game/components/ResourceLogsSection";
 import {
   parseSettingsConflicts,
@@ -82,6 +83,7 @@ interface QuickFeatureItem {
 }
 
 const QUICK_FEATURES: QuickFeatureItem[] = [
+  { actionId: "jar", label: "罐子发条", icon: Clock },
   { actionId: "lineup", label: "云端阵容", icon: Users },
   { actionId: "push", label: "推图", icon: Compass, badge: "NEW" },
   { actionId: "salt-report", label: "盐场战报", icon: BarChart3 },
@@ -895,6 +897,7 @@ export function RoleOverviewCard({
           </span>
         </button>
 
+        <div className="px-3 pb-3"><JarStatusPanel roleId={role.id} compact /></div>
         {featuresOpen && (
           <div className="grid grid-cols-4 gap-1 px-3 pb-4">
             {QUICK_FEATURES.map((feat) => {

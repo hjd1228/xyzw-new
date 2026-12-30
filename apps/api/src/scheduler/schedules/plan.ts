@@ -16,6 +16,8 @@ export type ScheduleScope = {
   keys: ReadonlySet<string>;
   extras: boolean;
   daily: boolean;
+  /** Internal scope used only by the explicit manual jar-reset endpoint. */
+  manualJar?: true;
 };
 
 const rules = new Set<Setting>([
@@ -111,5 +113,7 @@ export function scheduledSettings(
     const gate = parent(key);
     if (!scope.keys.has(key) || (gate && !values[gate])) result[key] = false;
   }
+  // Explicit one-off user action, never supplied by the task-run body.
+  if (scope.manualJar) result["living.refillJarClock"] = true;
   return result;
 }

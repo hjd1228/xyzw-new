@@ -165,6 +165,7 @@ test("role helpers check payloads, read progress, filter arena and project only 
   });
   const now = Math.floor(Date.now() / 1000);
   const role = {
+    roleId: 7001,
     gold: 10,
     diamond: 0,
     items: { 1007: 3 },

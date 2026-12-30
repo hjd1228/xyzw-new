@@ -1,3 +1,4 @@
+import { saveJarSnapshot } from "../../scheduler/jar/jarResetStore.js";
 import { scannedRoles } from "../../db/schema/game.js";
 import { ApiError } from "../../plugins/errorHandler.js";
 import { and, eq, isNull } from "drizzle-orm";
@@ -84,6 +85,10 @@ export function saveRoleProfile(
       .set({ gameRoleId: id, avatarUrl: avatarUrl ?? undefined, power })
       .where(filter)
       .run();
+  const jarTimer = z.object({ role: z.object({ bottleHelpers: z.object({
+    helperStopTime: z.int().nonnegative().max(253402300799),
+  }) }) }).safeParse(data).data?.role.bottleHelpers.helperStopTime;
+  if (id && jarTimer !== undefined) saveJarSnapshot(db, role, id, jarTimer);
   if (!options.skipDailySnapshot) saveDailySnapshot(db, role.id, data, filter);
 }
 

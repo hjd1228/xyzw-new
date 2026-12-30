@@ -1,3 +1,4 @@
+import { JarStatusPanel } from "../jar/JarStatusPanel";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
@@ -943,86 +944,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
           </div>
         </Panel>
 
-        {/* 4. 盐罐助手（状态查询 + 重置） */}
-        <Panel className="flex flex-col justify-between p-4 gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink-primary)]">
-                <FlaskConical className="h-4 w-4 text-[var(--accent-primary)]" />
-                <span>盐罐发条助手</span>
-              </div>
-              <Badge
-                tone={
-                  jarState
-                    ? jarState.remaining === 0
-                      ? "warn"
-                      : "ok"
-                    : "neutral"
-                }
-                className="font-mono tabular-nums"
-              >
-                {jarState
-                  ? jarState.remaining === 0
-                    ? "已到期"
-                    : `剩 ${formatDurationSec(jarState.remaining)}`
-                  : "未同步"}
-              </Badge>
-            </div>
-
-            {jarState ? (
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px] tabular-nums">
-                <div className="rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
-                  <div className="text-[10px] text-[var(--ink-muted)]">到期时间</div>
-                  <div className="font-semibold text-[var(--ink-primary)]">
-                    {jarState.helperStopTime > 0
-                      ? new Date(jarState.helperStopTime * 1000).toLocaleString()
-                      : "已结束"}
-                  </div>
-                </div>
-                <div className="rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-2">
-                  <div className="text-[10px] text-[var(--ink-muted)]">剩余计时</div>
-                  <div className="font-semibold text-[var(--accent-primary)]">
-                    {formatDurationSec(jarState.remaining)}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-[12px] leading-5 text-[var(--ink-secondary)]">
-                查询盐罐助手发条剩余计时，支持手动重置（重置后自动回读计时）；也可在任务设置中开启{" "}
-                <code className="font-mono">living.refillJarClock</code> 到期自动续杯。
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={actionMutation.isPending}
-              onClick={() => void handleJarAction("jar.status")}
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              查盐罐计时
-            </Button>
-            <Button
-              size="sm"
-              disabled={actionMutation.isPending}
-              onClick={() => void handleJarAction("jar.reset")}
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              重置盐罐
-            </Button>
-            <Button variant="ghost" size="sm" asChild>
-              <Link
-                to={`/workspace/settings/${encodeURIComponent(role.id)}?cat=living`}
-                className="no-underline"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                客厅设置
-              </Link>
-            </Button>
-          </div>
-        </Panel>
+        <JarStatusPanel roleId={role.id} />
       </div>
 
       {/* 5. 咸王梦境单步挑战与自动通关 */}

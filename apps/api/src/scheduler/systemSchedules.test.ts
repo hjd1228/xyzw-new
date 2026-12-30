@@ -590,7 +590,7 @@ test("default 10-chest batch opens ten once without opt-in and records the recei
   assert.ok(
     f
       .messages()
-      .some((m) => m.includes("消耗 10 个") && m.includes("目标已达成")),
+      .some((m) => m === "日常开箱已确认：钻石箱 0 个，木箱 10 个，目标已达成"),
   );
   assert.equal(f.history().at(-1)?.status, "succeeded");
 });

@@ -43,13 +43,52 @@ test("profile pacing spans modules but not roles, and calls always return fresh 
     await one.forModule("apex-challenge", read)("role_getroleinfo"),
     3,
   );
-  assert.deepEqual(delays, [170]);
+  assert.deepEqual(delays, [3420]);
   assert.equal(one.readsOnly, true);
 });
 
-test("only a confirmed throttle on a profile query is retried, once", async () => {
+test("profile pacing keeps a burst of 25 fresh reads outside the observed limit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T08:00:00+08:00") });
+  const at: number[] = [];
+  const trace = taskCommands(() => {}, new AbortController().signal, async (ms) => {
+    t.mock.timers.tick(ms);
+  });
+  const send = trace.forModule("daily-tasks", async () => {
+    at.push(Date.now());
+    return { revision: at.length };
+  });
+  for (let n = 1; n <= 25; n++)
+    assert.deepEqual(await send("role_getroleinfo"), { revision: n });
+  assert.ok(at[20]! - at[0]! >= 60000);
+  assert.ok(at.slice(1).every((time, n) => time - at[n]! >= 3000));
+});
+
+test("confirmed profile throttling has two bounded increasing read-only retries", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T08:00:00+08:00") });
+  const delays: number[] = [];
+  const messages: string[] = [];
+  let calls = 0;
+  const trace = taskCommands((s) => messages.push(s), new AbortController().signal, async (ms) => {
+    delays.push(ms);
+    t.mock.timers.tick(ms);
+  });
+  const read = trace.forModule("daily-tasks", async () => {
+    if (++calls < 3) throw reject();
+    return { revision: 3 };
+  });
+  assert.deepEqual(await read("role_getroleinfo"), { revision: 3 });
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [5000, 10000]);
+  assert.deepEqual(messages, [
+    "角色查询被限流，等待 5 秒后仅重试本次查询（1/2）",
+    "角色查询被限流，等待 10 秒后仅重试本次查询（2/2）",
+    "已收到回包 role_getroleinfo",
+  ]);
+});
+
+test("only a confirmed throttle on a profile query has bounded retries", async () => {
   for (const [command, error, attempts] of [
-    ["role_getroleinfo", reject(), 2],
+    ["role_getroleinfo", reject(), 3],
     ["role_getroleinfo", new GameFailure(fast), 1],
     ["role_getroleinfo", new GameFailure("指令超时"), 1],
     [
@@ -77,7 +116,7 @@ test("only a confirmed throttle on a profile query is retried, once", async () =
     });
     await assert.rejects(send(command), (reason) => reason === error);
     assert.equal(calls, attempts);
-    assert.deepEqual(delays, attempts === 2 ? [1000] : []);
+    assert.deepEqual(delays, attempts === 3 ? [5000, 10000] : []);
   }
 });
 
@@ -108,6 +147,21 @@ test("cancellation or Shanghai midnight during backoff prevents another request"
     );
     assert.equal(calls, 1);
   }
+});
+
+test("known verification failures have safe specific diagnostics", () => {
+  for (const [message, detail] of [
+    ["Dream progress unconfirmed", "梦境关卡进度未确认"],
+    ["Unconfirmed automation", "自动化结果未确认"],
+    ["Automation rejected", "动作回执明确拒绝"],
+    ["Automation identity changed", "自动化角色身份变化"],
+    ["Automation day changed", "自动化日期或周期变化"],
+  ]) {
+    assert.equal(taskFailure(new Error(message), "daily-tasks / role_getroleinfo"),
+      "daily-tasks / role_getroleinfo · " + detail + "，已停止后续操作");
+  }
+  assert.equal(taskFailure(new Error("private-token-should-never-be-logged"), "daily-tasks"),
+    "daily-tasks · 任务执行失败，请核对本轮操作记录");
 });
 
 test("a refused bet claim retains its own command after successful readbacks", async () => {

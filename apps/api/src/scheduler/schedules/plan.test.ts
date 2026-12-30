@@ -82,3 +82,12 @@ test("separate daily options only run on the role plan, preserving limits and ru
   assert.equal(other.scope.daily, false);
   assert.deepEqual(other.modules, ["daily-tasks"]);
 });
+
+test("only an explicit manual jar scope enables a disabled clock for one run", () => {
+  const key = "living.refillJarClock";
+  const stored = RoleSettingValuesSchema.parse({ [key]: false });
+  const scope = { keys: new Set([key]), extras: false, daily: true };
+  assert.equal(scheduledSettings(stored, scope)[key], false);
+  assert.equal(scheduledSettings(stored, { ...scope, manualJar: true })[key], true);
+  assert.equal(stored[key], false);
+});

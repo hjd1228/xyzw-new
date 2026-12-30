@@ -99,21 +99,9 @@ export function InlineAutomationOption({
   };
 
   if (settingKey === "daily.openBoxes3") {
-    const batch10 = options["daily.woodenChestBatchSize"] !== 3;
     return (
-      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
-        <span>宝箱 10 连开启（默认开启，避免 400122 拒收）</span>
-        <Switch
-          checked={batch10}
-          disabled={disabled}
-          onCheckedChange={(checked) => {
-            const next = { ...options };
-            if (checked) delete next["daily.woodenChestBatchSize"];
-            else next["daily.woodenChestBatchSize"] = 3;
-            patch(next);
-          }}
-          label="宝箱 10 连开启"
-        />
+      <div className="mt-1.5 text-[11px] text-[var(--ink-secondary)]">
+        所有角色统一：钻石箱逐个优先（最多3个），未达日常目标时木箱10连开兜底；不购买宝箱。
       </div>
     );
   }
@@ -151,6 +139,7 @@ export function InlineAutomationOption({
     const monthly = options["daily.monthlyArena"]?.maxPerDay ?? 0;
     return (
       <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)]">
+        <span>所有角色统一：日常免费优先，最多消耗1张现有门票；完成目标即停，不购买门票。</span>
         <label className="inline-flex items-center gap-1.5">
           <span>领取竞技场通行证</span>
           <Switch

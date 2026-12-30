@@ -1,11 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { setup } from "./daily/testSupport.js";
 import { commands } from "@xyzw/protocol";
 import { RoleSettingValuesSchema } from "@xyzw/contracts";
-import { openDatabase } from "../db/client.js";
-import { roles } from "../db/schema/roles.js";
-import { users } from "../db/schema/auth.js";
 import { iso } from "../plugins/auth.js";
 import {
   paused,
@@ -15,6 +12,7 @@ import {
 } from "../modules/roles/settings.js";
 import type { Send } from "../modules/game/actions.js";
 import { GameFailure } from "./gameFailure.js";
+
 import { daily } from "./daily.js";
 import { fallbackGoods, goods, shopKeys } from "./shops.js";
 import { knockout, runApex } from "./apex.js";
@@ -230,33 +228,6 @@ test("only verified black market goods are eligible for one fallback purchase", 
   }
 });
 
-function setup() {
-  const db = openDatabase(":memory:"),
-    id = randomUUID(),
-    userId = randomUUID();
-  db.insert(users)
-    .values({
-      id: userId,
-      username: "tester",
-      usernameKey: "tester",
-      passwordHash: randomUUID(),
-      email: "one@example.org",
-      createdAt: iso(),
-    })
-    .run();
-  db.insert(roles)
-    .values({
-      id,
-      userId,
-      name: "A",
-      server: "1",
-      encrypted: randomUUID(),
-      createdAt: iso(),
-    })
-    .run();
-  return { db, id };
-}
-
 test("club registrations check leadership, time, phase and confirmation before a repeat", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],
@@ -337,6 +308,8 @@ test("daily helpers honour expired clocks, purchased passes, study progress and 
   });
   const { db, id } = setup();
   t.after(() => db.$client.close());
+  // Production profile persistence pins this identity before jar execution.
+  db.$client.prepare("UPDATE roles SET game_role_id=? WHERE id=?").run("7001", id);
   const settings = RoleSettingValuesSchema.parse({
     "living.weeklyQuiz": true,
     "living.refillJarClock": true,
@@ -347,6 +320,7 @@ test("daily helpers honour expired clocks, purchased passes, study progress and 
   });
   const now = Math.floor(Date.now() / 1000);
   const role = {
+    roleId: 7001,
     levelId: 4000,
     dailyTask: { dailyTime: now, complete: {} },
     study: { beginTime: now, maxCorrectNum: 0 },
@@ -461,9 +435,9 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
         },
       };
     if (command === "item_openbox") {
-      assert.equal(payload?.number, 10);
-      boxes -= 10;
-      boxDone += 10;
+      assert.equal(payload?.number, 1);
+      boxes -= 1;
+      boxDone += 1;
     }
     if (command === "hero_recruit" && payload?.recruitType === 1) balance--;
     if (command === "hero_recruit") assert.equal(payload?.recruitNumber, 1);
@@ -1114,7 +1088,8 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     warnings.filter((w) => w.includes("游戏服务拒绝请求（模块未开启）")).length,
     2,
   );
-  // Under default 10-batch mode, stock < 10 skips without reserving; reaching 10 opens a full batch.
+  // Two confirmed diamonds used the budget but did not finish the goal.
+  // A later run safely uses the third diamond rather than treating attempt as completion.
   chests = 2;
   await daily(
     db,
@@ -1127,7 +1102,7 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     undefined,
     async () => {},
   );
-  assert.equal(chests, 2);
+  assert.equal(chests, 0);
   chests = 10;
   await daily(
     db,
@@ -1140,59 +1115,7 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     undefined,
     async () => {},
   );
-  assert.equal(chests, 0);
-});
-
-test("daily.openBoxes3 falls back to single chest openings when opted out to 3 and multi-box number is rejected", async (t) => {
-  const { db, id } = setup();
-  t.after(() => db.$client.close());
-  const settings = RoleSettingValuesSchema.parse({
-    "daily.openBoxes3": true,
-    "daily.openBoxType": "wood",
-  });
-  const nowSec = Math.floor(Date.now() / 1000);
-  let chests = 10;
-  const numbers: number[] = [];
-  const warnings: string[] = [];
-  const send: Send = async (command, payload) => {
-    commands[command].payload.parse(payload ?? {});
-    if (command === "role_getroleinfo") {
-      return {
-        role: {
-          diamond: 0,
-          gold: 0,
-          items: { 2001: chests },
-          dailyTask: { dailyTime: nowSec, complete: {} },
-        },
-      };
-    }
-    if (command === "item_openbox") {
-      const n = Number(payload?.number);
-      numbers.push(n);
-      if (n !== 1 && n !== 10) {
-        throw new GameFailure("游戏服务拒绝请求（错误码 9999999）", true);
-      }
-      chests -= n;
-      return {};
-    }
-    return {};
-  };
-  await daily(
-    db,
-    id,
-    () => settings,
-    send,
-    (msg, level) => {
-      if (level === "warn") warnings.push(msg);
-    },
-    undefined,
-    undefined,
-    () => ({ "daily.woodenChestBatchSize": 3 }),
-    async () => {},
-  );
-  assert.deepEqual(numbers, [3, 1, 1, 1]);
-  assert.equal(chests, 7);
-  assert.ok(warnings.some((w) => w.includes("错误码 9999999")));
+  assert.equal(chests, 9);
 });
 
 test("rejected chest readback cannot replay the write or continue the batch", async (t) => {
@@ -1309,177 +1232,4 @@ test("already completed chest progress on the fresh preflight prevents spending 
     db.$client.prepare("select count(*) from daily_actions").pluck().get(),
     0,
   );
-});
-
-test("ten-chest batch is the default for wood and bronze boxes, skips under 10, and confirms once", async (t) => {
-  const { db, id } = setup();
-  t.after(() => db.$client.close());
-  const settings = RoleSettingValuesSchema.parse({
-    "daily.openBoxes3": true,
-    "daily.openBoxType": "wood",
-  });
-  let stock = 9,
-    done = 2;
-  const writes: number[] = [];
-  const dailyTime = Math.floor(Date.now() / 1000);
-  const send: Send = async (cmd, body) => {
-    if (cmd === "role_getroleinfo")
-      return {
-        role: {
-          gold: 0,
-          diamond: 0,
-          items: { 2001: stock, 2002: stock },
-          dailyTask: { dailyTime, complete: { 7: done } },
-        },
-      };
-    if (cmd === "system_getdatabundlever") return {};
-    assert.equal(cmd, "item_openbox");
-    assert.equal(body?.number, 10);
-    writes.push(Number(body.number));
-    stock -= 10;
-    done += 10;
-    return {};
-  };
-  const run = () =>
-    daily(
-      db,
-      id,
-      () => settings,
-      send,
-      () => {},
-    );
-  await run();
-  assert.equal(writes.length, 0);
-  stock = 45;
-  await run();
-  await run();
-  assert.deepEqual(writes, [10]);
-  assert.equal(stock, 35);
-  assert.equal(done, 12);
-
-  // Bronze chests also default to 10-at-a-time when stock >= 10.
-  const b = setup();
-  t.after(() => b.db.$client.close());
-  const bronzeSettings = RoleSettingValuesSchema.parse({
-    "daily.openBoxes3": true,
-    "daily.openBoxType": "bronze",
-  });
-  let bronzeStock = 25,
-    bronzeDone = 0;
-  const bronzeWrites: Array<{ itemId: number; number: number }> = [];
-  await daily(
-    b.db,
-    b.id,
-    () => bronzeSettings,
-    async (cmd, body) => {
-      if (cmd === "role_getroleinfo")
-        return {
-          role: {
-            gold: 0,
-            diamond: 0,
-            items: { 2002: bronzeStock },
-            dailyTask: { dailyTime, complete: { 7: bronzeDone } },
-          },
-        };
-      if (cmd === "system_getdatabundlever") return {};
-      assert.equal(cmd, "item_openbox");
-      bronzeWrites.push({
-        itemId: Number(body?.itemId),
-        number: Number(body?.number),
-      });
-      bronzeStock -= Number(body?.number);
-      bronzeDone += Number(body?.number);
-      return {};
-    },
-    () => {},
-  );
-  assert.deepEqual(bronzeWrites, [{ itemId: 2002, number: 10 }]);
-  assert.equal(bronzeStock, 15);
-});
-
-test("changing the batch option during preflight aborts, and explicit opt-out 3 restores exact remaining opening", async (t) => {
-  const { db, id } = setup();
-  t.after(() => db.$client.close());
-  const settings = RoleSettingValuesSchema.parse({
-    "daily.openBoxes3": true,
-    "daily.openBoxType": "wood",
-  });
-  const dailyTime = Math.floor(Date.now() / 1000);
-  const writes: number[] = [];
-  let reads = 0,
-    batch10 = true,
-    stock = 20;
-  const send: Send = async (cmd, payload) => {
-    if (cmd === "role_getroleinfo") {
-      if (++reads === 2) batch10 = false;
-      return {
-        role: {
-          diamond: 0,
-          gold: 0,
-          items: { 2001: 33, 2003: stock },
-          dailyTask: { dailyTime, complete: { 7: 2 } },
-        },
-      };
-    }
-    if (cmd === "system_getdatabundlever") return {};
-    assert.equal(cmd, "item_openbox");
-    writes.push(Number(payload?.number));
-    stock -= Number(payload?.number);
-    return {};
-  };
-  const run = () =>
-    daily(
-      db,
-      id,
-      () => settings,
-      send,
-      () => {},
-      undefined,
-      undefined,
-      () => (batch10 ? {} : { "daily.woodenChestBatchSize": 3 }),
-    );
-  await assert.rejects(run(), /Chest plan changed/);
-  assert.deepEqual(writes, []);
-  batch10 = false;
-  settings["daily.openBoxType"] = "gold";
-  await run();
-  assert.deepEqual(writes, [1]);
-});
-
-test("a refused default 10-chest batch is never split or retried", async (t) => {
-  const { db, id } = setup();
-  t.after(() => db.$client.close());
-  const settings = RoleSettingValuesSchema.parse({
-    "daily.openBoxes3": true,
-    "daily.openBoxType": "wood",
-  });
-  const dailyTime = Math.floor(Date.now() / 1000);
-  const writes: number[] = [];
-  const send: Send = async (cmd, payload) => {
-    if (cmd === "role_getroleinfo")
-      return {
-        role: {
-          diamond: 0,
-          gold: 0,
-          items: { 2001: 120 },
-          dailyTask: { dailyTime, complete: {} },
-        },
-      };
-    writes.push(Number(payload?.number));
-    throw new GameFailure(
-      "游戏服务拒绝请求（宝箱数量不符合要求，错误码 400122）",
-      true,
-    );
-  };
-  const run = () =>
-    daily(
-      db,
-      id,
-      () => settings,
-      send,
-      () => {},
-    );
-  assert.match((await run()) ?? "", /400122/);
-  await run();
-  assert.deepEqual(writes, [10]);
 });

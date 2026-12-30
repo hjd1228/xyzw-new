@@ -19,6 +19,7 @@ import {
 import { roles, type Role } from "../db/schema/roles.js";
 import { paused, readSettings } from "../modules/roles/settings.js";
 import { iso } from "../plugins/auth.js";
+import { shanghaiDay } from "../modules/game/reports.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import { users } from "../db/schema/auth.js";
 import { readAutomation } from "../modules/roles/automationApproval.js";
@@ -86,6 +87,68 @@ export function createSystemSchedulesController(opts: {
   const managed = new Set<string>();
   const lastRun = new Map<string, number>();
   let lastTick = -1;
+  const deferred = new Map<string, {
+    roleId: string; minute: number; rolePlan: boolean; due: ReadonlySet<string>;
+  }>();
+  let deferredTimer: NodeJS.Timeout | undefined;
+
+  function eligibleRoles() {
+    return db.select({ role: roles, modules: configs.enabledModules })
+      .from(roles).innerJoin(users, eq(users.id, roles.userId))
+      .innerJoin(configs, eq(configs.roleId, roles.id))
+      .where(and(isNull(roles.deletedAt), eq(users.status, "active"),
+        eq(roles.autoTaskEnabled, true), eq(configs.enabled, true))).all();
+  }
+  function launch(role: Role, modules: GameModuleKey[], rolePlan: boolean, due: ReadonlySet<string>) {
+    const settings = readSettings(db, role);
+    if (paused(settings)) return false;
+    if (!managed.size) {
+      start(role, modules);
+    } else {
+      const plan = scheduledPlan(settings.values, rolePlan ? modules : [], managed, due,
+        () => readAutomation(db, role).approval.options);
+      if (!plan.modules.length) return false;
+      start(role, plan.modules, plan.scope);
+    }
+    return true;
+  }
+  function armDeferred() {
+    if (!deferred.size || deferredTimer || isClosing()) return;
+    deferredTimer = setTimeout(() => {
+      deferredTimer = undefined;
+      const now = Date.now(), minute = Math.floor(now / 60000);
+      const current = new Map(eligibleRoles().map(row => [row.role.id, row]));
+      for (const [key, pending] of deferred) {
+        const roleId = pending.roleId;
+        if (minute - pending.minute >= 5 ||
+            shanghaiDay(now) !== shanghaiDay(pending.minute * 60000)) {
+          deferred.delete(key);
+          app.log.warn({ roleId }, "延后任务超过5分钟或已跨日，已跳过");
+          continue;
+        }
+        if (isClosing() || isMaintenance()) continue;
+        const row = current.get(roleId);
+        try {
+          if (!row || paused(readSettings(db, row.role))) {
+            deferred.delete(key);
+            app.log.info({ roleId }, "角色或计划已停用/暂停，取消延后任务");
+            continue;
+          }
+          if (gameBusy(roleId)) continue;
+          deferred.delete(key);
+          // Only this old occurrence is completed. It must not consume the
+          // actual minute's independently due cron plans.
+          launch(row.role, row.modules, pending.rolePlan, pending.due);
+        } catch (err) {
+          deferred.delete(key);
+          const { errorName, reason } = describeDispatchError(err);
+          app.log.error({ roleId, errorName, reason }, "延后任务调度失败");
+        }
+      }
+      armDeferred();
+    }, 60000 - (Date.now() % 60000));
+    deferredTimer.unref();
+  }
 
   function read(): SystemSchedules {
     const rows = db.select().from(systemSchedules).all();
@@ -131,42 +194,23 @@ export function createSystemSchedulesController(opts: {
       for (const key of timer.switches) due.add(key);
       for (const id of timer.roles) dueRoles.add(id);
     }
-    const targets = db
-      .select({ role: roles, modules: configs.enabledModules })
-      .from(roles)
-      .innerJoin(users, eq(users.id, roles.userId))
-      .innerJoin(configs, eq(configs.roleId, roles.id))
-      .where(
-        and(
-          isNull(roles.deletedAt),
-          eq(users.status, "active"),
-          eq(roles.autoTaskEnabled, true),
-          eq(configs.enabled, true),
-        ),
-      )
-      .all();
+    const targets = eligibleRoles();
     for (const { role, modules } of targets) {
       const id = role.id;
       if ((!dueRoles.has(id) && !due.size) || lastRun.get(id) === minute)
         continue;
       try {
-        if (gameBusy(id)) continue;
-        const settings = readSettings(db, role);
-        if (paused(settings)) continue;
-        if (!managed.size) {
-          start(role, modules);
-        } else {
-          const plan = scheduledPlan(
-            settings.values,
-            dueRoles.has(id) ? modules : [],
-            managed,
-            due,
-            () => readAutomation(db, role).approval.options,
-          );
-          if (!plan.modules.length) continue;
-          start(role, plan.modules, plan.scope);
+        if (paused(readSettings(db, role))) continue;
+        if (gameBusy(id)) {
+          deferred.set(id + ":" + minute, {
+            roleId: id, minute, rolePlan: dueRoles.has(id), due: new Set(due),
+          });
+          lastRun.set(id, minute);
+          app.log.info({ roleId: id }, "角色占用，本次计划延后（最多5分钟）");
+          armDeferred();
+          continue;
         }
-        lastRun.set(id, minute);
+        if (launch(role, modules, dueRoles.has(id), due)) lastRun.set(id, minute);
       } catch (err) {
         if (!(err instanceof ApiError)) {
           const { errorName, reason } = describeDispatchError(err);
@@ -207,6 +251,8 @@ export function createSystemSchedulesController(opts: {
   }
 
   function unschedule(id: string) {
+    for (const [key, pending] of deferred)
+      if (pending.roleId === id) deferred.delete(key);
     const pattern = rolePatterns.get(id);
     if (!pattern) return;
     rolePatterns.delete(id);
@@ -228,6 +274,9 @@ export function createSystemSchedulesController(opts: {
   }
 
   function clear() {
+    clearTimeout(deferredTimer);
+    deferredTimer = undefined;
+    deferred.clear();
     for (const { task } of timers.values()) void task.destroy();
     timers.clear();
     managed.clear();
@@ -237,6 +286,10 @@ export function createSystemSchedulesController(opts: {
 
   function apply() {
     if (!cronEnabled) return;
+    // A changed system plan must not revive an old queued override.
+    deferred.clear();
+    clearTimeout(deferredTimer);
+    deferredTimer = undefined;
     managed.clear();
     for (const timer of timers.values()) timer.switches.clear();
     for (const sw of read().switches) {

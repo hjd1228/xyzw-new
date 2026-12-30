@@ -351,7 +351,9 @@ export function createClient(
             const named = responseCommands.get(reply ?? "");
             const matches = (name: CommandName) =>
               name === named || (named === "store_buy" && isStoreBuy(name));
-            const waiter = msg.resp
+            // An explicit response number (including zero) must never fall
+            // back to name matching and acknowledge a different request.
+            const waiter = msg.resp !== undefined
               ? channel.pending.get(msg.resp)
               : [...channel.pending.values()].find(
                   (item) =>
