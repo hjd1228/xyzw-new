@@ -135,6 +135,7 @@ interface DisplayResourceMetric {
 
 export interface RoleDetailPanelProps {
   role: RoleWithOptionalPower;
+  autoRefresh?: boolean;
   groupLabel?: string;
   pausedUntil?: string | null;
   reconnectAfter?: string | null;
@@ -256,6 +257,7 @@ const CONNECTION_BADGE: Record<
 
 export function RoleDetailPanel({
   role,
+  autoRefresh,
   groupLabel,
   pausedUntil,
   reconnectAfter,
@@ -311,7 +313,7 @@ export function RoleDetailPanel({
     refreshError,
     handleRefresh: handleReloadResources,
   } = useRoleResourceRefresh({
-    role,
+    role, autoRefresh,
     onSuccessAfterDiff: async () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.roles });
       if (logsOpenRef.current) {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
+import { useDesktopRoleLayout } from "@/features/tokens/useDesktopRoleLayout";
 import {
   ArrowUpDown,
   Bell,
@@ -171,6 +172,7 @@ const SCOPE_ICON_FILTERS: readonly {
 ];
 
 export function TokensPage() {
+  const desktopLayout = useDesktopRoleLayout();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const currentUser = useAuthStore((state) => state.user);
@@ -1275,6 +1277,7 @@ export function TokensPage() {
                     <RoleDetailPanel
                       key={selectedDetailRole.id}
                       role={selectedDetailRole}
+                      autoRefresh={desktopLayout}
                       groupLabel={roleGroups[selectedDetailRole.id]}
                       pausedUntil={
                         roleSettingsById.get(selectedDetailRole.id)?.pausedUntil
@@ -1836,6 +1839,7 @@ export function TokensPage() {
                     <RoleOverviewCard
                       key={role.id}
                       role={role}
+                      autoRefresh={!desktopLayout && selectedDetailRole?.id === role.id}
                       selected={validSelectedIds.includes(role.id)}
                       isActiveRole={activeRole?.id === role.id}
                       groupLabel={roleGroups[role.id]}

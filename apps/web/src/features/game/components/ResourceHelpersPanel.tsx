@@ -96,7 +96,7 @@ export function ResourceHelpersPanel({ role }: ResourceHelpersPanelProps) {
     refreshDiff,
     refreshError,
     handleRefresh: handleRefreshInventory,
-  } = useRoleResourceRefresh({ role });
+  } = useRoleResourceRefresh({ role, autoRefresh: true });
   const actionMutation = useRoleActionMutation(role.id);
   const triggerRunMutation = useTriggerTaskRunMutation();
 

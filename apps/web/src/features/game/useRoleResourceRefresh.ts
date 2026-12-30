@@ -14,18 +14,18 @@ import {
 
 interface UseRoleResourceRefreshOptions {
   role: Pick<RoleSummary, "id" | "lastResources">;
+  autoRefresh?: boolean;
   onSuccessAfterDiff?: () => Promise<void> | void;
 }
 
 /**
- * Unified manual resource refresh hook for RoleOverviewCard, DailyProgressPanel,
- * and ResourceHelpersPanel.
- * - Never auto-fetches on mount (`enabled: false`).
+ * Refreshes live inventory on entry when requested by a visible panel.
  * - Captures visible snapshot BEFORE `refetch()` so cache writes in `queryFn` never erase the diff.
  * - Guards against double-clicks and role switches.
  */
 export function useRoleResourceRefresh({
   role,
+  autoRefresh = false,
   onSuccessAfterDiff,
 }: UseRoleResourceRefreshOptions) {
   const resourcesQuery = useRoleResourcesQuery(role.id, false);
@@ -108,7 +108,7 @@ export function useRoleResourceRefresh({
       isCurrentSequence: (seq) => mountedRef.current && seqRef.current === seq,
       getPreviousSnapshot: () => effectiveResourcesRef.current,
       fetchResources: async () => {
-        const res = await refetchRef.current();
+        const res = await refetchRef.current({ cancelRefetch: false });
         if (res.isError) {
           return { error: res.error };
         }
@@ -130,6 +130,13 @@ export function useRoleResourceRefresh({
           : "同步角色资源失败，请确认游戏服连接或角色凭证有效。",
     });
   }, []);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    // Effects can be mounted again in StrictMode before the first request starts.
+    const timer = window.setTimeout(() => void handleRefresh(), 0);
+    return () => window.clearTimeout(timer);
+  }, [autoRefresh, role.id, handleRefresh]);
 
   const currentRefreshState =
     refreshState.roleId === role.id

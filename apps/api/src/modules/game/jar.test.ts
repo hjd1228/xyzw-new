@@ -16,7 +16,7 @@ async function setup(t: Parameters<typeof fixture>[0], missingTimer = false) {
       if (command === "bottlehelper_stop") stopTime = 0;
       if (command === "bottlehelper_start") stopTime = Math.floor(Date.now() / 1000) + 3600;
       return { command, ok: true, data: command === "role_getroleinfo"
-        ? { role: { roleId: 7001, ...(missingTimer ? {} : { bottleHelpers: { helperStopTime: stopTime } }) } }
+        ? { role: { roleId: 7001, diamond: 0, gold: 0, items: { 1007: 5 }, ...(missingTimer ? {} : { bottleHelpers: { helperStopTime: stopTime } }) } }
         : { success: true } };
     },
   };
@@ -41,6 +41,15 @@ test("jar refresh only reads timer and returns a verified timestamp", async (t) 
   const result = await f.call(f.path + "/refresh", 200, {}) as { helperStopTime: number; sampledAt: string };
   assert.equal(result.helperStopTime, f.stopTime());
   assert.ok(result.sampledAt);
+  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+});
+
+test("one live resource refresh also updates the cached jar timer without a second game connection", async (t) => {
+  const f = await setup(t);
+  await f.call(f.path.replace(/jar$/, "resources/refresh"), 200, {});
+  const value = await f.call(f.path, 200, undefined, "GET") as { helperStopTime: number; sampledAt: string };
+  assert.equal(value.helperStopTime, f.stopTime());
+  assert.ok(value.sampledAt);
   assert.deepEqual(f.calls, ["role_getroleinfo"]);
 });
 

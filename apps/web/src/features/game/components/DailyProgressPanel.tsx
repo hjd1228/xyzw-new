@@ -86,7 +86,7 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
     refreshError,
     handleRefresh: handleSyncResources,
   } = useRoleResourceRefresh({
-    role,
+    role, autoRefresh: true,
     onSuccessAfterDiff: async () => {
       setResourceLogsRefreshToken((n) => n + 1);
     },

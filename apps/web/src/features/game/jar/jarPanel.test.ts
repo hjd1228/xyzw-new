@@ -36,3 +36,15 @@ test("jar reset button submits directly without a browser confirmation gate", ()
   assert.doesNotMatch(source, /window\.confirm\s*\(/);
   assert.match(source, /onClick=\{\(\) => \{\s*setNotice\(null\);\s*reset\.mutate\(\);\s*\}\}/);
 });
+
+test("only the active layout starts a combined resource and jar refresh; the standalone jar dialog opts in", () => {
+  const page = readFileSync(new URL("../../tokens/pages/TokensPage.tsx", import.meta.url), "utf8");
+  const modal = readFileSync(new URL("../../tokens/components/quick-actions/RoleQuickActionModal.tsx", import.meta.url), "utf8");
+  const resources = readFileSync(new URL("../api.ts", import.meta.url), "utf8");
+  const panel = readFileSync(new URL("./JarStatusPanel.tsx", import.meta.url), "utf8");
+  assert.match(page, /autoRefresh=\{desktopLayout\}/);
+  assert.match(page, /autoRefresh=\{!desktopLayout && selectedDetailRole\?\.id === role\.id\}/);
+  assert.match(modal, /<JarStatusPanel[^>]+autoRefresh/);
+  assert.match(resources, /invalidateQueries\(\{ queryKey: queryKeys\.gameJar\(roleId\), exact: true \}\)/);
+  assert.match(panel, /enabled: autoRefresh && query\.isSuccess && !syncingResources/);
+});

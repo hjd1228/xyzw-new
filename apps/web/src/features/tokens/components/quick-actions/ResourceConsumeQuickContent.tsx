@@ -37,7 +37,7 @@ const CHEST_OPTIONS: ReadonlyArray<{
 export function ResourceConsumeContent({ role, onClose }: QuickActionProps) {
   const actionMutation = useRoleActionMutation(role.id);
   const { effectiveResources, isRefreshing, refreshError, handleRefresh } =
-    useRoleResourceRefresh({ role });
+    useRoleResourceRefresh({ role, autoRefresh: true });
   useAutoFetch(role.id, handleRefresh);
   const [chestItemId, setChestItemId] = useState<number>(2001);
   const [chestCount, setChestCount] = useState("10");
