@@ -2,6 +2,7 @@ import cron, { type ScheduledTask } from "node-cron";
 import { and, eq, isNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { JAR_SCHEDULE_KEY } from "./jar/jobs.js";
 import type { GameModuleKey } from "@xyzw/shared";
 import {
   SYSTEM_SCHEDULE_DEFAULTS,
@@ -88,7 +89,7 @@ export function createSystemSchedulesController(opts: {
   const lastRun = new Map<string, number>();
   let lastTick = -1;
   const deferred = new Map<string, {
-    roleId: string; minute: number; rolePlan: boolean; due: ReadonlySet<string>;
+    roleId: string; minute: number; rolePlan: boolean; due: ReadonlySet<string>; afterJar?: true;
   }>();
   let deferredTimer: NodeJS.Timeout | undefined;
 
@@ -99,16 +100,24 @@ export function createSystemSchedulesController(opts: {
       .where(and(isNull(roles.deletedAt), eq(users.status, "active"),
         eq(roles.autoTaskEnabled, true), eq(configs.enabled, true))).all();
   }
-  function launch(role: Role, modules: GameModuleKey[], rolePlan: boolean, due: ReadonlySet<string>) {
+  function launch(role: Role, modules: GameModuleKey[], rolePlan: boolean, due: ReadonlySet<string>, minute: number) {
     const settings = readSettings(db, role);
     if (paused(settings)) return false;
     if (!managed.size) {
       start(role, modules);
     } else {
-      const plan = scheduledPlan(settings.values, rolePlan ? modules : [], managed, due,
+      const separateJar = managed.has(JAR_SCHEDULE_KEY) && due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY];
+      const otherDue = separateJar ? new Set([...due].filter(key => key !== JAR_SCHEDULE_KEY)) : due;
+      const plan = scheduledPlan(settings.values, rolePlan ? modules : [], managed, otherDue,
         () => readAutomation(db, role).approval.options);
-      if (!plan.modules.length) return false;
-      start(role, plan.modules, plan.scope);
+      if (separateJar) {
+        start(role, ["daily-tasks"], { keys: new Set([JAR_SCHEDULE_KEY]), daily: false, extras: false, scheduledJar: true });
+        if (plan.modules.length) {
+          deferred.set(role.id + ":" + minute, { roleId: role.id, minute, rolePlan, due: otherDue, afterJar: true });
+          armDeferred();
+        }
+      } else if (plan.modules.length) start(role, plan.modules, plan.scope);
+      else return false;
     }
     return true;
   }
@@ -118,18 +127,20 @@ export function createSystemSchedulesController(opts: {
       deferredTimer = undefined;
       const now = Date.now(), minute = Math.floor(now / 60000);
       const current = new Map(eligibleRoles().map(row => [row.role.id, row]));
-      for (const [key, pending] of deferred) {
+      for (const [key, pending] of [...deferred]) {
         const roleId = pending.roleId;
-        if (minute - pending.minute >= 5 ||
+        if (minute - pending.minute >= (pending.afterJar || pending.due.has(JAR_SCHEDULE_KEY) ? 15 : 5) ||
             shanghaiDay(now) !== shanghaiDay(pending.minute * 60000)) {
           deferred.delete(key);
-          app.log.warn({ roleId }, "延后任务超过5分钟或已跨日，已跳过");
+          app.log.warn({ roleId }, pending.due.has(JAR_SCHEDULE_KEY) ? "发条延后超过15分钟或已跨日，未确认重置" : pending.afterJar ? "发条后的其他任务超过15分钟或已跨日，已跳过" : "延后任务超过5分钟或已跨日，已跳过");
           continue;
         }
         if (isClosing() || isMaintenance()) continue;
         const row = current.get(roleId);
         try {
-          if (!row || paused(readSettings(db, row.role))) {
+          const settings = row && readSettings(db, row.role);
+          if (settings && pending.due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY] && paused(settings)) continue;
+          if (!row || !settings || paused(settings)) {
             deferred.delete(key);
             app.log.info({ roleId }, "角色或计划已停用/暂停，取消延后任务");
             continue;
@@ -138,7 +149,7 @@ export function createSystemSchedulesController(opts: {
           deferred.delete(key);
           // Only this old occurrence is completed. It must not consume the
           // actual minute's independently due cron plans.
-          launch(row.role, row.modules, pending.rolePlan, pending.due);
+          launch(row.role, row.modules, pending.rolePlan, pending.due, pending.minute);
         } catch (err) {
           deferred.delete(key);
           const { errorName, reason } = describeDispatchError(err);
@@ -182,7 +193,7 @@ export function createSystemSchedulesController(opts: {
   // Whichever callback fires first sees all matching expressions, including
   // the role plan. A fast job may finish before the next callback arrives.
   function dispatch(source: Timer, date: Date, scheduled: boolean) {
-    if (isClosing() || isMaintenance()) return;
+    if (isClosing()) return;
     const minute = Math.floor(date.getTime() / 60000);
     if (scheduled && minute <= lastTick) return;
     if (scheduled) lastTick = minute;
@@ -200,17 +211,21 @@ export function createSystemSchedulesController(opts: {
       if ((!dueRoles.has(id) && !due.size) || lastRun.get(id) === minute)
         continue;
       try {
-        if (paused(readSettings(db, role))) continue;
-        if (gameBusy(id)) {
+        const settings = readSettings(db, role);
+        const deferJar = due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY];
+        const isPaused = isMaintenance() || paused(settings);
+        if (isPaused && !deferJar) continue;
+        if (isPaused || gameBusy(id)) {
           deferred.set(id + ":" + minute, {
-            roleId: id, minute, rolePlan: dueRoles.has(id), due: new Set(due),
+            roleId: id, minute, rolePlan: dueRoles.has(id),
+            due: deferJar ? new Set(due) : new Set([...due].filter(key => key !== JAR_SCHEDULE_KEY)),
           });
           lastRun.set(id, minute);
-          app.log.info({ roleId: id }, "角色占用，本次计划延后（最多5分钟）");
+          app.log.info({ roleId: id, jar: deferJar }, "角色占用或暂停，本次计划延后等待空闲");
           armDeferred();
           continue;
         }
-        if (launch(role, modules, dueRoles.has(id), due)) lastRun.set(id, minute);
+        if (launch(role, modules, dueRoles.has(id), due, minute)) lastRun.set(id, minute);
       } catch (err) {
         if (!(err instanceof ApiError)) {
           const { errorName, reason } = describeDispatchError(err);

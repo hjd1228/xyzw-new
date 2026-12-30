@@ -1425,6 +1425,7 @@ test("C3-05, C3-06, C3-07: loadLatest rejects mutated fixed fields for same batc
     teamId: 4,
   });
   assert.equal(dualLabel.includes("临时切换 4 号槽"), true);
+  assert.match(dualLabel, /竞技场最多 5 场（进度达标即停）/);
 
   const failedBeforeInitial: ResourceBatch = {
     roleId: ROLE_A,

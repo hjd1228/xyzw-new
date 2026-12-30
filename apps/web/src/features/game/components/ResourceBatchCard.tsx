@@ -39,7 +39,7 @@ import {
 } from "@/features/game/resourceBatches";
 import { OperationLogsSection } from "@/features/task-control/components/OperationLogsSection";
 import { formatShanghaiDateTime } from "@/features/game/warAnalytics";
-import { getBatchTeamSlotId } from "@/features/game/arena/arenaBatchFormat";
+import { getBatchTeamSlotId, hasUnsentFightsAtMonthlyGoal } from "@/features/game/arena/arenaBatchFormat";
 
 /**
  * Receipt binding shared by every C3 entry (desktop panels + 390px quick modal).
@@ -613,6 +613,7 @@ export function ResourceBatchCard({
               const resourceLabel = BATCH_RESOURCE_LABELS[line.key];
               const isAtGoalZero = line.planned === 0;
               const isPlanUnknown = line.planned === null;
+              const arenaGoalReached = hasUnsentFightsAtMonthlyGoal(batch, line);
               return (
                 <div
                   key={line.key}
@@ -633,6 +634,7 @@ export function ResourceBatchCard({
                           已达目标 · 计划 0（无消耗）
                         </Badge>
                       )}
+                      {arenaGoalReached && <Badge tone="ok" className="text-[10px]">已达月度目标 · 不再挑战</Badge>}
                       {line.unconfirmed > 0 && (
                         <Badge tone="danger" className="font-mono text-[10px] tabular-nums">
                           待核对 {line.unconfirmed}
@@ -681,7 +683,7 @@ export function ResourceBatchCard({
                     </div>
                     <div className="rounded-[8px] bg-[var(--surface-fill)]/55 px-2.5 py-1.5">
                       <div className="text-[10px] text-[var(--ink-muted)]">
-                        未发送次数
+                        {arenaGoalReached ? "达标后未发送" : "未发送次数"}
                       </div>
                       <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
                         {line.remaining === null ? "未知" : line.remaining}

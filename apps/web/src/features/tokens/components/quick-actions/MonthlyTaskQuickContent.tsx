@@ -386,7 +386,7 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
             </div>
           </div>
           <div className="rounded-[10px] bg-[var(--surface-canvas)] px-3 py-2 dark:bg-[var(--surface-canvas)]">
-            <div className="text-[11px] text-[var(--ink-secondary)]">剩余次数</div>
+            <div className="text-[11px] text-[var(--ink-secondary)]">剩余进度</div>
             <div className="mt-0.5 font-mono text-[15px] font-bold text-[var(--ink-primary)] tabular-nums dark:text-[var(--ink-primary)]">
               {arenaRemaining !== null ? arenaRemaining : "—"}
             </div>
@@ -452,7 +452,7 @@ export function MonthlyTaskContent({ role, onClose }: QuickActionProps) {
                 ? "本月竞技场已满额"
                 : arenaRemaining === null
                   ? "查询并一键满额"
-                  : `一键满额（补 ${arenaRemaining} 次）`}
+                  : `一键满额（差 ${arenaRemaining} 点进度）`}
           </span>
         </button>
       </section>

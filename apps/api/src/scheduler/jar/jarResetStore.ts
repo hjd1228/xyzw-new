@@ -1,4 +1,4 @@
-import { and, eq, desc, isNotNull } from "drizzle-orm";
+import { and, eq, desc, inArray, isNotNull } from "drizzle-orm";
 import { JarStatusSchema } from "@xyzw/contracts";
 import type { Db } from "../../db/client.js";
 import type { Role } from "../../db/schema/roles.js";
@@ -18,7 +18,10 @@ export function jarStatus(db: Db, input: Role, requestedRunId?: string) {
   const role = jarRole(db, input.id);
   const same = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.server, role.server),
     eq(jarResetOperations.gameRoleId, role.gameRoleId ?? ""));
-  const operation = db.select().from(jarResetOperations).where(same).orderBy(desc(jarResetOperations.updatedAt), desc(jarResetOperations.operationId)).get();
+  const latest = db.select().from(jarResetOperations).where(same).orderBy(desc(jarResetOperations.updatedAt), desc(jarResetOperations.operationId)).get();
+  const operation = latest?.phase === "failed" ? db.select().from(jarResetOperations)
+    .where(and(same, inArray(jarResetOperations.phase, [...pendingJarPhases])))
+    .orderBy(desc(jarResetOperations.updatedAt)).get() ?? latest : latest;
   const success = db.select().from(jarResetOperations).where(and(same, eq(jarResetOperations.phase, "completed")))
     .orderBy(desc(jarResetOperations.updatedAt)).get();
   const snapshot = db.select().from(jarSnapshots).where(and(eq(jarSnapshots.roleId, role.id),

@@ -57,6 +57,10 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
     fishGroups: [] as number[],
     recruitGroups: [] as number[],
     battleId: undefined as number | undefined,
+    arenaFreeUsed: undefined as number | undefined,
+    arenaGains: [] as number[],
+    arenaResults: [] as (boolean | undefined)[],
+    profileRejections: [] as string[],
     badRead: false,
     missingProgress: false,
     partial: false,
@@ -78,6 +82,8 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
       calls.push(command);
       commands[command as CommandName].payload.parse(payload ?? {});
       await state.hook(command);
+      if (command === "role_getroleinfo" && state.writeCount > 0 && state.profileRejections.length)
+        return { command, ok: false, errorMessage: state.profileRejections.shift()! };
       let data: unknown = {};
       function spend(id: number, n: number) {
         state.writeCount++;
@@ -90,11 +96,17 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
               gold: 0,
               diamond: 0,
               items: state.badRead ? {} : { ...items },
-              ...(state.freeUsed !== undefined && {
+              ...((state.freeUsed !== undefined || state.arenaFreeUsed !== undefined) && {
                 statistics: {
-                  "artifact:normal:lottery:time": Math.floor(Date.now() / 1000),
-                  "ar:normal:lo:cnt": state.freeUsed,
+                  ...(state.arenaFreeUsed !== undefined && { "area:arena:last": state.arenaFreeUsed }),
+                  ...(state.freeUsed !== undefined && {
+                    "artifact:normal:lottery:time": Math.floor(Date.now() / 1000),
+                    "ar:normal:lo:cnt": state.freeUsed,
+                  }),
                 },
+              }),
+              ...(state.arenaFreeUsed !== undefined && {
+                statisticsTime: { "area:arena:last": Math.floor(Date.now() / 1000) },
               }),
             },
           };
@@ -138,12 +150,21 @@ async function setup(t: TestContext, now = "2026-12-16T10:00:00+08:00") {
         case "arena_getareatarget":
           data = { list: [{ roleId: 45 }] };
           break;
-        case "fight_startareaarena":
-          spend(1007, 1);
+        case "fight_startareaarena": {
+          if (state.arenaFreeUsed !== undefined && state.arenaFreeUsed < 3) {
+            state.arenaFreeUsed++;
+            if (state.chargeFree) spend(1007, 1);
+            else state.writeCount++;
+          } else spend(1007, 1);
           assert.deepEqual(payload, { targetId: 45, battleVersion: 7 });
-          state.arena++;
-          data = { battleId: state.battleId ?? state.arena };
+          state.arena += state.arenaGains.shift() ?? 1;
+          const won = state.arenaResults.shift();
+          data = {
+            battleId: state.battleId ?? state.arena,
+            ...(won !== undefined && { battleData: { result: { isWin: won } } }),
+          };
           break;
+        }
         case "presetteam_getinfo":
           data = { presetTeamInfo: { useTeamId: state.team } };
           break;
@@ -383,6 +404,112 @@ test("C3 chest, recruit, gold rod and monthly batches confirm exact quantities, 
     [13, 0],
   );
   assert.deepEqual(fish.progress, { fish: 320, arena: 240 });
+});
+
+test("monthly arena fills 130 to 240 by progress, not by using all 110 planned fights", async (t) => {
+  const { state, calls, items, start, end, read } = await setup(t);
+  state.arena = 130;
+  state.arenaFreeUsed = 1;
+  state.arenaGains = Array(55).fill(2);
+  state.arenaResults = Array(55).fill(true);
+  items[1007] = 4341;
+  const batch = await end((await start({ ...monthly, fish: 0, arena: 110 })).batchId);
+  assert.equal(batch.status, "completed");
+  assert.deepEqual(batch.progress, { fish: 307, arena: 240 });
+  assert.deepEqual(batch.lines[0], {
+    key: "arena-ticket", planned: 110, completed: 55, unconfirmed: 0,
+    remaining: 55, before: 4341, balance: 4288,
+    arena: { date: "2026-12-16", freeBefore: 2, freeRemaining: 0,
+      freeCompleted: 2, ticketsUsed: 53 },
+  });
+  assert.equal(calls.filter(cmd => cmd === "fight_startareaarena").length, 55);
+  assert.equal(state.team, 2);
+  assert.deepEqual(await read(batch.batchId), batch);
+  assert.equal(c.ResourceBatchSchema.safeParse({ ...batch,
+    progress: { ...batch.progress, arena: 239 },
+  }).success, false);
+});
+
+test("monthly arena keeps the fight cap and supports mixed wins and losses at the goal", async (t) => {
+  const { state, items, start, end } = await setup(t);
+  state.arena = 235;
+  state.arenaGains = [2];
+  state.arenaResults = [true];
+  const capped = await end((await start({ ...monthly, fish: 0, arena: 1 })).batchId);
+  assert.equal(capped.status, "completed");
+  assert.equal(capped.progress?.arena, 237);
+  assert.equal(capped.lines[0]?.completed, 1);
+  state.arenaGains = [2, 1];
+  state.arenaResults = [true, false];
+  const full = await end((await start({ ...monthly, fish: 0, arena: 3 })).batchId);
+  assert.equal(full.status, "completed");
+  assert.equal(full.progress?.arena, 240);
+  assert.equal(full.lines[0]?.completed, 2);
+  assert.equal(full.lines[0]?.remaining, 1);
+  assert.equal(items[1007], 3);
+
+  state.arena = 239;
+  state.arenaGains = [2];
+  state.arenaResults = [true];
+  const over = await end((await start({ ...monthly, fish: 0, arena: 3 })).batchId);
+  assert.equal(over.status, "completed");
+  assert.equal(over.progress?.arena, 241);
+  assert.equal(over.lines[0]?.completed, 1);
+  assert.equal(items[1007], 2);
+});
+
+test("monthly arena still stops for unsupported progress jumps or unexpected ticket charges", async (t) => {
+  const { state, start, end } = await setup(t);
+  for (const [gain, won, charge, reason] of [
+    [0, false, false, "progress_mismatch"],
+    [2, undefined, false, "progress_mismatch"],
+    [2, false, false, "progress_mismatch"],
+    [3, true, false, "progress_mismatch"],
+    [2, true, true, "balance_mismatch"],
+  ] as const) {
+    state.arena = 130;
+    state.arenaFreeUsed = 1;
+    state.arenaGains = [gain];
+    state.arenaResults = [won];
+    state.chargeFree = charge;
+    state.battleId = 101;
+    const batch = await end((await start({ ...monthly, fish: 0, arena: 110 })).batchId);
+    assert.equal(batch.status, "failed");
+    assert.equal(batch.reason, reason);
+    assert.equal(batch.lines[0]?.unconfirmed, 1);
+    assert.equal(batch.lines[0]?.remaining, 109);
+  }
+  assert.equal(state.writeCount, 5);
+});
+
+test("monthly arena retries only the throttled profile query and resumes from confirmed progress", async (t) => {
+  const { calls, state, start, end } = await setup(t);
+  state.profileRejections = Array(2).fill("游戏服务拒绝请求（操作太快，请稍后再试）");
+  const batch = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(batch.status, "completed");
+  assert.equal(batch.progress?.arena, 240);
+  assert.equal(state.writeCount, 2);
+  assert.equal(calls.filter(cmd => cmd === "role_getroleinfo").length, 5);
+  assert.equal(batch.logs?.filter(log => log.includes("仅重试本次查询")).length, 2);
+});
+
+test("monthly arena identifies exhausted inventory and failed monthly readbacks separately", async (t) => {
+  const { state, calls, start, end } = await setup(t);
+  state.profileRejections = Array(3).fill("游戏服务拒绝请求（操作太快，请稍后再试）");
+  const first = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(first.reason, "arena_balance_unverified");
+  assert.equal(first.lines[0]?.unconfirmed, 1);
+  assert.equal(first.progress?.arena, 239);
+  assert.equal(state.writeCount, 1);
+  assert.equal(calls.filter(cmd => cmd === "role_getroleinfo").length, 4);
+  state.hook = async (command) => {
+    if (command === "activity_get" && state.writeCount === 2) state.missingProgress = true;
+  };
+  const second = await end((await start({ ...monthly, fish: 0 })).batchId);
+  assert.equal(second.reason, "arena_progress_unverified");
+  assert.equal(second.lines[0]?.unconfirmed, 1);
+  assert.equal(second.lines[0]?.balance, 4);
+  assert.equal(state.writeCount, 2);
 });
 
 test("C3 lost reply reads back once, keeps original receipts and never resends", async (t) => {
@@ -913,13 +1040,13 @@ test("arena rejects missing or repeated battle IDs, leaves the last fight pendin
   const { state, start, end, calls } = await setup(t);
   state.battleId = 0;
   const invalid = await end((await start({ ...monthly, fish: 0 })).batchId);
-  assert.equal(invalid.reason, "upstream_error");
+  assert.equal(invalid.reason, "arena_fight_unconfirmed");
   assert.equal(invalid.lines[0]?.unconfirmed, 1);
   assert.equal(invalid.lines[0]?.completed, 0);
   state.battleId = 99;
   state.arena = 237;
   const repeated = await end((await start({ ...monthly, fish: 0 })).batchId);
-  assert.equal(repeated.reason, "upstream_error");
+  assert.equal(repeated.reason, "arena_fight_unconfirmed");
   assert.equal(repeated.lines[0]?.completed, 1);
   assert.equal(repeated.lines[0]?.unconfirmed, 1);
   assert.equal(repeated.lines[0]?.remaining, 1);
@@ -933,7 +1060,7 @@ test("a lost arena response remains pending even if inventory and progress happe
   const { state, start, end } = await setup(t);
   state.failAt = 1;
   const batch = await end((await start({ ...monthly, fish: 0 })).batchId);
-  assert.equal(batch.reason, "upstream_error");
+  assert.equal(batch.reason, "arena_fight_unconfirmed");
   assert.equal(batch.lines[0]?.completed, 0);
   assert.equal(batch.lines[0]?.unconfirmed, 1);
   assert.equal(batch.progress?.arena, 239);

@@ -16,7 +16,7 @@ function setup(t: TestContext) {
   f.handlers.role_getroleinfo = () => ({ role: { ...f.actor, bottleHelpers: { helperStopTime: state.stopTime } } });
   f.handlers.bottlehelper_stop = () => { state.stopTime = 0; return { success: true }; };
   f.handlers.bottlehelper_start = () => { state.stopTime = Math.floor(Date.now() / 1000) + 3600; return { success: true }; };
-  const run = (operationId = randomUUID()) => resetJar({ db: f.db, role: f.role, send: f.send,
+  const run = (operationId = randomUUID(), recover = false) => resetJar({ db: f.db, role: f.role, send: f.send, recover,
     enabled: () => state.enabled, operationId, runId: operationId,
     wait: async ms => { delays.push(ms); t.mock.timers.tick(ms); }, log: m => f.logs.push(m) });
   return { ...f, run, state, delays };
@@ -47,6 +47,49 @@ test("a lost start is persisted and cannot be replayed by a new operation id", a
   assert.equal(jarStatus(f.db, f.role).operation?.phase, "start_sent");
   await assert.rejects(f.run());
   assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
+});
+
+test("a scheduled reset retries a definitively refused start only once after verifying the stopped timer", async t => {
+  const f = setup(t), original = f.handlers.bottlehelper_start!;
+  let starts = 0;
+  f.handlers.bottlehelper_start = payload => {
+    if (++starts === 1) throw new GameFailure("游戏服务拒绝请求（操作太快，请稍后再试）", true);
+    return original(payload);
+  };
+  await f.run(undefined, true);
+  assert.deepEqual(f.delays, [500, 5000]);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start", "bottlehelper_start"]);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "completed");
+});
+
+test("a scheduled reset only verifies an uncertain start and never resends it", async t => {
+  const f = setup(t);
+  f.handlers.bottlehelper_start = () => {
+    f.state.stopTime = Math.floor(Date.now() / 1000) + 3600;
+    throw new GameFailure("指令超时");
+  };
+  await f.run(undefined, true);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "completed");
+});
+
+test("an unclassified upstream rejection never triggers an automatic write retry", async t => {
+  const f = setup(t);
+  f.handlers.bottlehelper_start = () => { throw new GameFailure("游戏服务拒绝请求（错误码 200350）", true); };
+  await assert.rejects(f.run(undefined, true), /200350/);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "stop_confirmed");
+});
+
+test("a scheduled reset uses timer evidence after a lost stop but never reissues the stop", async t => {
+  const f = setup(t);
+  f.handlers.bottlehelper_stop = () => {
+    f.state.stopTime = 0;
+    throw new GameFailure("指令超时");
+  };
+  await f.run(undefined, true);
+  assert.deepEqual(f.actions.map(a => a.command), ["bottlehelper_stop", "bottlehelper_start"]);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "completed");
 });
 
 test("a definitively rejected start can resume without stopping again", async t => {

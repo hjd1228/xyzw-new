@@ -11,6 +11,7 @@ import { createStubProtocolAdapter } from "@xyzw/shared";
 import { openDatabase } from "../db/client.js";
 import { logs, runs, systemTaskSchedules } from "../db/schema/workbench.js";
 import { dailyActions, operations } from "../db/schema/game.js";
+import { jarResetOperations } from "../db/schema/jar.js";
 import { account, fixture, key } from "../test/client.js";
 import { sampleRole } from "../test/automation.js";
 
@@ -45,6 +46,7 @@ async function setup(
     ...sampleRole(),
     gold: 1000,
     hangUp: { lastTime: Date.now() / 1000 - 36000 },
+    bottleHelpers: { helperStopTime: Math.floor(Date.now() / 1000) + 60 },
     signInReward: {} as Record<string, unknown>,
   };
   const failure = new Map<string, string>();
@@ -73,6 +75,8 @@ async function setup(
         if (command === "role_getroleinfo")
           data = { role: structuredClone(player) };
         if (command === "friend_batch") player.dailyTask.complete[3] = 3;
+        if (command === "bottlehelper_stop") player.bottleHelpers.helperStopTime = 0;
+        if (command === "bottlehelper_start") player.bottleHelpers.helperStopTime = Math.floor(Date.now() / 1000) + 28800;
         if (command === "legacy_getinfo")
           data = { roleLegacy: { hangUpBeginTime: 0 } };
         if (command === "apex_getroleinfo")
@@ -134,6 +138,26 @@ async function setup(
         .map((row) => row.key),
   };
 }
+
+test("a four-hour automatic jar reset has a separate confirmed run even if the colliding daily task fails", async (t) => {
+  const jar = "0 */4 * * *";
+  const f = await setup(t, "08:00", { "living.refillJarClock": true, "daily.dailyDeal": true }, [
+    ["living.refillJarClock", jar], ["daily.dailyDeal", morning],
+  ], true);
+  f.failure.set("discount_claimreward", "指令超时");
+  await f.trigger(jar);
+  await next();
+  const first = f.history()[0]!;
+  assert.equal(first.status, "succeeded", f.messages().join(" | "));
+  const [operation] = f.db.select().from(jarResetOperations).all();
+  assert.equal(operation?.runId, first.id);
+  assert.equal(operation?.phase, "completed");
+  assert.ok(!f.calls.includes("discount_claimreward"));
+  t.mock.timers.tick(60000);
+  await next(); await next();
+  assert.equal(f.history().at(-1)?.status, "failed");
+  assert.equal(f.calls.filter(cmd => cmd === "bottlehelper_start").length, 1);
+});
 
 test("a signed sign-in map does not stop unrelated daily work before the first chest", async (t) => {
   const f = await setup(

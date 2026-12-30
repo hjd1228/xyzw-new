@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  MONTHLY_TARGETS,
   resourceBatchPlan,
   type ResourceBatch,
   type ResourceBatchReason,
@@ -17,9 +18,11 @@ import { formation, FormationUnconfirmed } from "./formation.js";
 import {
   ARENA_HELPER_PACE_MS,
   ARENA_MAX_FREE_PER_DAY,
+  arenaFightWon,
   arenaLevelAllowed,
   arenaSession,
   checkArenaBalance,
+  confirmsMonthlyArenaGain,
   defaultPaceWait,
   freeArenaRemaining,
   MONTHLY_ARENA_PACE_MS,
@@ -31,6 +34,7 @@ import { monthlyPeriod, readFishingProgress, readProgress } from "./monthly.js";
 import { freeFishingRemaining, checkFishingBalance } from "./fishing.js";
 import { shanghaiDay } from "./reports.js";
 import { readBatchBalances } from "./resources.js";
+import { pacedProfileReader } from "./resources/profileRead.js";
 
 type Line = ResourceBatch["lines"][number];
 export function appendBatchLog(batch: ResourceBatch, message: string) {
@@ -118,6 +122,7 @@ export async function executeResourceBatch(
 ): Promise<ResourceBatchReason | null> {
   const { action } = batch;
   const monthly = action.actionId === "monthly.fill";
+  const appendLog = (message: string) => appendBatchLog(batch, message);
   const selection: ArenaSelection | undefined =
     action.actionId === "arena" && hasArenaOptions(action)
       ? {
@@ -145,8 +150,11 @@ export async function executeResourceBatch(
     samePeriod();
     if (arena && !monthlyPeriod().arenaOpen) throw new Halt("arena_closed");
   }
+  const readProfile = pacedProfileReader((msg) => appendLog(msg), signal, wait);
   async function balance(line: Line) {
-    const role = await send("role_getroleinfo");
+    const role = monthly && line.key === "arena-ticket"
+      ? await readProfile(send, samePeriod)
+      : await send("role_getroleinfo");
     if (selection)
       selection.selfId = readProfileRoleId(role) ?? selection.selfId;
     return {
@@ -160,7 +168,6 @@ export async function executeResourceBatch(
       arenaLevelOk: arenaLevelAllowed(role, !!selection),
     };
   }
-  const appendLog = (message: string) => appendBatchLog(batch, message);
   const prepareArena = arenaSession(
     send,
     () => check(true),
@@ -216,11 +223,7 @@ export async function executeResourceBatch(
         const rawResult = await consume();
         const result = acknowledgment.parse(rawResult);
         failed = result.success === false;
-        if (arena && rawResult && typeof rawResult === "object") {
-          const bd = (rawResult as { battleData?: { result?: { isWin?: unknown } } })
-            .battleData;
-          if (typeof bd?.result?.isWin === "boolean") fightWon = bd.result.isWin;
-        }
+        if (arena) fightWon = arenaFightWon(rawResult);
       } catch {
         failed = true;
       }
@@ -254,6 +257,11 @@ export async function executeResourceBatch(
       if (fish) {
         fish.freeRemaining = after?.free ?? null;
         if (fishProgress !== undefined) fish.progress = fishProgress;
+      }
+      if (monthly && arena) {
+        if (failed) throw new Halt("arena_fight_unconfirmed");
+        if (after === null) throw new Halt("arena_balance_unverified");
+        if (!progress) throw new Halt("arena_progress_unverified");
       }
       if (
         (arena && failed) ||
@@ -296,8 +304,10 @@ export async function executeResourceBatch(
       if (
         progress &&
         previous &&
-        (progress.fish - previous.fish !== (arena ? 0 : n) ||
-          progress.arena - previous.arena !== (arena ? 1 : 0))
+        (arena
+          ? progress.fish !== previous.fish ||
+            !confirmsMonthlyArenaGain(progress.arena - previous.arena, fightWon)
+          : progress.fish - previous.fish !== n || progress.arena !== previous.arena)
       )
         throw new Halt("progress_mismatch");
       if (fish) {
@@ -312,6 +322,8 @@ export async function executeResourceBatch(
       line.unconfirmed = 0;
       persist();
       if (failed) throw new Halt("upstream_error");
+      // Keep the original budget and the number of unsent fights on record.
+      if (arena && progress && progress.arena >= MONTHLY_TARGETS.arena) return;
       if (line.remaining) {
         check(arena);
         if (arena && !after.arenaLevelOk) throw new Halt("arena_closed");

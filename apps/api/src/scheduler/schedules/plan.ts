@@ -18,6 +18,7 @@ export type ScheduleScope = {
   daily: boolean;
   /** Internal scope used only by the explicit manual jar-reset endpoint. */
   manualJar?: true;
+  scheduledJar?: true;
 };
 
 const rules = new Set<Setting>([

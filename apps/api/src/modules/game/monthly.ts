@@ -3,9 +3,11 @@ import { MONTHLY_TARGETS, monthlyPeriodAt, type RoleAction, type MonthlyStopSche
 import type { Send } from "./actions.js";
 import {
   arenaBalance,
+  arenaFightWon,
   arenaLevelAllowed,
   arenaSession,
   checkArenaBalance,
+  confirmsMonthlyArenaGain,
   defaultPaceWait,
   MONTHLY_ARENA_PACE_MS,
   MONTHLY_FISH_PACE_MS,
@@ -84,6 +86,7 @@ export async function fillMonthly(
     const goal = key === "fish" ? fishGoal : MONTHLY_TARGETS.arena;
     while (progress[key] < goal && completed[key] < input[key]) {
       if (crossedMonth()) return "period_changed";
+      let won: boolean | undefined;
       if (key === "fish") {
         fishing ??= fishingBalance(await send("role_getroleinfo"));
         if (period.date !== shanghaiDay()) return "period_changed";
@@ -119,7 +122,7 @@ export async function fillMonthly(
         if (crossedMonth()) return "period_changed";
         if (!monthlyPeriod().arenaOpen) return "arena_closed";
         if (!fight) throw new Error("Missing arena opponent");
-        await fight();
+        won = arenaFightWon(await fight());
       }
       if (crossedMonth() || (key === "fish" && period.date !== shanghaiDay()))
         return "period_changed";
@@ -130,7 +133,9 @@ export async function fillMonthly(
       const other = key === "fish" ? "arena" : "fish";
       const changed = after[other] !== progress[other];
       progress = after;
-      if (gain <= 0 || gain > n || changed) return "progress_mismatch";
+      if (changed || (key === "arena"
+        ? !confirmsMonthlyArenaGain(gain, won)
+        : gain <= 0 || gain > n)) return "progress_mismatch";
       if (key === "fish") {
         const next = fishingBalance(await send("role_getroleinfo"));
         if (period.date !== shanghaiDay()) return "period_changed";
@@ -140,12 +145,12 @@ export async function fillMonthly(
       } else {
         const next = await readArenaRole();
         if (crossedMonth()) return "period_changed";
-        const reason = checkArenaBalance(arenaState!, next, gain);
+        const reason = checkArenaBalance(arenaState!, next, n);
         if (reason) return reason;
         arenaState = next;
       }
-      completed[key] += gain;
-      if (gain !== n) return "progress_mismatch";
+      completed[key] += key === "arena" ? n : gain;
+      if (key === "fish" && gain !== n) return "progress_mismatch";
       if (progress[key] < goal && completed[key] < input[key]) {
         const paceMs =
           key === "arena"

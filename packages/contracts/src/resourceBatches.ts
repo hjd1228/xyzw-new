@@ -131,6 +131,9 @@ const reason = z.enum([
   "period_changed",
   "arena_closed",
   "no_eligible_target",
+  "arena_fight_unconfirmed",
+  "arena_balance_unverified",
+  "arena_progress_unverified",
   "upstream_error",
   "interrupted",
   "lineup_unconfirmed",
@@ -235,7 +238,9 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
           (fish?.freeBefore ?? arena?.freeBefore ?? 0) > l.before)
     )
       return false;
-    if (b.status === "completed" && (l.remaining || l.unconfirmed))
+    const monthlyArena = monthly && l.key === "arena-ticket";
+    const arenaGoalReached = monthlyArena && b.progress!.arena >= MONTHLY_TARGETS.arena;
+    if (b.status === "completed" && (l.unconfirmed || (l.remaining && !arenaGoalReached)))
       return false;
     if (b.status === "stopped" && l.unconfirmed) return false;
     if (
@@ -244,12 +249,12 @@ export const ResourceBatchSchema = ResourceBatchStartSchema.extend({
       l.before - (fish?.rodsUsed ?? arena?.ticketsUsed ?? l.completed) !== l.balance
     )
       return false;
-    const field = l.key === "arena-ticket" ? "arena" : "fish";
-    return (
-      !monthly ||
-      (b.status === "failed" && b.lines.some((row) => row.unconfirmed > 0)) ||
-      b.progress![field] === b.initial![field] + l.completed
-    );
+    if (!monthly || (b.status === "failed" && b.lines.some((row) => row.unconfirmed > 0)))
+      return true;
+    if (!monthlyArena) return b.progress!.fish === b.initial!.fish + l.completed;
+    // Monthly progress is not the number of fights: a verified win can add two.
+    const gain = b.progress!.arena - b.initial!.arena;
+    return gain >= l.completed && gain <= 2 * l.completed;
   });
 });
 export type ResourceBatch = z.infer<typeof ResourceBatchSchema>;
