@@ -1,6 +1,15 @@
-import type { ResourceAction } from "@xyzw/contracts";
+import { MONTHLY_TARGETS, type ResourceAction, type ResourceBatch } from "@xyzw/contracts";
 
 type ArenaAction = Extract<ResourceAction, { actionId: "arena" }>;
+
+export function hasUnsentFightsAtMonthlyGoal(
+  batch: ResourceBatch,
+  line: ResourceBatch["lines"][number],
+) {
+  return batch.action.actionId === "monthly.fill" && batch.status === "completed" &&
+    line.key === "arena-ticket" && !line.unconfirmed && (line.remaining ?? 0) > 0 &&
+    (batch.progress?.arena ?? 0) >= MONTHLY_TARGETS.arena;
+}
 
 function serializeManualLineups(action: ArenaAction): string {
   return JSON.stringify(

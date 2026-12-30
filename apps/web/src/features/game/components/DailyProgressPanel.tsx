@@ -576,7 +576,7 @@ export function DailyProgressPanel({ role }: DailyProgressPanelProps) {
                   </div>
                 </div>
                 <div className="rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2.5 dark:bg-[var(--surface-canvas)]">
-                  <div className="text-[11px] text-[var(--ink-muted)]">剩余次数</div>
+                  <div className="text-[11px] text-[var(--ink-muted)]">剩余进度</div>
                   <div className="mt-1 font-mono text-[16px] font-bold text-[var(--ink-primary)] tabular-nums">
                     {arenaRemaining !== null ? arenaRemaining : "—"}
                   </div>

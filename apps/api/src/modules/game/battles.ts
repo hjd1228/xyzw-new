@@ -58,6 +58,25 @@ export function checkArenaBalance(
   return null;
 }
 
+const arenaResult = z.object({ isWin: z.boolean() });
+const arenaReceipt = z.object({
+  battleData: z.object({ result: z.unknown() }),
+});
+export function arenaFightWon(receipt: unknown): boolean | undefined {
+  const raw = arenaReceipt.safeParse(receipt).data?.battleData.result;
+  if (typeof raw !== "string") return arenaResult.safeParse(raw).data?.isWin;
+  if (raw.length > 262144) return;
+  try {
+    return arenaResult.safeParse(JSON.parse(raw)).data?.isWin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function confirmsMonthlyArenaGain(gain: number, won: boolean | undefined) {
+  return gain === 1 || (gain === 2 && won === true);
+}
+
 export type PaceWait = (ms: number, signal?: AbortSignal) => Promise<void>;
 export const defaultPaceWait: PaceWait = async (ms, signal) => {
   if (ms <= 0) return;

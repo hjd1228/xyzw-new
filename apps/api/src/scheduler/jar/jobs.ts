@@ -7,6 +7,23 @@ import { iso } from "../../plugins/auth.js";
 import { conflict } from "../../plugins/errorHandler.js";
 import type { ScheduleScope } from "../schedules/plan.js";
 import { jarStatus } from "./jarResetStore.js";
+import { resetJar } from "./jarReset.js";
+
+export const JAR_SCHEDULE_KEY = "living.refillJarClock";
+
+export function queueJarReset(db: Db, current: Role, runId: string) {
+  db.insert(jarResetOperations).values({
+    roleId: current.id, operationId: runId, runId,
+    server: current.server, gameRoleId: current.gameRoleId ?? "",
+    phase: "queued", message: "发条重置任务已排队", updatedAt: iso(),
+  }).run();
+}
+
+export async function runScheduledJar(options: Parameters<typeof resetJar>[0]) {
+  const result = await resetJar({ ...options, recover: true });
+  if ("jar" in result) return undefined;
+  return "发条本轮未确认重置 · " + result.skipReason;
+}
 
 type StartManualRun = (
   current: Role,
@@ -34,11 +51,7 @@ export function createStartJarReset(db: Db, start: StartManualRun) {
     }
     if (jarStatus(db, current).cooldownUntil) throw conflict();
     return db.transaction(() => {
-      db.insert(jarResetOperations).values({
-        roleId: current.id, operationId: requestId, runId: requestId,
-        server: current.server, gameRoleId: current.gameRoleId ?? "",
-        phase: "queued", message: "发条重置任务已排队", updatedAt: iso(),
-      }).run();
+      queueJarReset(db, current, requestId);
       return start(current, "manual", ["daily-tasks"], {
         keys: new Set(["living.refillJarClock"]), daily: true, extras: false, manualJar: true,
       }, requestId);
@@ -46,7 +59,7 @@ export function createStartJarReset(db: Db, start: StartManualRun) {
   };
 }
 
-// Called in the run transition transaction. A queued explicit reset can fail
+// Called in the run transition transaction. A queued reset can fail
 // before its first verified timer read; close only that run's placeholder.
 export function failQueuedJarReset(db: Db, roleId: string, runId: string) {
   const identity = db.select({ gameRoleId: roles.gameRoleId }).from(roles)

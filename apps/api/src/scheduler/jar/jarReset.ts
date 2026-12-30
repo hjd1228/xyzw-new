@@ -8,6 +8,7 @@ import { iso } from "../../plugins/auth.js";
 import { readProfileRoleId } from "../../modules/wechat/direct.js";
 import { gameDate, type Send } from "../../modules/game/actions.js";
 import { defaultPaceWait, type PaceWait } from "../../modules/game/battles.js";
+import { isGameThrottle } from "../../modules/game/resources/profileRead.js";
 import { GameFailure } from "../gameFailure.js";
 import { jarRole, saveJarSnapshot, pendingJarPhases, JAR_RESET_COOLDOWN_MS } from "./jarResetStore.js";
 
@@ -15,6 +16,7 @@ const timer = z.object({ role: z.object({ bottleHelpers: z.object({
   helperStopTime: z.int().nonnegative().max(253402300799),
 }) }) });
 const receipt = z.object({ success: z.literal(true).optional() });
+type JarRead = Awaited<ReturnType<typeof readJarTimer>>;
 export async function readJarTimer(db: Db, role: Role, send: Send, check: () => void = () => {}) {
   check();
   const data = await send("role_getroleinfo");
@@ -31,11 +33,13 @@ export async function readJarTimer(db: Db, role: Role, send: Send, check: () => 
 export async function resetJar(opts: {
   db: Db; role: Role; send: Send; enabled: () => boolean;
   operationId?: string; runId?: string; wait?: PaceWait;
+  recover?: boolean;
   log?: (message: string, level?: "warn") => void;
 }) {
   const { db, role, send, enabled } = opts;
   const operationId = opts.operationId ?? randomUUID(), log = opts.log ?? (() => {});
   const day = gameDate();
+  const wait = opts.wait ?? defaultPaceWait;
   const check = () => { if (!enabled() || gameDate() !== day) throw new Error("Jar plan changed"); };
   const match = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.operationId, operationId));
   const own = db.select().from(jarResetOperations).where(match).get();
@@ -43,7 +47,16 @@ export async function resetJar(opts: {
     if (own.phase !== "completed" && own.phase !== "resolved") throw new Error("发条本批次结果未确认，未重复重置");
     log("本批次发条操作已处理，未重复重置"); return { skipReason: "本批次发条操作已处理" };
   }
-  const before = await readJarTimer(db, role, send, check);
+  async function readTimer(): Promise<JarRead> {
+    try { return await readJarTimer(db, role, send, check); }
+    catch (error) {
+      if (!opts.recover || !(error instanceof GameFailure) || error.rejected || error.message !== "指令超时") throw error;
+      log("发条计时查询超时，5秒后仅重查一次", "warn");
+      await wait(5000);
+      return readJarTimer(db, role, send, check);
+    }
+  }
+  const before = await readTimer();
   let minimumStopTime = before.stopTime;
   let recoveredOperationId: string | undefined;
   const same = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.server, role.server),
@@ -100,30 +113,55 @@ export async function resetJar(opts: {
     log(message);
   };
   const read = async () => {
-    const next = await readJarTimer(db, role, send, check);
+    const next = await readTimer();
     if (next.identity !== before.identity) throw new Error("Jar identity changed");
     return next.stopTime;
   };
   let startRejected = false;
   try {
     log("发条重置前剩余 " + Math.max(0, before.stopTime - Math.floor(Date.now() / 1000)) + " 秒");
-    if (before.stopTime > Math.floor(Date.now() / 1000)) {
+    const originalRunning = before.stopTime > Math.floor(Date.now() / 1000);
+    if (originalRunning) {
       check(); phase = "stop_sent"; set(phase, "已下发停止发条，等待确认");
-      receipt.parse(await send("bottlehelper_stop", { bottleType: -1 }));
-      if (await read() > Math.floor(Date.now() / 1000)) throw new Error("Jar stop unconfirmed");
+      let stopped: number | undefined;
+      try {
+        receipt.parse(await send("bottlehelper_stop", { bottleType: -1 }));
+      } catch (error) {
+        if (!opts.recover || (error instanceof GameFailure && error.rejected)) throw error;
+        await wait(5000);
+        if (before.stopTime <= Math.floor(Date.now() / 1000)) throw error;
+        // The original timer still had time left. Only an independent read
+        // showing it stopped permits moving on to start, never another stop.
+        stopped = await read();
+        if (stopped > Math.floor(Date.now() / 1000)) throw error;
+        log("停止回执未确认，但已回读核实计时停止", "warn");
+      }
+      if ((stopped ?? await read()) > Math.floor(Date.now() / 1000)) throw new Error("Jar stop unconfirmed");
       phase = "stop_confirmed"; set(phase, "发条停止已回读确认");
-      await (opts.wait ?? defaultPaceWait)(500);
+      await wait(500);
     }
-    check(); phase = "start_sent"; set(phase, "已下发启动发条，等待确认");
-    try {
-      receipt.parse(await send("bottlehelper_start", { bottleType: -1 }));
-    } catch (error) {
-      // Only a rejection of the write itself proves the start did not apply.
-      startRejected = error instanceof GameFailure && error.rejected;
-      if (startRejected) phase = "stop_confirmed";
-      throw error;
+    let after: number;
+    for (let attempt = 0; ; attempt++) {
+      check(); phase = "start_sent"; set(phase, "已下发启动发条，等待确认");
+      try {
+        receipt.parse(await send("bottlehelper_start", { bottleType: -1 }));
+      } catch (error) {
+        // Only an explicit refusal can authorize another start. An uncertain
+        // start gets a readback only, never another write.
+        startRejected = error instanceof GameFailure && error.rejected;
+        if (startRejected) { phase = "stop_confirmed"; set(phase, "启动被明确拒绝，发条尚待恢复"); }
+        if (!opts.recover || attempt > 0) throw error;
+        await wait(5000);
+        after = await read();
+        const running = after > Math.floor(Date.now() / 1000);
+        if (running && after >= minimumStopTime && !startRejected) break;
+        if (running || !startRejected || !isGameThrottle(error)) throw error;
+        log("已回读确认仍停止，仅补启动一次", "warn");
+        continue;
+      }
+      after = await read();
+      break;
     }
-    const after = await read();
     if (after <= Math.floor(Date.now() / 1000) || after < minimumStopTime) throw new Error("Jar timer unconfirmed");
     set("completed", "发条主动重置已回读确认，剩余 " + Math.max(0, after - Math.floor(Date.now() / 1000)) + " 秒", after);
     return { jar: { helperStopTime: after, remaining: Math.max(0, after - Math.floor(Date.now() / 1000)) } };

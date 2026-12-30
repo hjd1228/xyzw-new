@@ -5,7 +5,8 @@ import { fillMonthly, monthlyPeriod, monthlyStatus } from "./monthly.js";
 import type { Send } from "./actions.js";
 
 function setup() {
-  const state = { fish: 302, arena: 238, active: 2, partial: false };
+  const state = { fish: 302, arena: 238, active: 2, partial: false,
+    arenaGain: 1, tickets: 2 };
   const calls: string[] = [];
   const send: Send = async (command, payload) => {
     commands[command].payload.parse(payload ?? {});
@@ -14,7 +15,7 @@ function setup() {
       case "role_getroleinfo":
         return {
           role: {
-            items: { 1011: 320 - state.fish, 1007: 240 - state.arena },
+            items: { 1011: 320 - state.fish, 1007: state.tickets },
             diamond: 0,
             gold: 0,
           },
@@ -42,7 +43,9 @@ function setup() {
       case "fight_startareaarena":
         assert.equal(state.active, 4);
         assert.deepEqual(payload, { targetId: 123, battleVersion: 11 });
-        return { battleId: ++state.arena };
+        state.tickets--;
+        state.arena += state.arenaGain;
+        return { battleId: state.arena, battleData: { result: '{"isWin":true}' } };
       case "artifact_lottery":
         state.fish += state.partial ? 3 : Number(payload?.lotteryNumber);
         break;
@@ -86,6 +89,18 @@ test("month length, batch caps, Monster pacing and arena lineup restoration", as
   await fillMonthly(send, request, undefined, noWait);
   assert.deepEqual(calls, ["activity_get"]);
 });
+test("monthly arena stops at goal on a two-point win and uses just one ticket", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T12:00:00+08:00") });
+  const { state, calls, send } = setup();
+  state.arenaGain = 2;
+  const result = await fillMonthly(send, { ...request, fish: 0 }, undefined, noWait);
+  assert.equal(result.progress.arena, 240);
+  assert.equal(result.completed.arena, 1);
+  assert.equal(result.stoppedReason, undefined);
+  assert.equal(state.tickets, 1);
+  assert.equal(calls.filter(command => command === "fight_startareaarena").length, 1);
+});
+
 test("monthly arena enforces level >= 401 gate before entering arena", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],

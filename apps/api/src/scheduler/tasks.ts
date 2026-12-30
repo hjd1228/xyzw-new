@@ -1,4 +1,4 @@
-import { createStartJarReset, failQueuedJarReset } from "./jar/jobs.js";
+import { createStartJarReset, failQueuedJarReset, JAR_SCHEDULE_KEY, queueJarReset, runScheduledJar } from "./jar/jobs.js";
 import { commandFailure, GameFailure } from "./gameFailure.js";
 import { taskFailure } from "./schedules/report.js";
 import { taskCommands } from "./schedules/commands.js";
@@ -6,10 +6,7 @@ import { runExtras } from "./automation/extras.js";
 import { reserveOnce } from "./automation/reservation.js";
 import { torchSession } from "./automation/torch.js";
 import { readAutomation } from "../modules/roles/automationApproval.js";
-import {
-  automationDefinitions,
-  type Definitions,
-} from "./automation/definitions.js";
+import { automationDefinitions, type Definitions } from "./automation/definitions.js";
 import { runAutomation } from "./automation/runner.js";
 import { randomUUID } from "node:crypto";
 import { scheduledSettings, type ScheduleScope } from "./schedules/plan.js";
@@ -52,7 +49,7 @@ import {
   push,
   type Send,
 } from "../modules/game/actions.js";
-import type { PaceWait } from "../modules/game/battles.js";
+import { defaultPaceWait, type PaceWait } from "../modules/game/battles.js";
 import { daily } from "./daily.js";
 import { recoverInterruptedChestSteps } from "./daily/dailyChestExecution.js";
 import { operationBatch } from "../modules/task-control/operationLogs.js";
@@ -336,11 +333,7 @@ export function createScheduler(
       payload: { runId: id, roleId, status, message },
     });
   }
-  async function execute(
-    job: Job,
-    modules: GameModuleKey[],
-    scope?: ScheduleScope,
-  ) {
+  async function execute(job: Job, modules: GameModuleKey[], scope?: ScheduleScope) {
     const { roleId: id, userId } = job.run;
     const active = () => jobs.get(id) === job;
     if (!active()) return;
@@ -389,6 +382,13 @@ export function createScheduler(
         )
           throw conflict();
       });
+      if (job.run.trigger === "schedule" && scope?.scheduledJar) {
+        const logJar = (message: string, level?: "warn") => log(job, message, level);
+        failure = await runScheduledJar({ db, role: current, wait: (ms) => (wait ?? defaultPaceWait)(ms, job.abort.signal), log: logJar, runId: job.run.id, operationId: job.run.id,
+          enabled: () => readSettings(db, current).values[JAR_SCHEDULE_KEY],
+          send: batch.wrap(commands.forModule("daily-tasks", session.send), "daily-tasks") });
+        return;
+      }
       for (const module of modules) {
         if (paused(readSettings(db, current))) {
           stop(id);
@@ -587,8 +587,10 @@ export function createScheduler(
       abort: new AbortController(),
       pushing: modules[0] === "pushing-levels",
     };
-    if (!db.insert(runs).values(run).onConflictDoNothing().run().changes)
-      throw conflict();
+    db.transaction(() => {
+      if (!db.insert(runs).values(run).onConflictDoNothing().run().changes) throw conflict();
+      if (trigger === "schedule" && scope?.scheduledJar) queueJarReset(db, current, runId);
+    });
     jobs.set(id, job);
     watchWindows();
     transition(job, "queued", run.summary);

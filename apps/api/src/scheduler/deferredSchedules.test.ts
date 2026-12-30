@@ -65,6 +65,20 @@ test("a deferred due item expires observably and is not run late", async (t) => 
   assert.ok(f.messages.includes("延后任务超过5分钟或已跨日，已跳过"));
 });
 
+test("the four-hour jar timer gets a dedicated occurrence and leaves colliding work for the next free minute", async (t) => {
+  const f = setup(t);
+  writeSettings(f.db, f.role, { values: { "living.refillJarClock": true, "daily.shareOnce": true } });
+  f.controller.save([], [{ taskKey: "living.refillJarClock", enabled: true, cronExpression: "0 */4 * * *" }]);
+  await tick(t, 60000);
+  for (let n = 0; n < 6; n++) await tick(t, 60000);
+  assert.deepEqual(f.scopes, []);
+  f.state.busy = false;
+  await tick(t, 60000);
+  assert.deepEqual(f.scopes, [["living.refillJarClock"]]);
+  await tick(t, 60000);
+  assert.deepEqual(f.scopes, [["living.refillJarClock"], ["daily.shareOnce"]]);
+});
+
 test("disabling the role before deferred execution prevents a game start", async (t) => {
   const f = setup(t);
   await tick(t, 60000);
