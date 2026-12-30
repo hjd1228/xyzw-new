@@ -14,7 +14,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { bundledH5, bundledH5ClientBuild, installH5Gestures, localH5, mountH5 } from "./h5Dev.ts";
+import type { H5PreferenceContext } from "@xyzw/contracts";
+import type { H5Preferences } from "../apps/web/src/features/game/h5/h5Preferences.ts";
+import { bundledH5, bundledH5ClientBuild, installH5FileCache, installH5Gestures, localH5, mountH5 } from "./h5Dev.ts";
 
 test("H5 synchronizes only the selected source canvas and releases target pointers on mode change", () => {
   const origin = "https://example.invalid";
@@ -329,6 +331,7 @@ test("the packaged game and local server use the same complete project assets", 
 function gamePage(
   mode: "success" | "login-error" | "boot-error" | "delayed-scene" = "success",
   emitSceneEvent = false,
+  preferences?: H5PreferenceContext,
 ) {
   const files = bundledH5();
   const origin = "https://workbench.test";
@@ -336,6 +339,8 @@ function gamePage(
   const messages: { type: string; code?: string }[] = [];
   const requests: string[] = [];
   const heartbeatStatuses: number[] = [];
+  const updates: unknown[] = [];
+  const saveResults: (number | Promise<number>)[] = [];
   const parent = {
     postMessage(message: { type: string; code?: string }, target: string) {
       assert.equal(target, origin);
@@ -432,6 +437,17 @@ function gamePage(
       assert.equal(init.cache, "no-store");
       assert.equal(init.redirect, "error");
       requests.push(url);
+      if (url === "/api/v1/auth/csrf")
+        return Response.json({ ok: true, data: { csrfToken: "test".repeat(10) } });
+      if (url === "/api/h5/sessions/preferences") {
+        assert.equal(init.method, "PUT");
+        const headers = new Headers(init.headers);
+        assert.ok(headers.has("x-h5-cookie") && headers.has("x-h5-device"));
+        assert.equal(headers.get("x-csrf-token"), "test".repeat(10));
+        updates.push(JSON.parse(String(init.body)));
+        const status = await (saveResults.shift() ?? 200);
+        return Response.json({ success: status === 200, data: { saved: status === 200 } }, { status });
+      }
       const context = url === "/api/h5/sessions/context";
       const status = context ? 200 : (heartbeatStatuses.shift() ?? 200);
       return Response.json(
@@ -439,7 +455,7 @@ function gamePage(
           success: status === 200,
           data: {
             expiresAt: Date.now() + 60000,
-            ...(context && { filename: "sample.bin", accountBase64: "AQID" }),
+            ...(context && { filename: "sample.bin", accountBase64: "AQID", preferences }),
           },
         },
         { status },
@@ -471,6 +487,9 @@ function gamePage(
     requests,
     messages,
     storage: sandbox.localStorage,
+    session: sandbox.sessionStorage,
+    get preferences() { return (sandbox as { __xyzwPreferences?: H5Preferences }).__xyzwPreferences; },
+    updates, saveResults,
     addGameCanvas: () => canvases.set("GameCanvas", { id: "GameCanvas" }),
     launchScene() {
       assert.ok(canvases.has("GameCanvas"));
@@ -879,6 +898,9 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
           });
         }
         if (url.startsWith("/api/v1/game-assets/index?")) {
+          assert.ok(url.endsWith("&revalidate=1"));
+          assert.equal(init?.cache, "no-cache");
+          assert.equal(init?.credentials, "omit");
           if (opts.delayIndex)
             await new Promise<void>((resolve) => { releaseIndex = resolve; });
           return Response.json(opts.indexEnvelope, { status: 200 });
@@ -1004,6 +1026,37 @@ test("packaged preview.js parses { ok: true, data, meta } shared asset index, hi
   assert.equal(lastHitStatus?.releaseId, "rel-20261220");
   assert.equal(lastHitStatus?.hits, 1);
   assert.equal(lastHitStatus?.fallbacks, 0);
+
+  // The public release is sorted by bundle name and then by relative path.
+  // Probe both sides of each midpoint, not just a single-element fixture.
+  const targetFile = indexData.bundles[0]!.files[0]!;
+  for (const [before, after] of [[0, 2], [2, 0], [3, 3]] as const) {
+    const siblings = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: prefix + i, version: "637cb", files: [],
+      }));
+    const neighbors = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        ...targetFile, path: prefix + i + ".png", sha256: "f".repeat(64),
+      }));
+    const bundles = [
+      ...siblings("a", before),
+      { ...indexData.bundles[0]!, files: [
+        ...neighbors("a", after), targetFile, ...neighbors("z", before),
+      ] },
+      ...siblings("z", after),
+    ];
+    const lookup = await runScenario({ indexEnvelope: { ok: true, data: { ...indexData, bundles } } });
+    assert.equal(lookup.origDownloadCalls.length, 0);
+    assert.equal(lookup.fetchedUrls.filter((url) => url === objectUrl).length, 1);
+  }
+  const malformed = await runScenario({
+    indexEnvelope: { ok: true, data: { ...indexData, bundles: [
+      { name: "game", version: "637cb", files: [{ ...targetFile, sha256: "../invalid" }] },
+    ] } },
+  });
+  assert.deepEqual(malformed.origDownloadCalls, [remoteUrl]);
+  assert.ok(!malformed.fetchedUrls.some((u) => u.includes("/game-assets/objects/")));
 
   const late = await runScenario({
     delayIndex: true, indexEnvelope: { ok: true, data: indexData },
@@ -2013,4 +2066,330 @@ test("bundle callbacks are correlated, never replayed on throw, and abandoned on
   await retry;
   assert.equal(fallback, 1);
   assert.deepEqual(calls, ["B", "A", "fallback"]);
+});
+
+const testJsc = new Uint8Array([91, 3, 20, 45, 231, 18, 0]);
+const fileMeta = {
+  name: "main",
+  version: "v2.60.2",
+  hash: "e1798",
+  sha256: createHash("sha256").update(testJsc).digest("hex"),
+  bytes: testJsc.byteLength,
+};
+const officialJsc = "https://xxz-xyzw-res.hortorgames.com/remote/launcher/index.e1798.jsc";
+const syntheticBody = (body = testJsc) =>
+  new Response(body, { headers: { "Content-Type": "application/octet-stream" } });
+
+function fileCachePage(
+  options: {
+    files?: unknown[];
+    response?: () => Promise<Response> | Response;
+    local?: { open(name: string): Promise<unknown> };
+    failCached?: boolean;
+  } = {},
+) {
+  const controller = new AbortController();
+  const requests: string[] = [];
+  const official: string[] = [];
+  const delivered: number[] = [];
+  const validators: (string | null)[] = [];
+  const metadata = options.files ?? [fileMeta];
+  const versions: Record<string, string> = {
+    codeVersion: fileMeta.version,
+    launcher: fileMeta.hash,
+    game: "52abc",
+    TEST_REMOTE_MODULE: "9caa6",
+  };
+  const page = {
+    _CCSettings: { bundleVers: versions } as { bundleVers: typeof versions } | undefined,
+    async ensureBundleVers() {},
+    async loadJscAndDecode(url: string, done: (code: string) => void, bytes?: ArrayBuffer) {
+      if (!bytes) {
+        official.push(url);
+        done("official");
+        return;
+      }
+      if (options.failCached) throw new Error("invalid local payload");
+      const copy = structuredClone(bytes, { transfer: [bytes] });
+      delivered.push(copy.byteLength);
+      done("cached");
+    },
+    async fetch(url: string, init: RequestInit) {
+      requests.push(url);
+      assert.equal(init.credentials, "same-origin");
+      assert.equal(init.redirect, "error");
+      validators.push(new Headers(init.headers).get("if-none-match"));
+      assert.ok(init.cache === "default" || init.cache === "no-store");
+      assert.ok(init.signal);
+      assert.equal(new Headers(init.headers).get("x-h5-device"), "synthetic-device");
+      return options.response ? await options.response() : syntheticBody();
+    },
+    crypto: globalThis.crypto,
+    URLSearchParams,
+    AbortSignal,
+    setTimeout,
+    clearTimeout,
+    Response,
+    controller,
+    metadata,
+    caches: options.local,
+  };
+  runInNewContext(
+    "globalThis.window = globalThis;(" +
+      installH5FileCache.toString() +
+      ")(metadata, {'X-H5-Device':'synthetic-device'}, controller.signal)",
+    page,
+  );
+  return { page, versions, requests, official, delivered, controller, validators };
+}
+
+test("H5 only uses exact official versions and paths, and coalesces verified bytes before worker transfer", async () => {
+  const run = fileCachePage({
+    files: [
+      fileMeta,
+      { ...fileMeta, name: "game", hash: "52abc" },
+      { ...fileMeta, name: "TEST_REMOTE_MODULE", hash: "9caa6" },
+    ],
+  });
+  const results: string[] = [];
+  const load = (url = officialJsc) => run.page.loadJscAndDecode(url, (code) => results.push(code));
+  await load();
+  assert.deepEqual(run.official, [officialJsc]);
+  await run.page.ensureBundleVers();
+  run.page._CCSettings = undefined;
+  await Promise.all([load(), load()]);
+  assert.deepEqual(run.delivered, [testJsc.length, testJsc.length]);
+  assert.deepEqual(run.requests, [
+    "/api/h5/file-cache/main?version=v2.60.2&hash=e1798&sha256=" + fileMeta.sha256,
+  ]);
+  await load(officialJsc.replace("launcher/index.e1798", "game/index.52abc"));
+  await load(officialJsc.replace("launcher/index.e1798", "TEST_REMOTE_MODULE/index.9caa6"));
+  assert.match(run.requests[1]!, /^\/api\/h5\/file-cache\/game\?/);
+  assert.match(run.requests[2]!, /^\/api\/h5\/file-cache\/TEST_REMOTE_MODULE\?/);
+  for (const url of [
+    officialJsc + "?x=1",
+    officialJsc + "#part",
+    officialJsc.replace("e1798", "fffff"),
+    officialJsc.replace("launcher/", "main/"),
+    officialJsc.replace(".com/", ".com.other/"),
+  ]) {
+    await load(url);
+    assert.equal(run.official.at(-1), url);
+  }
+  run.page._CCSettings = { bundleVers: run.versions };
+  run.versions.codeVersion = "v2.60.3";
+  await run.page.ensureBundleVers();
+  await load();
+  run.versions.codeVersion = fileMeta.version;
+  run.versions.launcher = "12345";
+  await run.page.ensureBundleVers();
+  await load();
+  assert.equal(run.requests.length, 3);
+  assert.equal(run.official.length, 8);
+  assert.deepEqual(results.slice(0, 5), ["official", "cached", "cached", "cached", "cached"]);
+});
+
+test("H5 falls back once on cache errors, corruption and timeout without replaying callbacks", async () => {
+  for (const response of [
+    () => new Response("", { status: 404 }),
+    () => new Response("", { status: 401 }),
+    () => new Response("wrong type"),
+    () => syntheticBody(new Uint8Array(3)),
+    () => syntheticBody(new Uint8Array(testJsc.length)),
+    () => {
+      throw new DOMException("timeout", "TimeoutError");
+    },
+  ]) {
+    const run = fileCachePage({ response });
+    await run.page.ensureBundleVers();
+    let delivered = 0;
+    await run.page.loadJscAndDecode(officialJsc, () => delivered++);
+    assert.equal(delivered, 1);
+    assert.deepEqual(run.official, [officialJsc]);
+    assert.deepEqual(run.delivered, []);
+  }
+  const bad = fileCachePage({ failCached: true });
+  await bad.page.ensureBundleVers();
+  await bad.page.loadJscAndDecode(officialJsc, () => {});
+  assert.deepEqual(bad.official, [officialJsc]);
+  const run = fileCachePage();
+  await run.page.ensureBundleVers();
+  await assert.rejects(
+    run.page.loadJscAndDecode(officialJsc, () => {
+      throw new Error("callback failed");
+    }),
+    /callback failed/,
+  );
+  assert.deepEqual(run.official, []);
+});
+
+test("H5 cache rejects duplicate descriptors and discards a late response after window close", async () => {
+  const malformed = fileCachePage({ files: [fileMeta, fileMeta] });
+  await malformed.page.ensureBundleVers();
+  await malformed.page.loadJscAndDecode(officialJsc, () => {});
+  assert.deepEqual(malformed.requests, []);
+  assert.deepEqual(malformed.official, [officialJsc]);
+  let finish!: (value: Response) => void;
+  const run = fileCachePage({
+    response: () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  await run.page.ensureBundleVers();
+  const late = run.page.loadJscAndDecode(officialJsc, () => assert.fail("late callback"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  run.controller.abort();
+  finish(syntheticBody());
+  await late;
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.official.length, 0);
+  assert.equal(run.delivered.length, 0);
+});
+
+test("a shared H5 browser copy needs an intact body and a fresh authorized 304, and stores no session headers", async () => {
+  const objects = new Map<string, Response>();
+  const local = {
+    async open(name: string) {
+      assert.equal(name, "xyzw-h5-files-v1");
+      return {
+        async match(key: string) {
+          return objects.get(key)?.clone();
+        },
+        async put(key: string, value: Response) {
+          objects.set(key, value);
+        },
+      };
+    },
+  };
+  const etag = '"' + fileMeta.sha256 + '"';
+  const launch = async (response: () => Response) => {
+    const run = fileCachePage({ local, response });
+    await run.page.ensureBundleVers();
+    await run.page.loadJscAndDecode(officialJsc, () => {});
+    return run;
+  };
+  const first = await launch(() => syntheticBody());
+  assert.deepEqual(first.delivered, [testJsc.byteLength]);
+  assert.deepEqual(first.validators, [null]);
+  assert.deepEqual([...objects.keys()], ["/game/.file-cache/main"]);
+  const stored = objects.get("/game/.file-cache/main")!;
+  assert.deepEqual([...stored.headers.keys()].sort(), ["content-type", "x-xyzw-sha256"]);
+  const second = await launch(() => new Response(null, { status: 304, headers: { etag } }));
+  assert.deepEqual(second.validators, [etag]);
+  assert.deepEqual(second.delivered, [testJsc.byteLength]);
+  for (const status of [401, 404, 304]) {
+    const denied = await launch(() => new Response(null, { status }));
+    assert.deepEqual(denied.official, [officialJsc]);
+    assert.deepEqual(denied.delivered, []);
+  }
+  objects.set(
+    "/game/.file-cache/main",
+    new Response(new Uint8Array(testJsc.length), { headers: stored.headers }),
+  );
+  const replaced = await launch(() => syntheticBody());
+  assert.deepEqual(replaced.validators, [null]);
+  assert.deepEqual(replaced.delivered, [testJsc.byteLength]);
+  assert.equal(objects.size, 1);
+  const blocked = fileCachePage({
+    local: {
+      async open() {
+        throw new Error("disabled");
+      },
+    },
+  });
+  await blocked.page.ensureBundleVers();
+  await blocked.page.loadJscAndDecode(officialJsc, () => {});
+  assert.deepEqual(blocked.delivered, [testJsc.byteLength]);
+});
+
+test("the packaged bridge restores only validated game preferences before boot and isolates cleanup", async () => {
+  const page = gamePage("success", false, {
+    gameRoleId: "123",
+    values: { MUSIC_OPEN: "false", PIXEL_LEVEL: "2", ClientFPS: "120", AFK_GAP: "1" },
+  });
+  page.authorize();
+  await page.parse();
+  assert.equal(page.boots, 1);
+  const prefs = page.preferences!;
+  assert.equal(page.storage.getItem("MUSIC_OPEN"), "false");
+  assert.equal(page.storage.getItem("PREF#123#PIXEL_LEVEL"), "2");
+  assert.equal(page.storage.getItem("PIXEL_LEVEL"), null);
+  assert.equal(page.storage.getItem("ClientFPS"), "60");
+  assert.equal(prefs.fps, 120);
+  assert.equal(prefs.flush(), undefined);
+  page.storage.setItem("MUSIC_OPEN", "false");
+  page.storage.setItem("PREF#456#PIXEL_LEVEL", "0");
+  page.session.setItem("SOUND_OPEN", "false");
+  page.storage.setItem("CLICK_EFFECT_OPEN", "other");
+  page.storage.setItem("bin_data_sample", "0000");
+  page.storage.setItem("uid", "123");
+  page.storage.setItem("constructor", "false");
+  assert.equal(prefs.flush(), undefined);
+  let changes = 0;
+  const off = prefs.subscribe(() => changes++);
+  page.storage.setItem("PREF#123#PIXEL_LEVEL", "0");
+  page.storage.setItem("SOUND_OPEN", "false");
+  page.storage.removeItem("AFK_GAP");
+  page.storage.setItem("ClientFPS", "30");
+  assert.equal(prefs.fps, 30);
+  assert.equal(changes, 1);
+  await page.run(120);
+  assert.deepEqual(page.updates, [{
+    MUSIC_OPEN: "false", PIXEL_LEVEL: "0", SOUND_OPEN: "false", ClientFPS: "30",
+  }]);
+  off();
+  prefs.chooseFps(15);
+  assert.equal(changes, 1);
+  assert.equal(prefs.fps, 15);
+  assert.equal(page.storage.getItem("ClientFPS"), "30");
+  await prefs.flush();
+  assert.deepEqual(page.updates[1], {
+    MUSIC_OPEN: "false", PIXEL_LEVEL: "0", SOUND_OPEN: "false", ClientFPS: "15",
+  });
+  page.leave();
+  assert.equal(page.preferences, undefined);
+  assert.equal(page.storage.length, 0);
+  assert.equal(page.session.length, 0);
+  assert.equal(page.timers.size, 0);
+  assert.equal(page.updates.length, 2);
+  assert.equal(page.requests.filter((u) => u.endsWith("/context")).length, 1);
+});
+
+test("H5 saves are serialized, renew a stale CSRF token, retry failures and never flush teardown", async () => {
+  const page = gamePage("success", false, { gameRoleId: "2", values: {} });
+  page.authorize();
+  await page.parse();
+  const prefs = page.preferences!;
+  assert.equal(prefs.fps, 60);
+  assert.equal(page.storage.getItem("MUSIC_OPEN"), null);
+  page.saveResults.push(403, 503);
+  page.storage.setItem("VIBRATE_OPEN", "true");
+  await prefs.flush();
+  assert.equal(prefs.failed, true);
+  await page.run(1000);
+  assert.equal(prefs.failed, true);
+  await page.run(2000);
+  assert.equal(prefs.failed, false);
+  assert.equal(page.requests.filter((u) => u.endsWith("/csrf")).length, 2);
+  let finish!: (status: number) => void;
+  page.saveResults.push(new Promise((resolve) => { finish = resolve; }));
+  page.storage.setItem("VIBRATE_OPEN", "false");
+  const pending = prefs.flush();
+  page.storage.setItem("SIMPLIFY_FLY_NUMBER", "true");
+  assert.equal(prefs.flush(), pending);
+  finish(200);
+  await pending;
+  assert.deepEqual(page.updates.slice(-2), [
+    { VIBRATE_OPEN: "false" },
+    { VIBRATE_OPEN: "false", SIMPLIFY_FLY_NUMBER: "true" },
+  ]);
+  page.storage.clear();
+  await prefs.flush();
+  assert.deepEqual(page.updates.at(-1), {});
+  page.storage.setItem("SOUND_OPEN", "true");
+  page.leave();
+  assert.equal(page.timers.size, 0);
+  assert.equal(prefs.flush(), undefined);
+  assert.deepEqual(page.updates.at(-1), {});
 });
