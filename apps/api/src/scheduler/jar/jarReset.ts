@@ -9,7 +9,7 @@ import { readProfileRoleId } from "../../modules/wechat/direct.js";
 import { gameDate, type Send } from "../../modules/game/actions.js";
 import { defaultPaceWait, type PaceWait } from "../../modules/game/battles.js";
 import { GameFailure } from "../gameFailure.js";
-import { jarRole, jarStatus, saveJarSnapshot, pendingJarPhases } from "./jarResetStore.js";
+import { jarRole, saveJarSnapshot, pendingJarPhases, JAR_RESET_COOLDOWN_MS } from "./jarResetStore.js";
 
 const timer = z.object({ role: z.object({ bottleHelpers: z.object({
   helperStopTime: z.int().nonnegative().max(253402300799),
@@ -38,13 +38,12 @@ export async function resetJar(opts: {
   const day = gameDate();
   const check = () => { if (!enabled() || gameDate() !== day) throw new Error("Jar plan changed"); };
   const match = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.operationId, operationId));
-  let own = db.select().from(jarResetOperations).where(match).get();
+  const own = db.select().from(jarResetOperations).where(match).get();
   if (own && own.phase !== "queued") {
     if (own.phase !== "completed" && own.phase !== "resolved") throw new Error("发条本批次结果未确认，未重复重置");
     log("本批次发条操作已处理，未重复重置"); return { skipReason: "本批次发条操作已处理" };
   }
   const before = await readJarTimer(db, role, send, check);
-  const current = jarRole(db, role.id);
   let minimumStopTime = before.stopTime;
   let recoveredOperationId: string | undefined;
   const same = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.server, role.server),
@@ -62,17 +61,15 @@ export async function resetJar(opts: {
         message: "旧操作已核验，本次未重复重置", updatedAt: iso() }).where(match).run();
       return { skipReason: "旧操作已核验，本次未重复重置" };
     }
-    // A confirmed stop with no sent start is recoverable; uncertain starts
-    // must remain blocked even if a later read currently shows zero.
+    // A verified stopped timer with no possible unconfirmed start is
+    // recoverable. Uncertain starts stay blocked even if it now shows zero.
     if (other.phase !== "stop_confirmed") throw new Error("发条旧操作未确认，未重复停止或启动，请核对游戏状态");
     minimumStopTime = Math.max(minimumStopTime, other.beforeStopTime ?? 0);
     recoveredOperationId = other.operationId;
-    db.update(jarResetOperations).set({ phase: "resolved", message: "已交由新操作 " + operationId + " 仅恢复启动", updatedAt: iso() })
-      .where(and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.operationId, other.operationId))).run();
   }
   const lastSuccess = db.select().from(jarResetOperations).where(and(same,
     eq(jarResetOperations.phase, "completed"))).orderBy(desc(jarResetOperations.updatedAt)).get();
-  if (lastSuccess && Date.parse(lastSuccess.updatedAt) + 300000 > Date.now()) {
+  if (lastSuccess && Date.parse(lastSuccess.updatedAt) + JAR_RESET_COOLDOWN_MS > Date.now()) {
     log("发条重置成功后5分钟冷却，本次未重复重置");
     if (own) db.update(jarResetOperations).set({ phase: "resolved", gameRoleId: before.identity,
       message: "5分钟冷却，未重复重置", updatedAt: iso() }).where(match).run();
@@ -85,12 +82,19 @@ export async function resetJar(opts: {
     log(message, "warn");
     return { skipReason: message };
   }
+  let phase: typeof jarResetOperations.$inferInsert["phase"] = recoveredOperationId ? "stop_confirmed" : "reserved";
   const values = { roleId: role.id, operationId, runId: opts.runId ?? null,
-    server: role.server, gameRoleId: before.identity, phase: "reserved" as const,
+    server: role.server, gameRoleId: before.identity, phase,
     beforeStopTime: minimumStopTime, afterStopTime: null,
     message: recoveredOperationId ? "发条恢复启动已占位，来源 " + recoveredOperationId : "发条重置已占位", updatedAt: iso() };
-  if (own) db.update(jarResetOperations).set(values).where(match).run();
-  else db.insert(jarResetOperations).values(values).run();
+  db.transaction(() => {
+    // Keep the confirmed-stop evidence until its successor is durable.
+    if (recoveredOperationId)
+      db.update(jarResetOperations).set({ phase: "resolved", message: "已交由新操作 " + operationId + " 仅恢复启动", updatedAt: iso() })
+        .where(and(same, eq(jarResetOperations.operationId, recoveredOperationId))).run();
+    if (own) db.update(jarResetOperations).set(values).where(match).run();
+    else db.insert(jarResetOperations).values(values).run();
+  });
   const set = (phase: typeof jarResetOperations.$inferInsert["phase"], message: string, afterStopTime?: number) => {
     db.update(jarResetOperations).set({ phase, message, updatedAt: iso(), ...(afterStopTime !== undefined ? { afterStopTime } : {}) }).where(match).run();
     log(message);
@@ -100,7 +104,7 @@ export async function resetJar(opts: {
     if (next.identity !== before.identity) throw new Error("Jar identity changed");
     return next.stopTime;
   };
-  let phase: typeof jarResetOperations.$inferInsert["phase"] = "reserved";
+  let startRejected = false;
   try {
     log("发条重置前剩余 " + Math.max(0, before.stopTime - Math.floor(Date.now() / 1000)) + " 秒");
     if (before.stopTime > Math.floor(Date.now() / 1000)) {
@@ -111,13 +115,21 @@ export async function resetJar(opts: {
       await (opts.wait ?? defaultPaceWait)(500);
     }
     check(); phase = "start_sent"; set(phase, "已下发启动发条，等待确认");
-    receipt.parse(await send("bottlehelper_start", { bottleType: -1 }));
+    try {
+      receipt.parse(await send("bottlehelper_start", { bottleType: -1 }));
+    } catch (error) {
+      // Only a rejection of the write itself proves the start did not apply.
+      startRejected = error instanceof GameFailure && error.rejected;
+      if (startRejected) phase = "stop_confirmed";
+      throw error;
+    }
     const after = await read();
     if (after <= Math.floor(Date.now() / 1000) || after < minimumStopTime) throw new Error("Jar timer unconfirmed");
     set("completed", "发条主动重置已回读确认，剩余 " + Math.max(0, after - Math.floor(Date.now() / 1000)) + " 秒", after);
     return { jar: { helperStopTime: after, remaining: Math.max(0, after - Math.floor(Date.now() / 1000)) } };
   } catch (error) {
-    const message = phase === "stop_sent" ? "发条停止结果未确认，未重发，需核对游戏状态"
+    const message = startRejected ? "游戏拒绝启动发条；下次核验计时后可仅恢复启动"
+      : phase === "stop_sent" ? "发条停止结果未确认，未重发，需核对游戏状态"
       : phase === "stop_confirmed" ? "发条已停止，尚未确认启动，需恢复"
       : phase === "start_sent" ? "发条启动结果未确认，未重发，需核对游戏状态" : "发条重置条件变化，未执行";
     const safePhase = phase === "reserved" ? "failed" : phase;

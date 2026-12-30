@@ -54,6 +54,7 @@ import {
 } from "../modules/game/actions.js";
 import type { PaceWait } from "../modules/game/battles.js";
 import { daily } from "./daily.js";
+import { recoverInterruptedChestSteps } from "./daily/dailyChestExecution.js";
 import { operationBatch } from "../modules/task-control/operationLogs.js";
 import type { gameData } from "../config/gameData.js";
 import { readPushLineups, PushStopped } from "../modules/game/pushLineups.js";
@@ -63,10 +64,7 @@ import { runApex } from "./apex.js";
 import { syncCamp } from "../modules/game/reports.js";
 import { createH5Runtime } from "../modules/game/h5Runtime.js";
 import type { VerifiedH5Identity } from "../modules/game/h5Bin.js";
-import {
-  renewableReads,
-  type DirectRenewal,
-} from "../modules/wechat/renewal.js";
+import { renewableReads, type DirectRenewal } from "../modules/wechat/renewal.js";
 
 type Run = typeof runs.$inferSelect;
 type Job = {
@@ -724,7 +722,7 @@ export function createScheduler(
       stop(current.id);
     connection(current.userId, current.id);
   }
-  // A single scheduler owns this SQLite database. Recover interrupted runs before loading timers.
+  recoverInterruptedChestSteps(db);
   for (const run of db
     .select()
     .from(runs)

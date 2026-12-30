@@ -51,6 +51,7 @@ function setup(t: TestContext, previous: number, area: unknown) {
         role.dailyTask.complete[13] = fights;
         return { battleId: 500 + fights, targetId: 88 };
       case "friend_batch":
+        role.dailyTask.complete[3] = 3;
         return {};
       case "system_getdatabundlever":
         return {};
