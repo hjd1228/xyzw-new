@@ -153,13 +153,13 @@ export async function apexPlan(ctx: Inspect, key: Key): Promise<Plan> {
         payload: { confId },
         verify: async (after) => {
           const s = await state(after);
-          return (
-            s.resetTime.week === resetTime.week &&
-            s.resetTime.season === resetTime.season &&
-            !!z.object({ taskClaimedMap: flags }).parse(s.raw).taskClaimedMap[
-              confId
-            ]
-          );
+          // A stale week is an unsafe context, not an unconfirmed reward.
+          // Throw before the runner may isolate an independent free claim.
+          check(s.resetTime.week === resetTime.week &&
+            s.resetTime.week === dayNumber(after.week) &&
+            s.resetTime.season === resetTime.season);
+          return !!z.object({ taskClaimedMap: flags }).parse(s.raw)
+            .taskClaimedMap[confId];
         },
       },
     };

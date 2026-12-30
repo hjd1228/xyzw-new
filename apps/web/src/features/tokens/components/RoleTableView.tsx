@@ -25,6 +25,7 @@ const MORE_ACTION_ITEMS: readonly {
   actionId: RoleQuickActionId;
   label: string;
 }[] = [
+  { actionId: "jar", label: "罐子发条" },
   { actionId: "lineup", label: "云端阵容" },
   { actionId: "push", label: "推图" },
   { actionId: "monthly", label: "月度任务" },

@@ -598,7 +598,8 @@ export const ROLE_TASK_SETTINGS_CATALOG: readonly SettingItemDef[] = [
   },
   {
     key: "daily.openBoxType",
-    label: "优先宝箱类型",
+    label: "旧版宝箱类型（不影响日常策略）",
+    description: "保留旧配置兼容；日常统一钻石箱逐个优先，木箱10连开兜底。",
     category: "daily",
     collapsibleGroup: "开启3次宝箱",
     type: "select",

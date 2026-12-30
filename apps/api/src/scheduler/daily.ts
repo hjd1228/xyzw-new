@@ -6,11 +6,16 @@ import { attempted, reserveOnce } from "./automation/reservation.js";
 import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
 import { formation } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
-import { freeArenaRemaining, InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
-import { ChestDenied, openDailyChests } from "./dailyChests.js";
+import { InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
+import { ChestDenied } from "./dailyChests.js";
+import { openPriorityDailyChests, PriorityChestIncomplete } from "./dailyPriorityChests.js";
+import { chestExecution } from "./dailyChestExecution.js";
+import { runDailyArenaWithTicket } from "./dailyArenaFallback.js";
 import type { Db } from "../db/client.js";
 import { gameDate, runScheduledResource, type Send } from "../modules/game/actions.js";
-import { dream, jar } from "../modules/game/helpers.js";
+import { jarRole } from "./jarResetStore.js";
+import { resetJar } from "./jarReset.js";
+import { dream } from "../modules/game/helpers.js";
 import { shanghaiDay } from "../modules/game/reports.js";
 import {
   buyDreamItems, dreamRequested, dreamOptions, openDreamSession,
@@ -62,6 +67,7 @@ export async function daily(
   definitions: Definitions = automationDefinitions(),
   options: ReadOptions = () => ({}),
   wait?: PaceWait,
+  jarContext?: { runId: string; manual?: boolean },
 ) {
   const initial = await send("role_getroleinfo");
   const data = z.object({ role: state.optional() }).parse(initial ?? {}).role;
@@ -110,6 +116,9 @@ export async function daily(
   let partialFailure: string | undefined, dailyProgressed = false;
   const SKIPPED = Symbol("skipped");
   const ALREADY = Symbol("already");
+  const isSkipped = (result: unknown): result is { skipReason: string } =>
+    result !== null && typeof result === "object" && "skipReason" in result &&
+    typeof result.skipReason === "string";
   async function run(
     key: Switch,
     work: (v: RoleSettingValues) => Promise<unknown>,
@@ -136,7 +145,11 @@ export async function daily(
     if (once && !reserve(key)) return;
     try {
       const result = await work(v);
-      if (result !== ALREADY && result !== SKIPPED && isDailyProgressKey(key))
+      if (result !== null && typeof result === "object" &&
+          "success" in result && result.success === false)
+        throw new GameFailure("游戏服务拒绝请求（操作未成功）", true);
+      const skipped = result === SKIPPED || isSkipped(result);
+      if (result !== ALREADY && !skipped && isDailyProgressKey(key))
         dailyProgressed = true;
       if (current && result !== ALREADY)
         recordDailyOutcome(
@@ -144,8 +157,8 @@ export async function daily(
           id,
           day.replaceAll("/", "-"),
           key,
-          result === SKIPPED ? "skipped" : "pending",
-          result === SKIPPED
+          skipped ? "skipped" : "pending",
+          isSkipped(result) ? result.skipReason : skipped
             ? "未满足执行条件或已达设定目标"
             : "等待官方进度确认",
         );
@@ -154,7 +167,7 @@ export async function daily(
         log(key + " 已跳过 · " + error.message, "warn");
         return;
       }
-      const isolated = error instanceof ChestDenied || error instanceof JarDenied ||
+      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied ||
         (key === "daily.arena" && error instanceof InvalidArenaArea);
       if (current)
         recordDailyOutcome(
@@ -192,51 +205,19 @@ export async function daily(
     )
   )
     log("缺少当日进度，跳过依赖进度的任务", "warn");
-  const chestBox = {
-    wood: [2001, "wooden-chest"],
-    bronze: [2002, "bronze-chest"],
-    gold: [2003, "golden-chest"],
-    platinum: [2004, "platinum-chest"],
-    diamond: [2005, "diamond-chest"],
-  } as const;
-  const chestCount = (() => {
-    try {
-      return (
-        readAssets(initial)[chestBox[v["daily.openBoxType"]][1]] ?? undefined
-      );
-    } catch {
-      return undefined;
-    }
-  })();
+  // The resource policy is global; only the existing main task switches
+  // authorize work. Legacy per-role options cannot disable this fix.
+  const priorityBoxes = () => settings()["daily.openBoxes3"];
+  const arenaTicket = () => settings()["daily.arena"];
   const boxTarget = remaining(7, 3);
-  const boxCount =
-    chestCount === undefined ? boxTarget : Math.min(boxTarget, chestCount);
   await run(
     "daily.openBoxes3",
-    async (s) => {
-      if (attempted(db, id, "daily.openBoxes3", day)) {
-        log("当日已尝试，跳过 daily.openBoxes3");
-        return ALREADY;
-      }
-      const result = await openDailyChests(
-        send,
-        settings,
-        s["daily.openBoxType"],
-        chestBox[s["daily.openBoxType"]][0],
-        boxCount,
-        day,
-        () => reserve("daily.openBoxes3"),
-        options,
-        log,
-        wait,
-      );
-      return result === "skipped"
-        ? SKIPPED
-        : result === "attempted"
-          ? ALREADY
-          : undefined;
+    async () => {
+      const result = await openPriorityDailyChests(send, settings, day, priorityBoxes,
+        () => reserve("daily.openBoxes3"), log, wait, chestExecution(db, id, day));
+      return result === "attempted" ? ALREADY : result;
     },
-    boxCount > 0,
+    boxTarget > 0,
     false,
   );
   await run(
@@ -269,26 +250,15 @@ export async function daily(
     },
     remaining(4, Number(v["daily.recruitTimes"])) > 0,
   );
-  const arenaFree = freeArenaRemaining(initial);
   await run(
     "daily.arena",
     async (s) => {
       if (attempted(db, id, "daily.arena", day)) return ALREADY;
-      const res = await runDailyArena(
-        send,
-        settings,
-        s["daily.arenaFormation"],
-        day,
-        log,
-        wait,
-        () => reserve("daily.arena"),
-        initial,
-      );
-      return res === "skipped" ? SKIPPED : res === "attempted" ? ALREADY : undefined;
+      const res = await runDailyArenaWithTicket(send, settings, day, initial, arenaTicket,
+        () => reserve("daily.arena"), log);
+      return res === "attempted" ? ALREADY : res;
     },
-    !!current &&
-      monthlyPeriod().arenaOpen &&
-      (arenaFree !== null ? arenaFree > 0 : remaining(13, 1) > 0),
+    !!current && monthlyPeriod().arenaOpen && remaining(13, 1) > 0,
     false,
   );
   await run(
@@ -347,14 +317,10 @@ export async function daily(
   await run(
     "living.refillJarClock",
     () =>
-      jar(
-        send,
-        true,
-        () =>
-          settings()["living.refillJarClock"] &&
-          reserve("living.refillJarClock"),
-      ),
-    !!current,
+      resetJar({ db, role: jarRole(db, id), send,
+        enabled: () => settings()["living.refillJarClock"],
+        operationId: jarContext?.runId, runId: jarContext?.runId, wait, log }),
+    true,
     false,
   );
   await run(
@@ -456,13 +422,28 @@ export async function daily(
   await run(
     "daily.welfareCard",
     async () => {
+      // Legacy whole-item reservations may represent an uncertain write.
+      // Honor them for this day instead of replaying during migration.
+      if (attempted(db, id, "daily.welfareCard", day)) return ALREADY;
       for (const cardId of [1, 4003]) {
         const card = data?.cardTime?.[cardId];
-        if ((cardId === 1 || card) && available(card?.lastClaimTime))
-          await send("card_claimreward", { cardId });
+        if (!((cardId === 1 || card) && available(card?.lastClaimTime))) continue;
+        if (gameDate() !== day) throw new Error("Task day changed");
+        if (!settings()["daily.welfareCard"]) return SKIPPED;
+        if (!reserveOnce(db, id, "daily.welfareCard." + cardId, day)) continue;
+        try {
+          const receipt = await send("card_claimreward", { cardId });
+          if (receipt !== null && typeof receipt === "object" &&
+              "success" in receipt && receipt.success === false)
+            throw new GameFailure("游戏服务拒绝请求（操作未成功）", true);
+        } catch (error) {
+          if (!unavailableReward("daily.welfareCard", error)) throw error;
+          log("福利卡 " + cardId + " 已跳过 · " + error.message, "warn");
+        }
       }
     },
     !!current,
+    false,
   );
   await run(
     "other.claimMail",
@@ -471,9 +452,12 @@ export async function daily(
     false,
   );
   await run("treasure.claimWelfare", async () => {
+    if (attempted(db, id, "treasure.claimWelfare", day)) return ALREADY;
     await send("collection_goodslist");
-    await send("collection_claimfreereward");
-  });
+    if (!settings()["treasure.claimWelfare"]) return SKIPPED;
+    if (!reserve("treasure.claimWelfare")) return ALREADY;
+    return send("collection_claimfreereward");
+  }, true, false);
   await run("other.claimCodex", async () => {
     if (attempted(db, id, "other.claimCodex", day)) return ALREADY;
     await claimCodex({ send, settings, day, log,

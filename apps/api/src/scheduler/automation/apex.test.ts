@@ -59,6 +59,29 @@ test("Apex weekly claims use task type for progress and config id for receipt, i
   ]);
   assert.ok(!f.info.guessClaimMap[206].c);
 });
+test("a changed weekly claim period is never isolated before a later bet claim", async (t) => {
+  const f = setup(t);
+  f.settings({ "event.apexEnable": true, "event.apexClaimTask": true, "event.apexClaimBet": true });
+  f.handlers.apex_taskclaim = ({ confId }) => {
+    f.info.taskClaimedMap[Number(confId)] = true;
+    f.info.resetTime.week = "261207";
+  };
+  await assert.rejects(f.execute());
+  assert.deepEqual(f.actions, [{ command: "apex_taskclaim", payload: { confId: 1 } }]);
+});
+
+test("a trustworthy weekly period still permits an independent claim partial failure", async (t) => {
+  const f = setup(t);
+  f.settings({ "event.apexEnable": true, "event.apexClaimTask": true, "event.apexClaimBet": true });
+  f.handlers.apex_taskclaim = () => ({ success: true });
+  const result = await f.execute();
+  assert.equal(result, "本轮部分失败 · event.apexClaimTask 领取结果未确认");
+  assert.deepEqual(f.actions, [
+    { command: "apex_taskclaim", payload: { confId: 1 } },
+    { command: "apex_guessclaim", payload: { scheduleId: 202, teamId: "" } },
+  ]);
+});
+
 test("Apex ignores a future match, unselected team, stale week, wrong account, missing parent and changed season", async (t) => {
   const f = setup(t);
   f.settings({ "event.apexClaimTask": true, "event.apexClaimBet": true });

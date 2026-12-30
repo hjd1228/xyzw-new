@@ -105,7 +105,7 @@ for (const previous of [1, 3]) {
       assert.equal(await f.run(), undefined);
       assert.equal(
         f.calls.filter((c) => c === "fight_startareaarena").length,
-        3,
+        1,
       );
       assert.equal(f.role.items[1007], 8);
       assert.ok(f.reserved());
@@ -209,7 +209,7 @@ test("a 26-week map plus a retired week works through the BON codec without spen
   assert.equal(f.calls.filter((cmd) => cmd === "arena_startarea").length, 1);
   assert.equal(
     f.calls.filter((cmd) => cmd === "fight_startareaarena").length,
-    3,
+    1,
   );
   assert.equal(f.role.items[1007], 8);
   assert.equal(f.team(), 3);

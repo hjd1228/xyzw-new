@@ -15,6 +15,25 @@ import {
 } from "../modules/roles/settings.js";
 import type { Send } from "../modules/game/actions.js";
 import { GameFailure } from "./gameFailure.js";
+import { openDailyChests, ChestDenied } from "./dailyChests.js";
+import { reserveOnce } from "./automation/reservation.js";
+import { gameDate } from "../modules/game/actions.js";
+
+// Preserve direct coverage of the legacy helper; the global daily entry no
+// longer selects this strategy by obsolete per-role batch/type settings.
+function legacyChests(
+  db: ReturnType<typeof openDatabase>, id: string,
+  settings: () => ReturnType<typeof RoleSettingValuesSchema.parse>, send: Send,
+  log: (message: string, level?: "warn") => void,
+  _answers?: unknown, _definitions?: unknown,
+  options: () => { "daily.woodenChestBatchSize"?: 3 | 10 } = () => ({}),
+  wait?: (ms: number) => Promise<void>,
+) {
+  const v = settings(), day = gameDate();
+  const ids = { wood: 2001, bronze: 2002, gold: 2003, platinum: 2004, diamond: 2005 };
+  return openDailyChests(send, settings, v["daily.openBoxType"], ids[v["daily.openBoxType"]],
+    3, day, () => reserveOnce(db, id, "daily.openBoxes3", day), options, log, wait);
+}
 import { daily } from "./daily.js";
 import { fallbackGoods, goods, shopKeys } from "./shops.js";
 import { knockout, runApex } from "./apex.js";
@@ -337,6 +356,8 @@ test("daily helpers honour expired clocks, purchased passes, study progress and 
   });
   const { db, id } = setup();
   t.after(() => db.$client.close());
+  // Production profile persistence pins this identity before jar execution.
+  db.$client.prepare("UPDATE roles SET game_role_id=? WHERE id=?").run("7001", id);
   const settings = RoleSettingValuesSchema.parse({
     "living.weeklyQuiz": true,
     "living.refillJarClock": true,
@@ -347,6 +368,7 @@ test("daily helpers honour expired clocks, purchased passes, study progress and 
   });
   const now = Math.floor(Date.now() / 1000);
   const role = {
+    roleId: 7001,
     levelId: 4000,
     dailyTask: { dailyTime: now, complete: {} },
     study: { beginTime: now, maxCorrectNum: 0 },
@@ -461,9 +483,9 @@ test("daily progress and per-day reservations bound consumption", async (t) => {
         },
       };
     if (command === "item_openbox") {
-      assert.equal(payload?.number, 10);
-      boxes -= 10;
-      boxDone += 10;
+      assert.equal(payload?.number, 1);
+      boxes -= 1;
+      boxDone += 1;
     }
     if (command === "hero_recruit" && payload?.recruitType === 1) balance--;
     if (command === "hero_recruit") assert.equal(payload?.recruitNumber, 1);
@@ -1114,7 +1136,8 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     warnings.filter((w) => w.includes("游戏服务拒绝请求（模块未开启）")).length,
     2,
   );
-  // Under default 10-batch mode, stock < 10 skips without reserving; reaching 10 opens a full batch.
+  // Two confirmed diamonds used the budget but did not finish the goal.
+  // A later run safely uses the third diamond rather than treating attempt as completion.
   chests = 2;
   await daily(
     db,
@@ -1127,7 +1150,7 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     undefined,
     async () => {},
   );
-  assert.equal(chests, 2);
+  assert.equal(chests, 0);
   chests = 10;
   await daily(
     db,
@@ -1140,7 +1163,7 @@ test("claimHangup5 runs despite claimHangup interval, empty chests skip without 
     undefined,
     async () => {},
   );
-  assert.equal(chests, 0);
+  assert.equal(chests, 9);
 });
 
 test("daily.openBoxes3 falls back to single chest openings when opted out to 3 and multi-box number is rejected", async (t) => {
@@ -1177,7 +1200,7 @@ test("daily.openBoxes3 falls back to single chest openings when opted out to 3 a
     }
     return {};
   };
-  await daily(
+  await legacyChests(
     db,
     id,
     () => settings,
@@ -1341,7 +1364,7 @@ test("ten-chest batch is the default for wood and bronze boxes, skips under 10, 
     return {};
   };
   const run = () =>
-    daily(
+    legacyChests(
       db,
       id,
       () => settings,
@@ -1367,7 +1390,7 @@ test("ten-chest batch is the default for wood and bronze boxes, skips under 10, 
   let bronzeStock = 25,
     bronzeDone = 0;
   const bronzeWrites: Array<{ itemId: number; number: number }> = [];
-  await daily(
+  await legacyChests(
     b.db,
     b.id,
     () => bronzeSettings,
@@ -1411,7 +1434,7 @@ test("changing the batch option during preflight aborts, and explicit opt-out 3 
     stock = 20;
   const send: Send = async (cmd, payload) => {
     if (cmd === "role_getroleinfo") {
-      if (++reads === 2) batch10 = false;
+      if (++reads === 1) batch10 = false;
       return {
         role: {
           diamond: 0,
@@ -1428,7 +1451,7 @@ test("changing the batch option during preflight aborts, and explicit opt-out 3 
     return {};
   };
   const run = () =>
-    daily(
+    legacyChests(
       db,
       id,
       () => settings,
@@ -1472,14 +1495,14 @@ test("a refused default 10-chest batch is never split or retried", async (t) => 
     );
   };
   const run = () =>
-    daily(
+    legacyChests(
       db,
       id,
       () => settings,
       send,
       () => {},
     );
-  assert.match((await run()) ?? "", /400122/);
+  await assert.rejects(run(), ChestDenied);
   await run();
   assert.deepEqual(writes, [10]);
 });

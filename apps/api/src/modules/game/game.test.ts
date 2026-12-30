@@ -311,7 +311,7 @@ test("workbench samples, guarded lineups, actions and account isolation", async 
   ])
     assert.equal(
       commands.filter((s) => s === command).length,
-      command === "hero_recruit" ? 2 : 1,
+      command === "hero_recruit" ? 2 : command === "item_openbox" ? 3 : 1,
     );
   await a.saveSettings(
     "/roles/" + id + "/settings",

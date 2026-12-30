@@ -16,6 +16,8 @@ export type ScheduleScope = {
   keys: ReadonlySet<string>;
   extras: boolean;
   daily: boolean;
+  /** Internal scope used only by the explicit manual jar-reset endpoint. */
+  manualJar?: true;
 };
 
 const rules = new Set<Setting>([

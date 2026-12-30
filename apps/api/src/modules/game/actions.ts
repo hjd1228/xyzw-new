@@ -15,6 +15,8 @@ import {
   points,
   greatRoute,
 } from "./helpers.js";
+import { resetJar, readJarTimer } from "../../scheduler/jarReset.js";
+import { jarRole, jarStatus } from "../../scheduler/jarResetStore.js";
 import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@xyzw/contracts";
 import {
@@ -292,9 +294,21 @@ export async function action(
     case "hangup.extend":
     case "hangup.claim":
       return hangup(send, input.actionId);
-    case "jar.status":
-    case "jar.reset":
-      return jar(send, input.actionId === "jar.reset");
+    case "jar.status": {
+      const role = jarRole(db, roleId);
+      const current = await readJarTimer(db, role, send);
+      return { jar: { helperStopTime: current.stopTime,
+        remaining: Math.max(0, current.stopTime - Math.floor(Date.now() / 1000)) } };
+    }
+    case "jar.reset": {
+      const role = jarRole(db, roleId);
+      const result = await resetJar({ db, role, send, enabled: () => true });
+      if ("jar" in result) return result;
+      const status = jarStatus(db, role);
+      if (status.helperStopTime === null) throw conflict();
+      return { jar: { helperStopTime: status.helperStopTime,
+        remaining: Math.max(0, status.helperStopTime - Math.floor(Date.now() / 1000)) } };
+    }
     case "chest.points":
     case "chest.claim":
       return points(send, input.actionId === "chest.claim");

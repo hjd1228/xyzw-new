@@ -1,3 +1,5 @@
+import { jarResetOperations } from "../db/schema/jar.js";
+import { jarStatus } from "./jarResetStore.js";
 import { commandFailure, GameFailure } from "./gameFailure.js";
 import { taskFailure } from "./schedules/report.js";
 import { taskCommands } from "./schedules/commands.js";
@@ -317,6 +319,16 @@ export function createScheduler(
           })
           .where(and(eq(runs.id, id), eq(runs.activeRole, roleId)))
           .run();
+      if (terminal) {
+        // A queued explicit reset can fail before its first verified timer
+        // read. Close that placeholder so the UI never polls it forever.
+        const identity = db.select({ gameRoleId: roles.gameRoleId }).from(roles)
+          .where(eq(roles.id, roleId)).get()?.gameRoleId ?? "";
+        db.update(jarResetOperations).set({ phase: "failed", gameRoleId: identity,
+          message: "发条资料或执行条件未核验，未完成重置", updatedAt: iso() })
+          .where(and(eq(jarResetOperations.roleId, roleId),
+            eq(jarResetOperations.operationId, id), eq(jarResetOperations.phase, "queued"))).run();
+      }
       return append(
         job,
         message,
@@ -395,8 +407,12 @@ export function createScheduler(
           return;
         }
         const send = batch.wrap(commands.forModule(module, session.send), module);
-        const settings = () =>
-          scheduledSettings(readSettings(db, current).values, scope);
+        const settings = () => {
+          const values = scheduledSettings(readSettings(db, current).values, scope);
+          // Explicit one-off user action, never supplied by the task-run body.
+          if (scope?.manualJar) values["living.refillJarClock"] = true;
+          return values;
+        };
         const v = settings();
         const readOptions = () => readAutomation(db, current).approval.options;
         if (
@@ -404,7 +420,7 @@ export function createScheduler(
           module === "camp-challenge" ||
           module === "apex-challenge"
         ) {
-          await runAutomation(
+          const automationFailure = await runAutomation(
             db,
             current,
             module,
@@ -413,11 +429,12 @@ export function createScheduler(
             (text, level) => log(job, text, level),
             scope?.keys,
           );
+          partialFailure ??= automationFailure;
         }
         switch (module) {
           case "daily-tasks":
-            if (!scope || scope.daily)
-              partialFailure = await daily(
+            if (!scope || scope.daily) {
+              const dailyFailure = await daily(
                 db,
                 id,
                 settings,
@@ -427,7 +444,10 @@ export function createScheduler(
                 definitions,
                 readOptions,
                 wait,
+                { runId: job.run.id, manual: scope?.manualJar },
               );
+              partialFailure ??= dailyFailure;
+            }
             if (!scope || scope.extras)
               await runExtras(
                 db,
@@ -553,6 +573,7 @@ export function createScheduler(
     trigger: Run["trigger"],
     requested?: GameModuleKey[],
     scope?: ScheduleScope,
+    runId: string = randomUUID(),
   ) {
     const id = current.id;
     if (closing || isMaintenance())
@@ -564,7 +585,7 @@ export function createScheduler(
     const modules = [...new Set(selected)];
     if (!modules.length) throw invalidSchedule();
     const run: Run = {
-      id: randomUUID(),
+      id: runId,
       roleId: id,
       roleName: current.name,
       userId: current.userId,
@@ -594,6 +615,27 @@ export function createScheduler(
         app.log.error("任务状态写入失败");
       });
     return run;
+  }
+  function startJarReset(current: Role, requestId: string) {
+    const existing = db.select().from(jarResetOperations).where(and(
+      eq(jarResetOperations.roleId, current.id), eq(jarResetOperations.operationId, requestId))).get();
+    if (existing) {
+      if (existing.server !== current.server ||
+          (existing.gameRoleId && current.gameRoleId && existing.gameRoleId !== current.gameRoleId)) throw conflict();
+      const run = db.select().from(runs).where(and(eq(runs.id, requestId),
+        eq(runs.roleId, current.id), eq(runs.userId, current.userId))).get();
+      if (!run) throw conflict();
+      return run;
+    }
+    if (jarStatus(db, current).cooldownUntil) throw conflict();
+    return db.transaction(() => {
+      db.insert(jarResetOperations).values({ roleId: current.id, operationId: requestId,
+        runId: requestId, server: current.server, gameRoleId: current.gameRoleId ?? "",
+        phase: "queued", message: "发条重置任务已排队", updatedAt: iso() }).run();
+      return start(current, "manual", ["daily-tasks"], {
+        keys: new Set(["living.refillJarClock"]), daily: true, extras: false, manualJar: true,
+      }, requestId);
+    });
   }
   const unsubscribe = adapter.onLoginConflict?.((id) => {
     const operation = interactive.get(id);
@@ -905,6 +947,7 @@ export function createScheduler(
     role,
     save,
     start,
+    startJarReset,
     stop,
     stopAll,
     roleChanged,

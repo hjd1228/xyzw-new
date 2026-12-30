@@ -44,6 +44,13 @@ const sections = new Set([
   "presetTeamInfo",
   "activity",
 ]);
+const verificationFailures = new Map([
+  ["Dream progress unconfirmed", "梦境关卡进度未确认"],
+  ["Unconfirmed automation", "自动化结果未确认"],
+  ["Automation rejected", "动作回执明确拒绝"],
+  ["Automation identity changed", "自动化角色身份变化"],
+  ["Automation day changed", "自动化日期或周期变化"],
+]);
 export function taskFailure(error: unknown, stage: string) {
   if (error instanceof GameFailure)
     return stage.includes(" / ")
@@ -65,5 +72,7 @@ export function taskFailure(error: unknown, stage: string) {
         ? " · 游戏资料核验失败，已停止后续操作"
         : " · 角色状态或执行条件不符，已停止后续操作")
     );
+  const detail = error instanceof Error ? verificationFailures.get(error.message) : undefined;
+  if (detail) return stage + " · " + detail + "，已停止后续操作";
   return stage + " · 任务执行失败，请核对本轮操作记录";
 }

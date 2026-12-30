@@ -23,6 +23,44 @@ const options = {
   endpoint: "wss://game.example.org/ws",
 };
 
+for (const request of [
+  { command: "role_getroleinfo" },
+  { command: "store_buy", payload: { goodsId: 1 } },
+  { command: "item_openbox", payload: { itemId: 2001, number: 1 } },
+]) {
+  test(`explicit resp=0 cannot complete a pending ${request.command}`, async (t) => {
+    const socket = new FakeSocket();
+    const client = createClient(options, () => socket);
+    t.after(() => client.disconnect("role"));
+    const opening = client.connect("role", randomUUID());
+    socket.emit("open");
+    await opening;
+    const pending = client.sendCommand("role", request);
+    const seq = decodeFrame(socket.frames[0]!, 4096).seq;
+    socket.emit(
+      "message",
+      encodeFrame({
+        cmd: request.command + "resp",
+        resp: 0,
+        code: 0,
+        body: bon.encode({ success: true, source: "unrelated" }),
+      }),
+      true,
+    );
+    assert.equal(client.connectionStats?.().pendingCommands, 1);
+    socket.emit(
+      "message",
+      encodeFrame({ resp: seq, code: 0, body: bon.encode({ source: "matched" }) }),
+      true,
+    );
+    assert.deepEqual(await pending, {
+      command: request.command,
+      ok: true,
+      data: { source: "matched" },
+    });
+  });
+}
+
 test("booking acknowledgment is specific to the appointment command", async () => {
   const socket = new FakeSocket();
   const client = createClient(options, () => socket);
