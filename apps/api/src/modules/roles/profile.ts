@@ -1,4 +1,4 @@
-import { saveJarSnapshot } from "../../scheduler/jarResetStore.js";
+import { saveJarSnapshot } from "../../scheduler/jar/jarResetStore.js";
 import { scannedRoles } from "../../db/schema/game.js";
 import { ApiError } from "../../plugins/errorHandler.js";
 import { and, eq, isNull } from "drizzle-orm";

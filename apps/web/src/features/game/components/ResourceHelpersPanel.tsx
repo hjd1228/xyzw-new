@@ -1,4 +1,4 @@
-import { JarStatusPanel } from "./JarStatusPanel";
+import { JarStatusPanel } from "../jar/JarStatusPanel";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import {

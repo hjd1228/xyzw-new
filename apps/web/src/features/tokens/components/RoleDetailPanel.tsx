@@ -33,7 +33,7 @@ import { Switch } from "@/components/ui/Switch";
 import { ApiClientError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { useRoleResourceRefresh } from "@/features/game/useRoleResourceRefresh";
-import { JarStatusPanel } from "@/features/game/components/JarStatusPanel";
+import { JarStatusPanel } from "@/features/game/jar/JarStatusPanel";
 import { ResourceLogsSection } from "@/features/game/components/ResourceLogsSection";
 import {
   parseSettingsConflicts,

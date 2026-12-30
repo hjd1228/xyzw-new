@@ -7,7 +7,7 @@ import { GameFailure } from "./gameFailure.js";
 import type { AutomationOptions } from "@xyzw/contracts";
 import { dailyOutcomes, dailySnapshots } from "../db/schema/game.js";
 import type { PaceWait } from "../modules/game/battles.js";
-import { readDailyPolicyBalances } from "./dailyPriorityChests.js";
+import { readDailyPolicyBalances } from "./daily/dailyPriorityChests.js";
 
 function run(f: ReturnType<typeof automationFixture>, options: AutomationOptions, wait: PaceWait = async () => {}) {
   Object.assign(f.actor, { gold: 0 });

@@ -113,5 +113,7 @@ export function scheduledSettings(
     const gate = parent(key);
     if (!scope.keys.has(key) || (gate && !values[gate])) result[key] = false;
   }
+  // Explicit one-off user action, never supplied by the task-run body.
+  if (scope.manualJar) result["living.refillJarClock"] = true;
   return result;
 }

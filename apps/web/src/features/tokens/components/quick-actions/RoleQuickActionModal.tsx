@@ -1,4 +1,4 @@
-import { JarStatusPanel } from "@/features/game/components/JarStatusPanel";
+import { JarStatusPanel } from "@/features/game/jar/JarStatusPanel";
 import { Dialog } from "@/components/ui/Dialog";
 import {
   BattleAndClubRouter,

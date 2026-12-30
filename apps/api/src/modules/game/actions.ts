@@ -15,8 +15,8 @@ import {
   points,
   greatRoute,
 } from "./helpers.js";
-import { resetJar, readJarTimer } from "../../scheduler/jarReset.js";
-import { jarRole, jarStatus } from "../../scheduler/jarResetStore.js";
+import { resetJar, readJarTimer } from "../../scheduler/jar/jarReset.js";
+import { jarRole, jarStatus } from "../../scheduler/jar/jarResetStore.js";
 import { setTimeout as delay } from "node:timers/promises";
 import * as c from "@xyzw/contracts";
 import {

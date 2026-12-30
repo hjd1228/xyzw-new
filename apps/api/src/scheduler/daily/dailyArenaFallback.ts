@@ -1,13 +1,13 @@
 import { z } from "zod";
-import { gameDate, type Send } from "../modules/game/actions.js";
-import { arenaLevelAllowed, arenaSession, freeArenaRemaining } from "../modules/game/battles.js";
-import { formation } from "../modules/game/formation.js";
-import { monthlyPeriod } from "../modules/game/monthly.js";
-import { readAssets } from "../modules/game/resources.js";
+import { gameDate, type Send } from "../../modules/game/actions.js";
+import { arenaLevelAllowed, arenaSession, freeArenaRemaining } from "../../modules/game/battles.js";
+import { formation } from "../../modules/game/formation.js";
+import { monthlyPeriod } from "../../modules/game/monthly.js";
+import { readAssets } from "../../modules/game/resources.js";
 import { readDailyPolicyBalances } from "./dailyPriorityChests.js";
-import { readProfileRoleId } from "../modules/wechat/direct.js";
-import { progressToday } from "../modules/task-control/dailyStatus.js";
-import type { Settings } from "./shops.js";
+import { readProfileRoleId } from "../../modules/wechat/direct.js";
+import { progressToday } from "../../modules/task-control/dailyStatus.js";
+import type { Settings } from "../shops.js";
 
 const stamp = z.object({ role: z.object({ dailyTask: z.object({ dailyTime: z.int().positive() }) }) });
 export async function runDailyArenaWithTicket(

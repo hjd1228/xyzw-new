@@ -1,12 +1,12 @@
 import { z } from "zod";
-import { gameDate, type Send } from "../modules/game/actions.js";
-import { itemIds, readAssets } from "../modules/game/resources.js";
+import { gameDate, type Send } from "../../modules/game/actions.js";
+import { itemIds, readAssets } from "../../modules/game/resources.js";
 import type { ResourceKey } from "@xyzw/contracts";
-import { progressToday } from "../modules/task-control/dailyStatus.js";
-import { defaultPaceWait, RESOURCE_CONSUME_PACE_MS, type PaceWait } from "../modules/game/battles.js";
-import type { Settings } from "./shops.js";
-import { GameFailure } from "./gameFailure.js";
-import { ChestDenied } from "./dailyChests.js";
+import { progressToday } from "../../modules/task-control/dailyStatus.js";
+import { defaultPaceWait, RESOURCE_CONSUME_PACE_MS, type PaceWait } from "../../modules/game/battles.js";
+import type { Settings } from "../shops.js";
+import { GameFailure } from "../gameFailure.js";
+import { ChestDenied } from "../dailyChests.js";
 import type { ChestExecution } from "./dailyChestExecution.js";
 
 export class PriorityChestIncomplete extends Error {}

@@ -1,4 +1,4 @@
-import { jarRoutes } from "./modules/game/jar.routes.js";
+import { jarRoutes } from "./modules/game/jar/jar.routes.js";
 import { shareRoutes } from "./modules/task-control/shares.routes.js";
 import { taskShares } from "./db/schema/persistence.js";
 import { automationRoutes } from "./modules/roles/automation.routes.js";

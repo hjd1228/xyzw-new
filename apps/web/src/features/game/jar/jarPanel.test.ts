@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { JarStatusPanel } from "./components/JarStatusPanel";
+import { JarStatusPanel } from "./JarStatusPanel";
 
 test("jar status card renders sampled state and actions without submitting a reset", () => {
   const roleId = "00000000-0000-4000-8000-000000000001";
@@ -24,15 +24,15 @@ test("jar status card renders sampled state and actions without submitting a res
 });
 
 test("desktop role detail directly mounts the same jar state panel before quick actions", () => {
-  const source = readFileSync(new URL("../tokens/components/RoleDetailPanel.tsx", import.meta.url), "utf8");
-  assert.match(source, /import \{ JarStatusPanel \} from "@\/features\/game\/components\/JarStatusPanel"/);
+  const source = readFileSync(new URL("../../tokens/components/RoleDetailPanel.tsx", import.meta.url), "utf8");
+  assert.match(source, /import \{ JarStatusPanel \} from "@\/features\/game\/jar\/JarStatusPanel"/);
   const mounted = source.indexOf("<JarStatusPanel roleId={role.id}");
   const actions = source.indexOf("{/* Monster 3-Column Quick Actions Grid */}");
   assert.ok(mounted >= 0 && mounted < actions);
 });
 
 test("jar reset button submits directly without a browser confirmation gate", () => {
-  const source = readFileSync(new URL("./components/JarStatusPanel.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./JarStatusPanel.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /window\.confirm\s*\(/);
   assert.match(source, /onClick=\{\(\) => \{\s*setNotice\(null\);\s*reset\.mutate\(\);\s*\}\}/);
 });

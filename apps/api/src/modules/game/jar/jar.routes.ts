@@ -2,13 +2,13 @@ import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { JarResetRequestSchema, JarStatusSchema, RoleParamsSchema, CsrfHeaderSchema, TaskRunSummarySchema } from "@xyzw/contracts";
-import type { Db } from "../../db/client.js";
-import type { Scheduler } from "../../scheduler/tasks.js";
-import { jarStatus } from "../../scheduler/jarResetStore.js";
-import { readJarTimer } from "../../scheduler/jarReset.js";
-import { identity } from "../../plugins/auth.js";
-import { success } from "../../plugins/errorHandler.js";
-import { response } from "../auth/auth.routes.js";
+import type { Db } from "../../../db/client.js";
+import type { Scheduler } from "../../../scheduler/tasks.js";
+import { jarStatus } from "../../../scheduler/jar/jarResetStore.js";
+import { readJarTimer } from "../../../scheduler/jar/jarReset.js";
+import { identity } from "../../../plugins/auth.js";
+import { success } from "../../../plugins/errorHandler.js";
+import { response } from "../../auth/auth.routes.js";
 
 export function jarRoutes(instance: FastifyInstance, db: Db, tasks: Scheduler) {
   const app = instance.withTypeProvider<ZodTypeProvider>();

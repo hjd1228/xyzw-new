@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TaskRunSummarySchema } from "./workbench.js";
+import { TaskRunSummarySchema } from "../workbench.js";
 export const JarPhaseSchema = z.enum(["queued", "reserved", "stop_sent", "stop_confirmed", "start_sent", "completed", "resolved", "failed"]);
 export const JarOperationSchema = z.strictObject({
   operationId: z.uuid(), runId: z.uuid().nullable(), phase: JarPhaseSchema,

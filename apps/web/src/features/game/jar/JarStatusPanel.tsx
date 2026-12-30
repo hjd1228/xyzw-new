@@ -5,7 +5,7 @@ import { Clock3, RefreshCw, RotateCcw } from "lucide-react";
 import { apiFetch } from "@/lib/api-client";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import { jarView, mergeJarStatus } from "../jarView";
+import { jarView, mergeJarStatus } from "./jarView";
 
 export function JarStatusPanel({ roleId, compact = false }: { roleId: string; compact?: boolean }) {
   const cache = useQueryClient(), key = ["jar", roleId];
