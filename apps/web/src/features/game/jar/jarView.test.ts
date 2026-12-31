@@ -15,6 +15,14 @@ test("jar display preserves unknown and separates sampled countdown from a stopp
   assert.equal(jarView(status(), now + 3662000).timer, "00:00:00");
   assert.equal(jarView(status({ helperStopTime: 0 }), now).label, "已停止/到期");
 });
+test("remaining more than eight hours is VIP and does not offer renewal", () => {
+  const vip = jarView(status({ helperStopTime: now / 1000 + 28801 }), now);
+  assert.equal(vip.label, "VIP 自动发条");
+  assert.equal(vip.button, "无需续时");
+  assert.equal(vip.disabled, true);
+  assert.equal(jarView(status({ helperStopTime: now / 1000 + 28800 }), now).disabled, false);
+});
+
 test("jar display disables an active job or success cooldown but exposes pending recovery", () => {
   const busy = jarView(status({ activeRunId: "00000000-0000-4000-8000-000000000002" }), now);
   assert.equal(busy.button, "任务处理中"); assert.equal(busy.disabled, true);

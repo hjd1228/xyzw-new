@@ -227,8 +227,10 @@ export async function dream(
   send: Send,
   heroId: number | undefined,
   enabled?: () => boolean,
+  verification?: { wait: (ms: number) => Promise<void>; log: (message: string) => void },
 ) {
   const read = async () => dungeon.parse((await role(send)).dungeon);
+  const day = shanghaiDay();
   let state = await read();
   let isWin: boolean | undefined;
   let count = 0;
@@ -265,7 +267,16 @@ export async function dream(
     count++;
     state = await read();
     if (isWin === false || state.id < 0) break;
-    if (state.id !== before + 1) throw new Error("Dream progress unconfirmed");
+    if (state.id === before && verification) {
+      await verification.wait(1000);
+      if (day !== shanghaiDay()) throw new Error("Dream progress unconfirmed");
+      state = await read();
+      if (state.id < 0) break;
+    }
+    if (state.id !== before + 1) {
+      verification?.log("梦境核对：胜负=" + (isWin ?? "未知") + "，关卡 " + before + "→" + state.id + "，商人=" + (state.currMerchantId > 0 ? "出现" : "无"));
+      throw new Error("Dream progress unconfirmed");
+    }
   }
   return { level: state.id < 0 ? undefined : state.id, isWin, count };
 }

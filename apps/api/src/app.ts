@@ -66,12 +66,6 @@ export function buildApp(
 ) {
   const env = readEnv(options.env);
   const assets = gameData(env);
-  const adapter =
-    options.adapter ??
-    createGameProtocolAdapter({
-      endpoint: env.GAME_WS_ENDPOINT,
-      allowedHosts: env.GAME_WS_ALLOWED_HOSTS,
-    });
   const protocolStatus = env.GAME_WS_ENDPOINT ? "ready" : "unconfigured";
   const db = options.db ?? openDatabase(env.DB_PATH);
   const auth = createSessions(db, env);
@@ -98,6 +92,11 @@ export function buildApp(
         err: () => ({ type: "Error", message: "请求失败", stack: "" }),
       },
     },
+  });
+  const adapter = options.adapter ?? createGameProtocolAdapter({
+    endpoint: env.GAME_WS_ENDPOINT,
+    allowedHosts: env.GAME_WS_ALLOWED_HOSTS,
+    onInvalidReply: (stage, command) => app.log.warn({ stage, command }, "游戏回包解析失败"),
   });
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);

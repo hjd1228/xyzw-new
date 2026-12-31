@@ -327,6 +327,19 @@ test("incomplete salt rosters cannot designate an enemy", () => {
     assert.equal(parseSaltOpponent({ recordsMap }, own), null);
   }
 });
+test("dream checks delayed progress with a fresh read and never resends the fight", async () => {
+  let writes = 0, reads = 0, waited = 0;
+  const send: Send = async (command) => {
+    if (command === "fight_startdungeon") { writes++; return { isWin: true }; }
+    assert.equal(command, "role_getroleinfo");
+    return { role: { dungeon: { id: ++reads >= 3 ? 2 : 1, currMerchantId: reads >= 3 ? 1 : 0,
+      activeHeroId: 101, battleTeam: { 0: { heroId: 101, hp: 20 } } } } };
+  };
+  const result = await dream(send, undefined, () => true, { wait: async ms => { waited += ms; }, log: () => {} });
+  assert.equal(result.level, 2);
+  assert.deepEqual([writes, reads, waited], [1, 3, 1000]);
+});
+
 test("helper writes stop on missing evidence and dream stops at the merchant", async () => {
   const state = {
     id: 1,

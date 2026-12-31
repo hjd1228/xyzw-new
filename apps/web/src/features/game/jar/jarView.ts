@@ -15,6 +15,7 @@ export function jarView(status: JarStatus | undefined, now = Date.now(), pending
   const remaining = status?.helperStopTime == null ? null : Math.max(0, Math.floor(status.helperStopTime - now / 1000));
   const cooldown = status?.cooldownUntil ? Math.max(0, Math.ceil((Date.parse(status.cooldownUntil) - now) / 1000)) : 0;
   const hours = remaining === null ? null : Math.floor(remaining / 3600);
+  const vip = remaining !== null && remaining > 8 * 3600;
   const timer = remaining === null ? "--:--:--" : `${String(hours).padStart(2, "0")}:${String(Math.floor(remaining % 3600 / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
   const phase = status?.operation?.phase;
   const unresolved = phase === "stop_sent" || phase === "stop_confirmed" || phase === "start_sent" || phase === "reserved";
@@ -31,8 +32,8 @@ export function jarView(status: JarStatus | undefined, now = Date.now(), pending
     ? mergeJarStatus(status, snapshot) : null;
   return { remaining, cooldown, timer, unresolved, pendingFinished, pendingMessage, snapshotToApply,
     pollInterval: pending?.runId ? 1000 : status?.activeRunId ? 5000 : 15000,
-    label: remaining === null ? "未同步" : remaining > 0 ? "计时中" : "已停止/到期",
-    button: status?.activeRunId ? "任务处理中" : cooldown ? `冷却 ${cooldown} 秒` : unresolved ? "核验并恢复" : remaining && remaining > 0 ? "主动续时" : "启动发条",
-    disabled: !!status?.activeRunId || cooldown > 0,
+    label: vip ? "VIP 自动发条" : remaining === null ? "未同步" : remaining > 0 ? "计时中" : "已停止/到期",
+    button: vip ? "无需续时" : status?.activeRunId ? "任务处理中" : cooldown ? `冷却 ${cooldown} 秒` : unresolved ? "核验并恢复" : remaining && remaining > 0 ? "主动续时" : "启动发条",
+    disabled: vip || !!status?.activeRunId || cooldown > 0,
   };
 }

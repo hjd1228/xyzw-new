@@ -73,6 +73,26 @@ test("skin tower skips reserved attempts and restores the preset after a loss", 
   assert.deepEqual([attempts, team], [1, 1]);
 });
 
+test("skin tower verifies delayed completion without replaying the fight", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T11:00:00+08:00") });
+  const values = RoleSettingValuesSchema.parse({ "event.skinEnable": true });
+  let started = false, fights = 0, reads = 0, waits = 0;
+  const send: Send = async command => {
+    if (command === "towers_getinfo") {
+      const done = ++reads >= 4;
+      return { actId: 2612111, todayUseTickCnt: started ? 1 : 0, useTickCnt: started ? 1 : 0,
+        levelRewardMap: done ? { 4001: true } : {}, towerData: { 4: { fighting: started && !done } } };
+    }
+    if (command === "presetteam_getinfo") return { presetTeamInfo: { useTeamId: 1 } };
+    if (command === "towers_start") { started = true; return {}; }
+    assert.equal(command, "towers_fight");
+    fights++;
+    return { battleData: { result: { accept: { ext: { curHP: 0 } } } } };
+  };
+  await runSkin(send, () => values, () => true, undefined, undefined, async ms => { waits += ms; });
+  assert.deepEqual([fights, reads, waits], [1, 4, 1000]);
+});
+
 test("seven-day and stay rewards require server progress and sufficient knowledge coins", async () => {
   const v = RoleSettingValuesSchema.parse(
     Object.fromEntries(stayKeys.map((k) => [k, true])),
@@ -121,6 +141,29 @@ test("seven-day and stay rewards require server progress and sufficient knowledg
     "system_claimhanguporder",
     "system_hangupupgrade",
   ]);
+});
+
+test("a lost star-up receipt is reconciled from one safe read without replay", async () => {
+  const dailyTime = stamp();
+  const values = RoleSettingValuesSchema.parse({ "other.heroStarUp": true });
+  for (const applied of [true, false]) {
+    let writes = 0, reads = 0;
+    const send: Send = async command => {
+      if (command === "hero_heroupgradestar") {
+        writes++;
+        throw new GameFailure("指令超时");
+      }
+      assert.equal(command, "role_getroleinfo");
+      reads++;
+      const changed = applied && writes > 0;
+      return { role: { dailyTask: { dailyTime }, heroes: { 107: { star: changed ? 6 : 5 } }, items: { 107: changed ? 0 : 40 } } };
+    };
+    const result = runStay(send, () => values, dailyTime, "other.heroStarUp", () => true);
+    if (applied) await result;
+    else await assert.rejects(result, /Hero star not confirmed/);
+    assert.equal(writes, 1);
+    assert.equal(reads, 2);
+  }
 });
 
 const stamp = () => Math.floor(Date.now() / 1000);

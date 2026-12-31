@@ -61,6 +61,23 @@ for (const request of [
   });
 }
 
+test("invalid replies report only the safe stage and command", async () => {
+  for (const stage of ["frame", "command"] as const) {
+    const socket = new FakeSocket();
+    const diagnostics: unknown[] = [];
+    const client = createClient({ ...options, onInvalidReply: (...args) => diagnostics.push(args) }, () => socket);
+    const opening = client.connect("role", randomUUID());
+    socket.emit("open");
+    await opening;
+    const pending = client.sendCommand("role", { command: "role_getroleinfo" });
+    if (stage === "frame") socket.emit("message", "untrusted input", false);
+    else socket.emit("message", encodeFrame({ resp: 1, code: 0, body: bon.encode("not a role response") }), true);
+    assert.equal((await pending).ok, false);
+    assert.deepEqual(diagnostics, [stage === "frame" ? ["frame", undefined] : ["command", "role_getroleinfo"]]);
+    await client.disconnect("role");
+  }
+});
+
 test("booking acknowledgment is specific to the appointment command", async () => {
   const socket = new FakeSocket();
   const client = createClient(options, () => socket);

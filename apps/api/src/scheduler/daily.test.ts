@@ -686,6 +686,27 @@ test("monthly fishing supersedes normal fishing, follows the daily target and st
   assert.equal(batches.length, 3);
 });
 
+test("a monthly fishing inventory mismatch reports an incomplete batch without resending", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-02T11:00:00+08:00") });
+  const { db, id } = setup();
+  t.after(() => db.$client.close());
+  const values = RoleSettingValuesSchema.parse({ "living.normalFishMonthly": true });
+  let fish = 2, writes = 0;
+  const logs: string[] = [];
+  const send: Send = async (command, payload) => {
+    if (command === "role_getroleinfo") return { role: { diamond: 0, gold: 0, items: { 1011: 30 }, dailyTask: { dailyTime: Math.floor(Date.now() / 1000), complete: {} } } };
+    if (command === "activity_get") return { myMonthInfo: { 2: { num: fish } }, myArenaInfo: { num: 0 } };
+    assert.equal(command, "artifact_lottery");
+    fish += Number(payload?.lotteryNumber);
+    writes++;
+    return {};
+  };
+  const result = await daily(db, id, () => values, send, message => logs.push(message));
+  assert.match(result ?? "", /部分未完成.*balance_mismatch/);
+  assert.ok(logs.some(message => message.includes("鱼竿 30→30")));
+  assert.equal(writes, 1);
+});
+
 test("dream shop uses selected indices, descending positions and the Shanghai day", async (t) => {
   const { db, id } = setup();
   t.after(() => db.$client.close());

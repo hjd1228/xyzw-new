@@ -40,6 +40,23 @@ test("expired jar starts without stopping and never claims rewards", async t => 
   assert.deepEqual(f.delays, []);
 });
 
+test("VIP timer with more than eight hours never sends stop, start or claim", async t => {
+  const f = setup(t);
+  f.state.stopTime = Math.floor(Date.now() / 1000) + 28801;
+  const result = await f.run(undefined, true);
+  assert.ok("vip" in result && result.vip);
+  assert.deepEqual(f.actions, []);
+  assert.equal(jarStatus(f.db, f.role).helperStopTime, f.state.stopTime);
+});
+
+test("an unchanged normal timer is not counted as a successful reset", async t => {
+  const f = setup(t);
+  const original = f.state.stopTime;
+  f.handlers.bottlehelper_start = () => { f.state.stopTime = original; return { success: true }; };
+  await assert.rejects(f.run(), /未确认/);
+  assert.equal(jarStatus(f.db, f.role).operation?.phase, "start_sent");
+});
+
 test("a lost start is persisted and cannot be replayed by a new operation id", async t => {
   const f = setup(t);
   f.handlers.bottlehelper_start = () => { throw new GameFailure("指令超时"); };

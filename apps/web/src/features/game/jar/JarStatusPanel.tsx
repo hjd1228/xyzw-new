@@ -70,7 +70,7 @@ export function JarStatusPanel({ roleId, compact = false, autoRefresh = false }:
   return <section className={`rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] ${compact ? "p-3" : "p-4"}`} aria-label="罐子发条状态">
     <div className="flex items-center justify-between gap-2">
       <h3 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]"><Clock3 className="h-4 w-4 text-[var(--accent-primary)]" />罐子发条</h3>
-      <Badge tone={view.unresolved ? "warn" : view.remaining === null ? "neutral" : view.remaining > 0 ? "ok" : "warn"}>{view.unresolved ? "结果待核验" : view.label}</Badge>
+      <Badge tone={view.unresolved && view.label !== "VIP 自动发条" ? "warn" : view.remaining === null ? "neutral" : view.remaining > 0 ? "ok" : "warn"}>{view.unresolved && view.label !== "VIP 自动发条" ? "结果待核验" : view.label}</Badge>
     </div>
     <div className="my-2 font-mono text-2xl font-semibold tabular-nums text-[var(--ink-primary)]">{view.timer}</div>
     {!compact && <div className="space-y-1 text-xs text-[var(--ink-secondary)]">

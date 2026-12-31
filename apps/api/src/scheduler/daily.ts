@@ -6,7 +6,7 @@ import { attempted, reserveOnce } from "./automation/reservation.js";
 import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
 import { formation } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
-import { InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
+import { defaultPaceWait, InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
 import { ChestDenied } from "./dailyChests.js";
 import { openPriorityDailyChests, PriorityChestIncomplete } from "./daily/dailyPriorityChests.js";
 import { chestExecution } from "./daily/dailyChestExecution.js";
@@ -295,6 +295,7 @@ export async function daily(
         {
           enabled: () => settings()["living.normalFishMonthly"],
           reserve: () => reserve("living.normalFishMonthly"),
+          log: (message) => log(message, "warn"),
         },
         wait,
       );
@@ -305,8 +306,13 @@ export async function daily(
           result.progress.fish +
           "/320",
       );
-      if (result.stoppedReason)
-        log("月度钓鱼停止 " + result.stoppedReason, "warn");
+      if (result.stoppedReason) {
+        const reason = result.stoppedReason;
+        log("月度钓鱼停止 " + reason, "warn");
+        if (reason !== "insufficient_balance")
+          partialFailure ??= "本轮部分未完成 · 月度钓鱼停止（" + reason + "）";
+        return { skipReason: "月度钓鱼已停止（" + reason + "）" };
+      }
     },
     !!current,
     false,
@@ -410,7 +416,7 @@ export async function daily(
     await run(
       key,
       () =>
-        runStay(send, settings, current!.dailyTime, key, () => reserve(key)),
+        runStay(send, settings, current!.dailyTime, key, () => reserve(key), log),
       !!current,
       false,
     );
@@ -602,7 +608,7 @@ export async function daily(
               return false;
             if (!started) started = reserve("dungeon.dreamAutoClear");
             return started;
-          });
+          }, { wait: wait ?? defaultPaceWait, log: message => log(message, "warn") });
         },
         !!current && (data?.levelId ?? 0) >= 4000,
         false,
@@ -642,7 +648,7 @@ export async function daily(
     await runGenie(send, settings, current.dailyTime, reserve, options);
   await run(
     "event.skinEnable",
-    () => runSkin(send, settings, () => reserve("event.skinEnable"), definitions, log),
+    () => runSkin(send, settings, () => reserve("event.skinEnable"), definitions, log, wait ?? defaultPaceWait),
     !!current,
     false,
   );

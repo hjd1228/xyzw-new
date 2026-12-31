@@ -25,6 +25,7 @@ export interface GameProtocolOptions {
   readonly connectTimeoutMs?: number;
   readonly commandTimeoutMs?: number;
   readonly maxDecompressedBytes?: number;
+  readonly onInvalidReply?: (stage: "frame" | "command", command?: CommandName) => void;
 }
 interface Socket {
   on(event: "message", fn: (raw: unknown, binary: boolean) => void): void;
@@ -202,6 +203,9 @@ export function createClient(
   const expiredOnOpen = new Set<string>();
   const listeners = new Set<(event: ProtocolPacketEvent) => void>();
   const conflicts = new Set<(id: string) => void>();
+  const reportInvalid = (stage: "frame" | "command", command?: CommandName) => {
+    try { options.onInvalidReply?.(stage, command); } catch { /* Diagnostics cannot affect transport. */ }
+  };
   return {
     adapterName: "bon-wss",
     isStub: false,
@@ -330,9 +334,12 @@ export function createClient(
         });
         socket.on("message", (raw, binary) => {
           if (channels.get(id) !== channel || !channel.ready) return;
+          let decoding: CommandName | undefined;
           try {
-            if (!binary || !Buffer.isBuffer(raw))
+            if (!binary || !Buffer.isBuffer(raw)) {
+              reportInvalid("frame");
               return terminate("游戏回包解析失败");
+            }
             const msg = decodeFrame(raw, limit);
             if (msg.terminal) {
               if (msg.tokenExpired) {
@@ -417,7 +424,9 @@ export function createClient(
               );
               return;
             }
+            decoding = waiter.name;
             const data = commands[waiter.name].response.parse(msg.body);
+            decoding = undefined;
             waiter.finish(data);
             for (const fn of listeners)
               fn({
@@ -427,6 +436,7 @@ export function createClient(
                 payload: data,
               });
           } catch {
+            reportInvalid(decoding ? "command" : "frame", decoding);
             terminate("游戏回包解析失败");
           }
         });

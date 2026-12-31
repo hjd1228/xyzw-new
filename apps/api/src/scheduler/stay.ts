@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Send } from "../modules/game/actions.js";
 import { shanghaiDay } from "../modules/game/reports.js";
 import { balance, type Settings } from "./shops.js";
+import { GameFailure } from "./gameFailure.js";
 
 export const stayKeys = [
   "other.heroStarUp",
@@ -31,6 +32,7 @@ export async function runStay(
   stamp: number,
   key: (typeof stayKeys)[number],
   reserve: () => boolean,
+  log?: (message: string, level?: "warn") => void,
 ) {
   const read = async () => {
     const { role } = snapshot.parse(await send("role_getroleinfo"));
@@ -63,13 +65,20 @@ export async function runStay(
       const count = balance(before.items, heroId);
       if (heroId < 101 || !cost || !count || count < cost) continue;
       if (!settings()[key] || !reserve()) return;
-      await send("hero_heroupgradestar", { heroId });
+      let timedOut = false;
+      try { await send("hero_heroupgradestar", { heroId }); }
+      catch (error) {
+        if (!(error instanceof GameFailure) || error.rejected || error.message !== "指令超时") throw error;
+        timedOut = true;
+        log?.("升星指令超时，仅核对星级与碎片，不重发", "warn");
+      }
       const after = await readHeroes();
       if (
         after.heroes[id]?.star !== star + 1 ||
         balance(after.items, heroId) !== count - cost
       )
         throw new Error("Hero star not confirmed");
+      if (timedOut) log?.("升星已由星级与碎片回读确认");
       return;
     }
     return;
