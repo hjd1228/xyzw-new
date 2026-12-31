@@ -20,11 +20,11 @@ import {
 import { roles, type Role } from "../db/schema/roles.js";
 import { paused, readSettings } from "../modules/roles/settings.js";
 import { iso } from "../plugins/auth.js";
-import { shanghaiDay } from "../modules/game/reports.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import { users } from "../db/schema/auth.js";
 import { readAutomation } from "../modules/roles/automationApproval.js";
 import { scheduledPlan, type ScheduleScope } from "./schedules/plan.js";
+import { createScheduleAdmission, MINUTE_MS, type Occurrence } from "./schedules/admission.js";
 
 export const invalidSchedule = () =>
   new ApiError(400, "VALIDATION_ERROR", "请检查五段 Cron 表达式与任务模块");
@@ -79,7 +79,7 @@ export function createSystemSchedulesController(opts: {
   isClosing: () => boolean;
   isMaintenance: () => boolean;
   gameBusy: (roleId: string) => boolean;
-  start: (role: Role, modules: GameModuleKey[], scope?: ScheduleScope) => void;
+  start: (role: Role, modules: GameModuleKey[], scope?: ScheduleScope) => Promise<void>;
 }) {
   const { app, db, cronEnabled, isClosing, isMaintenance, gameBusy, start } =
     opts;
@@ -88,77 +88,76 @@ export function createSystemSchedulesController(opts: {
   const managed = new Set<string>();
   const lastRun = new Map<string, number>();
   let lastTick = -1;
-  const deferred = new Map<string, {
-    roleId: string; minute: number; rolePlan: boolean; due: ReadonlySet<string>; afterJar?: true;
-  }>();
-  let deferredTimer: NodeJS.Timeout | undefined;
+  const admission = createScheduleAdmission({
+    isClosing,
+    attempt,
+    expired({ roleId, jar, afterJar }) {
+      app.log.warn({ roleId }, jar
+        ? "发条延后超过15分钟或已跨日，未确认重置"
+        : afterJar ? "发条后的其他任务超过15分钟或已跨日，已跳过"
+        : "延后任务超过5分钟或已跨日，已跳过");
+    },
+  });
 
-  function eligibleRoles() {
+  function eligibleRoles(id?: string) {
     return db.select({ role: roles, modules: configs.enabledModules })
       .from(roles).innerJoin(users, eq(users.id, roles.userId))
       .innerJoin(configs, eq(configs.roleId, roles.id))
       .where(and(isNull(roles.deletedAt), eq(users.status, "active"),
-        eq(roles.autoTaskEnabled, true), eq(configs.enabled, true))).all();
+        eq(roles.autoTaskEnabled, true), eq(configs.enabled, true),
+        id === undefined ? undefined : eq(roles.id, id)));
   }
-  function launch(role: Role, modules: GameModuleKey[], rolePlan: boolean, due: ReadonlySet<string>, minute: number) {
-    const settings = readSettings(db, role);
-    if (paused(settings)) return false;
-    if (!managed.size) {
-      start(role, modules);
-    } else {
-      const separateJar = managed.has(JAR_SCHEDULE_KEY) && due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY];
-      const otherDue = separateJar ? new Set([...due].filter(key => key !== JAR_SCHEDULE_KEY)) : due;
-      const plan = scheduledPlan(settings.values, rolePlan ? modules : [], managed, otherDue,
-        () => readAutomation(db, role).approval.options);
-      if (separateJar) {
-        start(role, ["daily-tasks"], { keys: new Set([JAR_SCHEDULE_KEY]), daily: false, extras: false, scheduledJar: true });
-        if (plan.modules.length) {
-          deferred.set(role.id + ":" + minute, { roleId: role.id, minute, rolePlan, due: otherDue, afterJar: true });
-          armDeferred();
-        }
-      } else if (plan.modules.length) start(role, plan.modules, plan.scope);
-      else return false;
-    }
-    return true;
+  function ordinaryPlan(
+    role: Role, modules: GameModuleKey[], values: ReturnType<typeof readSettings>["values"],
+    rolePlan: boolean, due: ReadonlySet<string>,
+  ) {
+    if (!managed.size) return { modules, scope: undefined };
+    // A newly enabled jar switch must not join an ordinary occurrence.
+    const ordinaryDue = new Set(due);
+    ordinaryDue.delete(JAR_SCHEDULE_KEY);
+    return scheduledPlan(values, rolePlan ? modules : [], managed, ordinaryDue,
+      () => readAutomation(db, role).approval.options);
   }
-  function armDeferred() {
-    if (!deferred.size || deferredTimer || isClosing()) return;
-    deferredTimer = setTimeout(() => {
-      deferredTimer = undefined;
-      const now = Date.now(), minute = Math.floor(now / 60000);
-      const current = new Map(eligibleRoles().map(row => [row.role.id, row]));
-      for (const [key, pending] of [...deferred]) {
-        const roleId = pending.roleId;
-        if (minute - pending.minute >= (pending.afterJar || pending.due.has(JAR_SCHEDULE_KEY) ? 15 : 5) ||
-            shanghaiDay(now) !== shanghaiDay(pending.minute * 60000)) {
-          deferred.delete(key);
-          app.log.warn({ roleId }, pending.due.has(JAR_SCHEDULE_KEY) ? "发条延后超过15分钟或已跨日，未确认重置" : pending.afterJar ? "发条后的其他任务超过15分钟或已跨日，已跳过" : "延后任务超过5分钟或已跨日，已跳过");
-          continue;
-        }
-        if (isClosing() || isMaintenance()) continue;
-        const row = current.get(roleId);
-        try {
-          const settings = row && readSettings(db, row.role);
-          if (settings && pending.due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY] && paused(settings)) continue;
-          if (!row || !settings || paused(settings)) {
-            deferred.delete(key);
-            app.log.info({ roleId }, "角色或计划已停用/暂停，取消延后任务");
-            continue;
-          }
-          if (gameBusy(roleId)) continue;
-          deferred.delete(key);
-          // Only this old occurrence is completed. It must not consume the
-          // actual minute's independently due cron plans.
-          launch(row.role, row.modules, pending.rolePlan, pending.due, pending.minute);
-        } catch (err) {
-          deferred.delete(key);
-          const { errorName, reason } = describeDispatchError(err);
-          app.log.error({ roleId, errorName, reason }, "延后任务调度失败");
-        }
+
+  function attempt(item: Occurrence) {
+    const { roleId, minute, due, rolePlan, jar } = item;
+    try {
+      const row = eligibleRoles(roleId).get();
+      if (!row) return;
+      const { role, modules } = row;
+      const settings = readSettings(db, role);
+      const jarEnabled = Boolean(due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY]);
+      const nextMinute = (Math.floor(Date.now() / MINUTE_MS) + 1) * MINUTE_MS;
+      if (jar && !jarEnabled) {
+        // Re-enter as ordinary work, with ordinary capacity/expiry/priority.
+        return { jar: false, readyAt: Date.now() };
       }
-      armDeferred();
-    }, 60000 - (Date.now() % 60000));
-    deferredTimer.unref();
+      if (isMaintenance()) return { jar, readyAt: nextMinute };
+      if (paused(settings)) {
+        if (jarEnabled) return { jar, readyAt: nextMinute };
+        return;
+      }
+      const plan = jar ? undefined : ordinaryPlan(role, modules, settings.values, rolePlan, due);
+      if (plan && !plan.modules.length) return;
+      if (gameBusy(roleId)) {
+        app.log.info({ roleId, jar }, "角色占用，本次计划延后等待空闲");
+        return { jar, readyAt: nextMinute };
+      }
+      if (!plan) {
+        const done = start(role, ["daily-tasks"], {
+          keys: new Set([JAR_SCHEDULE_KEY]), daily: false, extras: false, scheduledJar: true,
+        });
+        const otherDue = new Set(due);
+        otherDue.delete(JAR_SCHEDULE_KEY);
+        if (rolePlan || otherDue.size)
+          admission.enqueue({ ...item, due: otherDue, jar: false, afterJar: true }, nextMinute);
+        return done;
+      }
+      return start(role, plan.modules, plan.scope);
+    } catch (err) {
+      const { errorName, reason } = describeDispatchError(err);
+      app.log.error({ roleId, errorName, reason }, "延后任务调度失败");
+    }
   }
 
   function read(): SystemSchedules {
@@ -194,10 +193,10 @@ export function createSystemSchedulesController(opts: {
   // the role plan. A fast job may finish before the next callback arrives.
   function dispatch(source: Timer, date: Date, scheduled: boolean) {
     if (isClosing()) return;
-    const minute = Math.floor(date.getTime() / 60000);
+    const minute = Math.floor(date.getTime() / MINUTE_MS);
     if (scheduled && minute <= lastTick) return;
     if (scheduled) lastTick = minute;
-    const at = new Date(minute * 60000);
+    const at = new Date(minute * MINUTE_MS);
     const due = new Set<string>();
     const dueRoles = new Set<string>();
     for (const timer of timers.values()) {
@@ -205,27 +204,17 @@ export function createSystemSchedulesController(opts: {
       for (const key of timer.switches) due.add(key);
       for (const id of timer.roles) dueRoles.add(id);
     }
-    const targets = eligibleRoles();
-    for (const { role, modules } of targets) {
+    for (const { role, modules } of eligibleRoles().all()) {
       const id = role.id;
-      if ((!dueRoles.has(id) && !due.size) || lastRun.get(id) === minute)
-        continue;
+      const rolePlan = dueRoles.has(id);
+      if ((!rolePlan && !due.size) || (lastRun.get(id) ?? -1) >= minute) continue;
       try {
         const settings = readSettings(db, role);
-        const deferJar = due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY];
-        const isPaused = isMaintenance() || paused(settings);
-        if (isPaused && !deferJar) continue;
-        if (isPaused || gameBusy(id)) {
-          deferred.set(id + ":" + minute, {
-            roleId: id, minute, rolePlan: dueRoles.has(id),
-            due: deferJar ? new Set(due) : new Set([...due].filter(key => key !== JAR_SCHEDULE_KEY)),
-          });
-          lastRun.set(id, minute);
-          app.log.info({ roleId: id, jar: deferJar }, "角色占用或暂停，本次计划延后等待空闲");
-          armDeferred();
-          continue;
-        }
-        if (launch(role, modules, dueRoles.has(id), due, minute)) lastRun.set(id, minute);
+        const jar = Boolean(due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY]);
+        if (!jar && (isMaintenance() || paused(settings) ||
+            !ordinaryPlan(role, modules, settings.values, rolePlan, due).modules.length)) continue;
+        admission.enqueue({ roleId: id, minute, rolePlan, due, jar });
+        lastRun.set(id, minute);
       } catch (err) {
         if (!(err instanceof ApiError)) {
           const { errorName, reason } = describeDispatchError(err);
@@ -236,6 +225,7 @@ export function createSystemSchedulesController(opts: {
         }
       }
     }
+    admission.drain();
   }
 
   function timerFor(expression: string) {
@@ -266,12 +256,10 @@ export function createSystemSchedulesController(opts: {
   }
 
   function unschedule(id: string) {
-    for (const [key, pending] of deferred)
-      if (pending.roleId === id) deferred.delete(key);
+    admission.removeRole(id);
     const pattern = rolePatterns.get(id);
     if (!pattern) return;
     rolePatterns.delete(id);
-    lastRun.delete(id);
     const timer = timers.get(pattern);
     if (timer) {
       timer.roles.delete(id);
@@ -288,10 +276,13 @@ export function createSystemSchedulesController(opts: {
     rolePatterns.set(id, pattern);
   }
 
+  function forgetRole(id: string) {
+    unschedule(id);
+    lastRun.delete(id);
+  }
+
   function clear() {
-    clearTimeout(deferredTimer);
-    deferredTimer = undefined;
-    deferred.clear();
+    admission.clear();
     for (const { task } of timers.values()) void task.destroy();
     timers.clear();
     managed.clear();
@@ -302,9 +293,7 @@ export function createSystemSchedulesController(opts: {
   function apply() {
     if (!cronEnabled) return;
     // A changed system plan must not revive an old queued override.
-    deferred.clear();
-    clearTimeout(deferredTimer);
-    deferredTimer = undefined;
+    admission.clear();
     managed.clear();
     for (const timer of timers.values()) timer.switches.clear();
     for (const sw of read().switches) {
@@ -370,7 +359,8 @@ export function createSystemSchedulesController(opts: {
     save,
     clear,
     schedule,
-    unschedule,
+    unschedule: forgetRole,
+    cancelPending: admission.removeRole,
     size: () => timers.size,
   };
 }

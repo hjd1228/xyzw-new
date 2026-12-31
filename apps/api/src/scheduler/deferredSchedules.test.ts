@@ -30,7 +30,7 @@ function setup(t: TestContext, now = "2026-12-30T07:59:00+08:00") {
     info: logger, warn: logger, error: logger,
   } } as never, db, cronEnabled: true, isClosing: () => false,
   isMaintenance: () => state.maintenance, gameBusy: () => state.busy,
-  start: (_role, _modules, scope) => {
+  start: async (_role, _modules, scope) => {
     started.push(new Date().toISOString());
     scopes.push([...(scope?.keys ?? [])]);
   },
@@ -88,6 +88,43 @@ test("disabling the role before deferred execution prevents a game start", async
   assert.equal(f.started.length, 0);
 });
 
+test("maintenance prevents all starts; a due jar can run once maintenance ends", async (t) => {
+  const f = setup(t);
+  writeSettings(f.db, f.role, { values: { "living.refillJarClock": true } });
+  f.controller.save([], [{ taskKey: "living.refillJarClock", enabled: true, cronExpression: "0 */4 * * *" }]);
+  f.state.maintenance = true;
+  f.state.busy = false;
+  await tick(t, 60000);
+  await tick(t, 60000);
+  assert.deepEqual(f.scopes, []);
+  f.state.maintenance = false;
+  await tick(t, 60000);
+  assert.deepEqual(f.scopes, [["living.refillJarClock"]]);
+});
+
+test("changing the system schedule clears pending starts under the old schedule", async (t) => {
+  const f = setup(t);
+  f.controller.save([], [{ taskKey: "daily.shareOnce", enabled: true, cronExpression: "0 8 * * *" }]);
+  await tick(t, 60000);
+  f.controller.save([], [{ taskKey: "daily.shareOnce", enabled: false, cronExpression: "0 8 * * *" }]);
+  f.state.busy = false;
+  await tick(t, 60000);
+  assert.deepEqual(f.scopes, []);
+});
+
+test("changing a role's cron cannot resurrect a cancelled occurrence in the same minute", async (t) => {
+  const f = setup(t);
+  await tick(t, 60000);
+  f.state.busy = false;
+  const pattern = "0 8 * * 3";
+  f.controller.schedule(f.id, { enabled: true, cronExpression: pattern, enabledModules: ["daily-tasks"] });
+  const current = [...cron.getTasks().values()].find(x => x.getPattern() === pattern);
+  assert.ok(current);
+  await current.execute();
+  await tick(t, 60000);
+  assert.deepEqual(f.started, []);
+});
+
 test("invalid persisted settings cannot crash the deferred dispatcher", async (t) => {
   const f = setup(t);
   await tick(t, 60000);
@@ -123,7 +160,7 @@ for (const order of ["deferred-first", "cron-first"] as const) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     t.mock.method(globalThis, "setTimeout", (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
       const result = timeout(callback, delay, ...args);
-      if (new Error().stack?.includes("armDeferred")) {
+      if (new Error().stack?.includes("at Object.drain")) {
         retry = () => callback(...args);
         timer = result;
       }
@@ -145,9 +182,8 @@ for (const order of ["deferred-first", "cron-first"] as const) {
       await current.execute();
       retry();
     }
-    assert.deepEqual(f.scopes, order === "deferred-first"
-      ? [["daily.shareOnce"], ["daily.friendGold"]]
-      : [["daily.friendGold"], ["daily.shareOnce"]]);
+    await tick(t, 2000);
+    assert.deepEqual(f.scopes, [["daily.shareOnce"], ["daily.friendGold"]]);
     await current.execute();
     assert.equal(f.started.length, 2);
   });

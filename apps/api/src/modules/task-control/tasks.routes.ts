@@ -168,7 +168,7 @@ export function taskRoutes(
     },
     async (req) =>
       success(req, {
-        stopped: tasks.stop(
+        stopped: tasks.stopRequested(
           tasks.role(identity(req).user.id, req.params.roleId).id,
         ),
       }),
