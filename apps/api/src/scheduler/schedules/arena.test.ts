@@ -26,6 +26,7 @@ function setup(t: TestContext, previous: number, area: unknown) {
   };
   role.items[1007] = 8;
   let team = previous;
+  const lineup: { slots?: unknown } = {};
   let fights = 0;
   const send: Send = async (command, payload) => {
     commands[command].payload.parse(payload ?? {});
@@ -34,7 +35,7 @@ function setup(t: TestContext, previous: number, area: unknown) {
       case "role_getroleinfo":
         return { role: structuredClone(role) };
       case "presetteam_getinfo":
-        return { presetTeamInfo: { useTeamId: team } };
+        return { presetTeamInfo: { useTeamId: team, presetTeamInfo: lineup.slots } };
       case "presetteam_saveteam":
         team = Number(payload?.teamId);
         return {};
@@ -77,6 +78,7 @@ function setup(t: TestContext, previous: number, area: unknown) {
     calls,
     logs,
     role,
+    lineup,
     team: () => team,
     reserved: () =>
       f.db
@@ -95,6 +97,67 @@ const activePhase = {
   score: 1000.32,
   createTime: 1798502406,
 };
+
+test("an explicitly locked arena formation skips only arena and never writes or reserves a fight", async (t) => {
+  const f = setup(t, 3, {});
+  f.lineup.slots = { 1: { locked: true, teamInfo: { 0: 101 } }, 3: { teamInfo: { 0: 88 } } };
+  assert.match(await f.run() ?? "", /部分失败.*阵容 1 未解锁/);
+  assert.ok(!f.calls.includes("presetteam_saveteam"));
+  assert.ok(!f.calls.includes("fight_startareaarena"));
+  assert.equal(f.reserved(), false);
+  assert.ok(f.calls.includes("friend_batch"));
+});
+
+test("a refused switch with a proven unchanged lineup skips only arena and sends no restore", async (t) => {
+  const f = setup(t, 3, {});
+  const saves: unknown[] = [];
+  const result = await f.run(async (cmd, payload) => {
+    if (cmd === "presetteam_saveteam") {
+      saves.push(payload?.teamId);
+      throw new GameFailure("游戏服务拒绝请求（出了点小问题，请尝试重启游戏解决）", true);
+    }
+    return f.send(cmd, payload);
+  });
+  assert.deepEqual(saves, [1]);
+  assert.match(result ?? "", /部分失败.*原阵容未变/);
+  assert.equal(f.reserved(), false);
+  assert.ok(f.calls.includes("friend_batch"));
+});
+
+test("an unknown switch with no valid readback does not restore blindly or fight", async (t) => {
+  const f = setup(t, 3, {});
+  const saves: unknown[] = [];
+  await assert.rejects(f.run(async (cmd, payload) => {
+    if (cmd === "presetteam_saveteam") {
+      saves.push(payload?.teamId);
+      throw new GameFailure("指令超时");
+    }
+    if (cmd === "presetteam_getinfo" && saves.length) throw new GameFailure("连接已断开");
+    return f.send(cmd, payload);
+  }), /结果未确认/);
+  assert.deepEqual(saves, [1]);
+  assert.equal(f.reserved(), false);
+  assert.ok(!f.calls.includes("fight_startareaarena"));
+  assert.ok(!f.calls.includes("friend_batch"));
+});
+
+test("a lost switch reply that did switch restores once; a lost restore reply is accepted only by readback", async (t) => {
+  const f = setup(t, 3, {});
+  const retries: unknown[] = [];
+  const result = await f.run(async (cmd, payload) => {
+    const response = await f.send(cmd, payload);
+    if (cmd === "presetteam_saveteam") {
+      retries.push(payload?.teamId);
+      throw new GameFailure("指令超时");
+    }
+    return response;
+  });
+  assert.deepEqual(retries, [1, 3]);
+  assert.equal(f.team(), 3);
+  assert.match(result ?? "", /部分失败.*已回读确认恢复原阵容/);
+  assert.equal(f.reserved(), false);
+  assert.ok(f.calls.includes("friend_batch"));
+});
 for (const previous of [1, 3]) {
   test(
     "weekly rollover handles a deleted phase and continues daily tasks from formation " +

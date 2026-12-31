@@ -253,9 +253,9 @@ export function operationBatch(
   let sequence = 0;
   function wrap(send: Send, action: string): Send {
     return async (command, payload) => {
-      const arenaWrite = action === "arena" && (command === "presetteam_saveteam" ||
-        (command === "arena_getareatarget" && payload?.refresh === true));
-      if (!arenaWrite && !tracked.has(command) && !isRoleOperation(command))
+      const contextualWrite = ((run || action === "arena") && command === "presetteam_saveteam") ||
+        (action === "arena" && command === "arena_getareatarget" && payload?.refresh === true);
+      if (!contextualWrite && !tracked.has(command) && !isRoleOperation(command))
         return send(command, payload);
       const seq = ++sequence;
       const request = requested(command, payload);

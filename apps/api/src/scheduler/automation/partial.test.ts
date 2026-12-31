@@ -58,6 +58,16 @@ test("a changed identity after a free claim still stops the session", async (t) 
   assert.equal(f.actions.length, 1);
 });
 
+test("a malformed gacha claim readback is unconfirmed, not a new attempt", async (t) => {
+  const f = automationFixture(t);
+  const completed = terminalClaim(f);
+  const original = f.handlers.gacha_getinfo!;
+  f.handlers.gacha_getinfo = p => completed() ? { roleGacha: { claimedStageIdMap: [] } } : original(p);
+  assert.match(await f.run() ?? "", /event.gachaClaimTotal 领取结果未确认/);
+  await f.run();
+  assert.equal(f.actions.filter(a => a.command === "gacha_claimstagereward").length, 1);
+});
+
 test("a changed setting during a free claim still stops the session", async (t) => {
   const f = automationFixture(t);
   terminalClaim(f);

@@ -246,6 +246,13 @@
       "when": 1798613216563,
       "tag": "0034_chest_execution",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1798685274228,
+      "tag": "0035_reward_claim_checkpoints",
+      "breakpoints": true
     }
   ]
 }

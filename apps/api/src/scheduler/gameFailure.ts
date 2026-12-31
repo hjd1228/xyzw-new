@@ -19,6 +19,8 @@ export function commandFailure(reason?: string) {
       return new GameFailure(reason);
     case "连接已断开":
       return new GameFailure("等待游戏回包时连接断开");
+    case "连接不可用或队列已满":
+      return new GameFailure(reason);
     case "游戏角色凭证已过期":
       return new GameFailure(
         "游戏角色凭证已过期，请重新扫码导入该角色或更新角色凭证",

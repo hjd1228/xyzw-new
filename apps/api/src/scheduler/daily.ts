@@ -4,12 +4,14 @@ import { claimCodex, collectJar, JarDenied } from "./automation/freeClaims.js";
 import { signIn, state } from "./dailyState.js";
 import { attempted, reserveOnce } from "./automation/reservation.js";
 import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
-import { formation } from "../modules/game/formation.js";
+import { formation, FormationSkipped } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
 import { defaultPaceWait, InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
 import { ChestDenied } from "./dailyChests.js";
 import { openPriorityDailyChests, PriorityChestIncomplete } from "./daily/dailyPriorityChests.js";
 import { chestExecution } from "./daily/dailyChestExecution.js";
+import { claimHangupRewards } from "./daily/hangupRewards.js";
+import { rewardCheckpoint } from "./daily/rewardCheckpoint.js";
 import { runDailyArenaWithTicket } from "./daily/dailyArenaFallback.js";
 import type { Db } from "../db/client.js";
 import { gameDate, runScheduledResource, type Send } from "../modules/game/actions.js";
@@ -172,7 +174,7 @@ export async function daily(
         log(key + " 已跳过 · " + error.message, "warn");
         return;
       }
-      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied ||
+      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied || error instanceof FormationSkipped ||
         (key === "daily.arena" && error instanceof InvalidArenaArea);
       if (current)
         recordDailyOutcome(
@@ -350,45 +352,26 @@ export async function daily(
     },
     remaining(14, 1) > 0 && !v["daily.jarSaveMode"], false,
   );
-  const seconds = {
-    "3h5m": 11100,
-    "4h5m": 14700,
-    "6h5m": 21900,
-    "8h5m": 29100,
-    "12h": 43200,
-  }[v["daily.hangupDuration"]];
-  const ready =
-    data?.hangUp?.lastTime !== undefined &&
-    Date.now() / 1000 - data.hangUp.lastTime >= seconds;
+  // The scoped plan already checks the parent opt-in; the two switches can
+  // have separate cron expressions, so the parent may not be due right now.
+  const fillHangup = v["daily.claimHangup5"] && remaining(5, 5) > 0;
+  const hangup = { db, id, send, settings, wait, log };
   await run(
     "daily.claimHangup",
-    () => send("system_claimhangupreward"),
-    ready && (!v["daily.claimHangup5"] || remaining(5, 5) === 0),
+    () => claimHangupRewards({ ...hangup, fill: false, initial }),
+    !fillHangup && (!v["daily.claimHangup5"] || !!current),
     false,
   );
-  for (const key of ["daily.claimHangup5", "daily.goldTouch"] as const) {
-    const hang = key === "daily.claimHangup5";
-    await run(
-      key,
-      () =>
-        runProgress(
-          send,
-          settings,
-          key,
-          current!.dailyTime,
-          () => reserve(key),
-          wait,
-        ),
-      remaining(hang ? 5 : 6, hang ? 5 : 3) > 0,
-      false,
-    );
-  }
+  await run("daily.claimHangup5", () => claimHangupRewards({ ...hangup, fill: true,
+    expectedStamp: current?.dailyTime }), fillHangup, false);
+  await run("daily.goldTouch", () => runProgress(send, settings, "daily.goldTouch",
+    current!.dailyTime, () => reserve("daily.goldTouch"), wait), remaining(6, 3) > 0, false);
   let legacyUnavailable: boolean | undefined;
   for (const key of ["daily.claimGongfa", "daily.gongfaRaiseCap"] as const) {
     await run(
       key,
       async () => {
-        if (attempted(db, id, key, day)) {
+        if (key === "daily.gongfaRaiseCap" && attempted(db, id, key, day)) {
           log("当日已尝试，跳过 " + key);
           return ALREADY;
         }
@@ -398,9 +381,14 @@ export async function daily(
           return SKIPPED;
         }
         try {
-          await runLegacy(send, settings, key, () => reserve(key));
+          const ledger = key === "daily.claimGongfa" ? rewardCheckpoint(db, id, "gongfa", day) : undefined;
+          const result = await runLegacy(send, settings, key, () => reserve(key), ledger);
+          if (result?.skipReason) log(result.skipReason);
+          else if (ledger) log("已回读确认本轮功法残卷领取");
+          return result;
         } catch (error) {
-          if (error instanceof GameFailure && error.rejected) {
+          if (error instanceof GameFailure && error.rejected &&
+              error.message === "游戏服务拒绝请求（模块未开启）") {
             log("跳过 " + key + "：" + error.message, "warn");
             return SKIPPED;
           }
@@ -669,10 +657,11 @@ export async function daily(
         () => reserve("event.gachaWorkshop"),
         log,
         definitions,
+        initial,
       )) === "skipped"
         ? SKIPPED
         : undefined,
-    !!stats && available(stats["gacha:free"]) && available(times?.["gacha:free"]),
+    !!current,
     false,
   );
   await run(

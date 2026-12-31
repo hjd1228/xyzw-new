@@ -19,7 +19,10 @@ export type ScheduleScope = {
   /** Internal scope used only by the explicit manual jar-reset endpoint. */
   manualJar?: true;
   scheduledJar?: true;
+  scheduledGacha?: true;
 };
+
+export const GACHA_KEYS = ["event.gachaWorkshop", "event.gachaClaimTotal"] as const;
 
 const rules = new Set<Setting>([
   "daily.jarSaveMode",
@@ -62,6 +65,7 @@ export function scheduledPlan(
   managed: ReadonlySet<string>,
   due: ReadonlySet<string>,
   options: () => AutomationOptions,
+  omitGacha = false,
 ) {
   const keys = new Set<Switch>();
   const selected = new Set<GameModuleKey>();
@@ -70,6 +74,7 @@ export function scheduledPlan(
     if (values[name] !== true || name.startsWith("login.") || rules.has(name))
       continue;
     const key = name as Switch;
+    if (omitGacha && GACHA_KEYS.some(k => k === key)) continue;
     const gate = parent(key);
     if (gate && !values[gate]) continue;
     // Monthly fishing replaces the single draw and normally shares its timer.

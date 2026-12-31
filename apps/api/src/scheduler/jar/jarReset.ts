@@ -35,6 +35,7 @@ export async function resetJar(opts: {
   db: Db; role: Role; send: Send; enabled: () => boolean;
   operationId?: string; runId?: string; wait?: PaceWait;
   recover?: boolean;
+  ownInitialRecovery?: boolean;
   log?: (message: string, level?: "warn") => void;
 }) {
   const { db, role, send, enabled } = opts;
@@ -48,16 +49,16 @@ export async function resetJar(opts: {
     if (own.phase !== "completed" && own.phase !== "resolved") throw new Error("发条本批次结果未确认，未重复重置");
     log("本批次发条操作已处理，未重复重置"); return { skipReason: "本批次发条操作已处理" };
   }
-  async function readTimer(): Promise<JarRead> {
+  async function readTimer(initial = false): Promise<JarRead> {
     try { return await readJarTimer(db, role, send, check); }
     catch (error) {
-      if (!opts.recover || !(error instanceof GameFailure) || error.rejected || error.message !== "指令超时") throw error;
+      if ((initial && opts.ownInitialRecovery) || !opts.recover || !(error instanceof GameFailure) || error.rejected || error.message !== "指令超时") throw error;
       log("发条计时查询超时，5秒后仅重查一次", "warn");
       await wait(5000);
       return readJarTimer(db, role, send, check);
     }
   }
-  const before = await readTimer();
+  const before = await readTimer(true);
   if (before.stopTime - Math.floor(Date.now() / 1000) > NORMAL_JAR_SECONDS) {
     const message = "发条剩余超过8小时，视为VIP自动发条，本轮仅查看";
     if (own) db.update(jarResetOperations).set({ phase: "resolved", gameRoleId: before.identity,

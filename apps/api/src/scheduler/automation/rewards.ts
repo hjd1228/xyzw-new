@@ -23,6 +23,7 @@ async function gachaState(ctx: Inspect) {
   check(roleGacha.roleId === ctx.role.roleId);
   return roleGacha;
 }
+export class GachaStageUnconfirmed extends Error {}
 async function claimGacha(ctx: Inspect): Promise<Plan> {
   const rows = table(
     (await ctx.rules()).GachaAccumRewardConf,
@@ -45,9 +46,19 @@ async function claimGacha(ctx: Inspect): Promise<Plan> {
       command: "gacha_claimstagereward",
       payload: { stageId: step.id },
       verify: async (after) => {
-        const next = await gachaState(after);
+        let next: Awaited<ReturnType<typeof gachaState>>;
+        try {
+          next = await gachaState(after);
+        } catch (error) {
+          // A malformed stage response is not proof that a rewarded claim
+          // failed; never send the same stage again to obtain a clearer reply.
+          if (error instanceof z.ZodError) throw new GachaStageUnconfirmed();
+          throw error;
+        }
         return (
-          next.stageGachaCnt === before.stageGachaCnt &&
+          // The count can advance independently; the specific stage flag is
+          // the receipt. A reset/regression still is not confirmation.
+          next.stageGachaCnt >= before.stageGachaCnt &&
           !!next.claimedStageIdMap[step.id]
         );
       },

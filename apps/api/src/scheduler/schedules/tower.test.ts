@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { RoleSettingValuesSchema } from "@xyzw/contracts";
 import { commands } from "@xyzw/protocol";
@@ -34,6 +35,14 @@ test("daily operation receipts distinguish a tower battle from preparation and c
     ],
   );
   assert.ok(!JSON.stringify(records).includes("private"));
+  const id = randomUUID();
+  const switchTeam = operationBatch(f.db, f.role.id, { id, trigger: "schedule" }).wrap(async () => {
+    throw new GameFailure("指令超时");
+  }, "daily-tasks");
+  await assert.rejects(switchTeam("presetteam_saveteam", { teamId: 2 }));
+  const row = f.db.select().from(operations).all().find(r => r.runId === id);
+  assert.equal(row?.receipt.command, "presetteam_saveteam");
+  assert.equal(row?.receipt.status, "unconfirmed");
 });
 
 function setup(t: TestContext) {
@@ -62,6 +71,7 @@ function setup(t: TestContext) {
     onWait: () => {},
     onDenied: () => {},
     battleError: false,
+    switchError: false,
   };
   const calls: string[] = [],
     logs: string[] = [],
@@ -75,6 +85,8 @@ function setup(t: TestContext) {
       case "presetteam_getinfo":
         return { presetTeamInfo: { useTeamId: state.team } };
       case "presetteam_saveteam":
+        if (payload?.teamId === 2 && state.switchError)
+          throw new GameFailure("游戏服务拒绝请求（操作未成功）", true);
         if (payload?.teamId !== 1 || state.restoring)
           state.team = Number(payload?.teamId);
         break;
@@ -144,6 +156,16 @@ test("a refused second tower preparation preserves the confirmed fight, restores
   );
   assert.ok(f.logs.some((line) => /爬塔.*已回读确认 1 次.*7800008/.test(line)));
   assert.ok(!f.logs.some((line) => /本次操作结果未确认/.test(line)));
+});
+
+test("tower with a refused and unchanged lineup skips the fight but continues independent free rewards", async (t) => {
+  const f = setup(t);
+  f.state.switchError = true;
+  assert.match(await f.run() ?? "", /部分失败.*原阵容未变/);
+  assert.equal(f.state.fights, 0);
+  assert.equal(f.state.team, 1);
+  assert.equal(f.state.free, 0);
+  assert.equal(f.calls.filter(command => command === "presetteam_saveteam").length, 1);
 });
 
 test("tower rechecks the switch and current counters after pacing", async (t) => {

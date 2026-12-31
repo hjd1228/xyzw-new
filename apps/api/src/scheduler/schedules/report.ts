@@ -3,6 +3,7 @@ import { ZodError } from "zod";
 import { ApiError } from "../../plugins/errorHandler.js";
 import { renewableReads } from "../../modules/wechat/renewal.js";
 import { GameFailure } from "../gameFailure.js";
+import { FormationUnconfirmed } from "../../modules/game/formation.js";
 
 // Display-only classification. These additional queries must never expand
 // the allowlist for a credential refresh and second attempt.
@@ -45,6 +46,11 @@ const sections = new Set([
   "activity",
 ]);
 const verificationFailures = new Map([
+  ["Reward claim day changed", "领取任务日期已变化"],
+  ["Hangup claim state unavailable", "未取得有效的挂机计时或当日进度"],
+  ["Hangup claim pending verification", "挂机领取结果待核对，未重发领取指令"],
+  ["Legacy claim not confirmed", "功法残卷领取结果待核对，未重发领取指令"],
+  ["Free gacha not confirmed", "免费扭蛋结果待核对，未重发抽奖指令"],
   ["Dream progress unconfirmed", "梦境关卡进度未确认"],
   ["Hero star not confirmed", "武将升星结果未确认，未重发升星"],
   ["Skin start not confirmed", "换皮闯关开局未确认，未重发"],
@@ -65,6 +71,8 @@ export function taskFailure(error: unknown, stage: string, readPhase?: ReadFailu
 }
 
 function failureDetail(error: unknown, stage: string) {
+  if (error instanceof FormationUnconfirmed)
+    return "阵容状态待核对 · " + error.message + "，已停止后续操作";
   if (error instanceof GameFailure)
     return stage.includes(" / ")
       ? stage + " · " + error.message

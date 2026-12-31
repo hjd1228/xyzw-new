@@ -35,7 +35,7 @@ import { apexPlan } from "./apex.js";
 import { campPlan } from "./camp.js";
 import { legionPlan } from "./legion.js";
 import { market, recruitPurchase } from "./market.js";
-import { rewards } from "./rewards.js";
+import { GachaStageUnconfirmed, rewards } from "./rewards.js";
 
 function plan(ctx: Inspect, key: AutomationKey): Promise<Plan> {
   switch (key) {
@@ -360,6 +360,11 @@ export async function runAutomation(
         }
         ctx = next;
       } catch (error) {
+        if (error instanceof GachaStageUnconfirmed && isolate()) {
+          recordPartial();
+          ctx = undefined;
+          break;
+        }
         log(key + " 下发后结果未确认，停止后续操作，请核对游戏进度", "warn");
         throw failure?.error ?? error;
       }

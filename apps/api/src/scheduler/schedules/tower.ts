@@ -1,6 +1,6 @@
 import { gameDate, type Send } from "../../modules/game/actions.js";
 import type { PaceWait } from "../../modules/game/battles.js";
-import { formation } from "../../modules/game/formation.js";
+import { formation, FormationSkipped } from "../../modules/game/formation.js";
 import {
   weirdTower,
   weirdTowerSteps,
@@ -37,6 +37,7 @@ export async function runTowerSteps({
     if (initial[key]) selected.set(key, { confirmed: 0 });
   }
   let failed: TowerStep | undefined;
+  let lineupSkipped: string | undefined;
   const step: TowerStepRunner = async (key, work) => {
     const receipt = selected.get(key);
     if (!receipt) return;
@@ -54,6 +55,10 @@ export async function runTowerSteps({
       receipt.detail =
         detail ?? (receipt.confirmed ? undefined : "未满足执行条件");
     } catch (error) {
+      if (key === "dungeon.weirdTowerClimb" && error instanceof FormationSkipped) {
+        receipt.detail = lineupSkipped = error.message;
+        return;
+      }
       failed ??= key;
       throw error;
     }
@@ -81,7 +86,7 @@ export async function runTowerSteps({
         : "缺少当日角色进度",
     );
     if (gameDate() === day) await mergeBox(send, settings, step);
-    return refusal;
+    return refusal ?? lineupSkipped;
   } finally {
     for (const [key, receipt] of selected) {
       const prefix = "怪异塔 · " + weirdTowerSteps[key] + "：";
