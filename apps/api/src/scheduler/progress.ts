@@ -676,6 +676,7 @@ const legacy = z.object({
     giftTaskClaim: map.optional(),
   }),
 });
+export class GongfaCheckPending extends Error {}
 export async function runLegacy(
   send: Send,
   settings: Settings,
@@ -694,7 +695,8 @@ export async function runLegacy(
     if (day !== gameDate()) throw new Error("Reward claim day changed");
     if (!startMs || startMs + 60_000 > Date.now()) return { skipReason: "没有达到领取条件的新一轮功法残卷" };
     const before = { timer: startMs };
-    if (checkpoint && !checkpoint.reconcile(before)) throw new Error("Legacy claim not confirmed");
+    if (checkpoint && !checkpoint.reconcile(before))
+      throw new GongfaCheckPending("上次功法领取记录待核对，本轮未下发领取指令");
     if (!(checkpoint ? checkpoint.begin(before) : reserve())) return { skipReason: "本轮功法残卷已处理，不重复领取" };
     const receipt = await send("legacy_claimhangup");
     if (z.object({ success: z.literal(false) }).safeParse(receipt).success)
