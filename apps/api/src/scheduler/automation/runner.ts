@@ -36,6 +36,7 @@ import { campPlan } from "./camp.js";
 import { legionPlan } from "./legion.js";
 import { market, recruitPurchase } from "./market.js";
 import { GachaStageUnconfirmed, rewards } from "./rewards.js";
+import { observeTasks } from "../../modules/task-control/taskObservations.js";
 
 function plan(ctx: Inspect, key: AutomationKey): Promise<Plan> {
   switch (key) {
@@ -193,6 +194,7 @@ export async function runAutomation(
   log: Log,
   selected?: ReadonlySet<string>,
 ) {
+  const observe = observeTasks(db, role);
   let state = readAutomation(db, role);
   let partialFailure: string | undefined;
   // Only independent, zero-cost claims may be isolated after a verified
@@ -325,6 +327,7 @@ export async function runAutomation(
         log(key + " 已尝试，未重复下发", "warn");
         break;
       }
+      observe(key, { status: "pending_verification", detail: "单项操作已保留，等待游戏回读" });
       let failure: { error: unknown } | undefined;
       try {
         const ack = z
@@ -380,6 +383,8 @@ export async function runAutomation(
           " 回读已确认" +
           (check.expense ? "，消耗 " + check.expense.amount : ""),
       );
+      observe(key, { status: occurrenceKey === key ? "completed" : "in_progress",
+        detail: occurrenceKey === key ? "游戏服已回读确认本项" : "已回读确认一个档位；其他档位按活动条件另行核对" });
       if (occurrenceKey === key) break;
     }
   }

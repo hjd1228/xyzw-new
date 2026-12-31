@@ -57,12 +57,12 @@ export function RoleLogsDailySection({
 
   return (
     <div className="space-y-3">
-      {/* 今日任务 Progress Card */}
+      {/* The official counter is independent of automated schedules. */}
       <div className="rounded-[14px] border border-[var(--border-strong)] bg-white p-4 space-y-2.5 dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] font-semibold text-[var(--ink-secondary)] dark:text-[var(--ink-secondary)]">
-              今日任务
+              官方日常
             </span>
             {isHistorical && (
               <span className="rounded bg-[var(--surface-tinted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] dark:bg-[var(--surface-fill)]">
@@ -89,60 +89,66 @@ export function RoleLogsDailySection({
             <RefreshCw
               className={`h-3 w-3 ${dailyStatusState.refreshing ? "animate-spin" : ""}`}
             />
-            {dailyStatusState.refreshing ? "同步中..." : "同步任务"}
+            {dailyStatusState.refreshing ? "同步中..." : "同步官方日常"}
           </button>
         </div>
 
         <div className="flex items-baseline justify-between gap-2">
           <div className="flex items-baseline gap-1 font-mono tabular-nums">
-            <span className="text-[28px] font-bold leading-none text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
-              {dailyCompletedCount}
-            </span>
-            <span className="text-[14px] font-medium text-[var(--ink-muted)]">
-              / {dailyTotalCount}
-            </span>
-            <span className="ml-1 font-sans text-[12px] text-[var(--ink-secondary)] dark:text-[var(--ink-muted)]">
-              已完成
-            </span>
+            {dailySummary.hasSnapshot ? (
+              <>
+                <span className="text-[28px] font-bold leading-none text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">{dailyCompletedCount}</span>
+                <span className="text-[14px] font-medium text-[var(--ink-muted)]">/ {dailyTotalCount}</span>
+                <span className="ml-1 font-sans text-[12px] text-[var(--ink-secondary)] dark:text-[var(--ink-muted)]">已完成</span>
+              </>
+            ) : (
+              <span className="text-[12px] text-[var(--ink-muted)]">暂无官方进度快照</span>
+            )}
           </div>
-          <span className="font-mono text-[13px] font-bold text-[var(--accent-primary)] tabular-nums dark:text-[var(--accent-primary)]">
-            {dailyPercent}%
-          </span>
-        </div>
-
-        <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)] dark:bg-[var(--surface-fill)]">
-          <div
-            className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-200 dark:bg-[var(--accent-primary)]"
-            style={{ width: `${dailyPercent}%` }}
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums dark:text-[var(--ink-secondary)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
-            已领 {dailySummary.hasSnapshot ? dailySummary.claimed : 0}
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" />
-            待领 {dailySummary.hasSnapshot ? dailySummary.claimable : 0}
-          </span>
-          {dailySummary.hasSnapshot && dailySummary.reached > 0 && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" />
-              已达标 {dailySummary.reached}
-            </span>
-          )}
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]" />
-            未完 {dailySummary.hasSnapshot ? dailySummary.incomplete : 0}
-          </span>
-          {dailySummary.hasSnapshot && dailySummary.unknown > 0 && (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]" />
-              未知 {dailySummary.unknown}
+          {dailySummary.hasSnapshot && (
+            <span className="font-mono text-[13px] font-bold text-[var(--accent-primary)] tabular-nums dark:text-[var(--accent-primary)]">
+              {dailyPercent}%
             </span>
           )}
         </div>
+
+        {dailySummary.hasSnapshot && (
+          <>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)] dark:bg-[var(--surface-fill)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent-primary)] transition-[width] duration-200 dark:bg-[var(--accent-primary)]"
+                style={{ width: `${dailyPercent}%` }}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums dark:text-[var(--ink-secondary)]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-primary)]" />
+                已领 {dailySummary.claimed}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" />
+                待领 {dailySummary.claimable}
+              </span>
+              {dailySummary.reached > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn)]" />
+                  已达标 {dailySummary.reached}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]" />
+                未完 {dailySummary.incomplete}
+              </span>
+              {dailySummary.unknown > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]" />
+                  未知 {dailySummary.unknown}
+                </span>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {!detailOpen && dailyStatusState.error && (
@@ -164,10 +170,10 @@ export function RoleLogsDailySection({
       {/* Slim Sync Tip Strip */}
       <div className="flex items-center gap-2 rounded-[10px] bg-[var(--surface-tinted)] px-3 py-2 text-[11px] text-[var(--ink-secondary)] dark:bg-[var(--surface-elevated)] dark:text-[var(--ink-muted)]">
         <Info className="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)] dark:text-[var(--accent-primary)]" />
-        <span>点击同步会立即连接游戏，可能顶掉正在任务程序。</span>
+        <span>仅同步官方日常会连接游戏服，可能打断当前游戏会话。</span>
       </div>
 
-      {/* Collapsible 今日任务明细 Bar */}
+      {/* Collapsible official daily details */}
       <div className="overflow-hidden rounded-[12px] border border-[var(--border-subtle)] bg-white dark:border-[var(--border-subtle)] dark:bg-[var(--surface-panel)]">
         <button
           type="button"
@@ -175,7 +181,7 @@ export function RoleLogsDailySection({
           className="flex w-full cursor-pointer items-center justify-between gap-2 px-4 py-3 text-left transition-colors hover:bg-[var(--surface-tinted)] dark:hover:bg-[var(--surface-fill)]/40"
         >
           <span className="text-[13px] font-semibold text-[var(--ink-primary)] dark:text-[var(--ink-primary)]">
-            今日任务明细
+            官方日常明细
           </span>
           <span className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-muted)]">
             <span>

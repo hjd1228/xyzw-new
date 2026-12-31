@@ -11,6 +11,7 @@ import { createHub } from "./realtime/hub.js";
 import { installMaintenance } from "./plugins/maintenance.js";
 import { createScheduler } from "./scheduler/tasks.js";
 import { taskRoutes } from "./modules/task-control/tasks.routes.js";
+import { pruneTaskObservations } from "./modules/task-control/taskObservations.js";
 import {
   serializerCompiler,
   validatorCompiler,
@@ -102,8 +103,10 @@ export function buildApp(
   app.setSerializerCompiler(serializerCompiler);
   installErrors(app);
   pruneArenaHistory(db);
+  pruneTaskObservations(db);
   const cleanup = setInterval(() => {
     pruneArenaHistory(db);
+    pruneTaskObservations(db);
     for (const table of [sessions, challenges, resets, taskShares])
       db.delete(table).where(lte(table.expiresAt, iso())).run();
   }, 3600000).unref();

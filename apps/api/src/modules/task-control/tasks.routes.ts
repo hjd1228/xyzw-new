@@ -11,7 +11,11 @@ import { identity } from "../../plugins/auth.js";
 import { dailyDefinitions } from "./dailyDefinitions.js";
 import type { WechatTransport } from "../wechat/transport.js";
 import { dailyStatus, refreshDailySnapshot } from "./dailyStatus.js";
+import { readTaskOverview } from "./taskOverview.js";
+import { inspectTaskOverview } from "./taskOverviewInspect.js";
+import { automationDefinitions } from "../../scheduler/automation/definitions.js";
 import { shanghaiDay } from "../game/reports.js";
+import { readSettings } from "../roles/settings.js";
 import {
   success,
   missing,
@@ -30,10 +34,50 @@ export function taskRoutes(
   const app = instance.withTypeProvider<ZodTypeProvider>();
   templateRoutes(instance, db);
   const definitions = dailyDefinitions(transport);
+  const overviewDefinitions = automationDefinitions(transport);
   const path = "/api/v1/tasks",
     params = c.RoleParamsSchema,
     headers = c.CsrfHeaderSchema.loose();
   const config = { rateLimit: { max: 30, timeWindow: "1 minute" } };
+  app.get(path + "/roles/:roleId/overview", {
+    config, exposeHeadRoute: false,
+    schema: { params, querystring: c.TaskOverviewQuerySchema, response: response(c.TaskOverviewSchema) },
+  }, async req => {
+    const role = tasks.role(identity(req).user.id, req.params.roleId);
+    const today = shanghaiDay(), date = req.query.date ?? today;
+    if (date > today) throw new ApiError(400, "VALIDATION_ERROR", "不能查询未来任务记录");
+    return success(req, readTaskOverview(db, role, date, tasks.stats().enabled));
+  });
+  app.post(path + "/roles/:roleId/overview/inspect", {
+    config: { rateLimit: { max: 6, timeWindow: "1 minute" }, recheckAfterBody: true },
+    schema: { params, headers, body: c.TaskOverviewInspectRequestSchema, response: response(c.TaskOverviewInspectionSchema) },
+  }, async (req, reply) => {
+    const user = identity(req).user, role = tasks.role(user.id, req.params.roleId);
+    const { date } = req.body;
+    if (date !== shanghaiDay()) throw new ApiError(400, "VALIDATION_ERROR", "只能查询当天的游戏服进度");
+    const controller = new AbortController();
+    const deadline = AbortSignal.timeout(30000);
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    const cancel = () => { if (!reply.raw.writableFinished) controller.abort(); };
+    reply.raw.once("close", cancel);
+    try {
+      if (reply.raw.destroyed) throw conflict();
+      const duration = readSettings(db, role).values["daily.hangupDuration"];
+      const result = await tasks.withGame(role, send => inspectTaskOverview({
+        roleId: role.id, expectedGameRoleId: role.gameRoleId, date, send, signal,
+        duration, definitions: overviewDefinitions,
+      }), signal, { skipDailySnapshot: true, disableRenewal: true });
+      const current = tasks.role(user.id, role.id);
+      if (current.server !== role.server || current.encrypted !== role.encrypted || date !== shanghaiDay()) throw conflict();
+      return success(req, result);
+    } catch (error) {
+      if (deadline.aborted && !controller.signal.aborted)
+        throw new ApiError(502, "PROTOCOL_ERROR", "只读查询超时，请稍后重试");
+      throw error;
+    } finally {
+      reply.raw.off("close", cancel);
+    }
+  });
   const dailyPath = path + "/roles/:roleId/daily-status";
   app.get(
     dailyPath,
@@ -50,7 +94,7 @@ export function taskRoutes(
       const role = tasks.role(identity(req).user.id, req.params.roleId);
       return success(
         req,
-        dailyStatus(db, role.id, req.query.date ?? shanghaiDay()),
+        dailyStatus(db, role.id, req.query.date ?? shanghaiDay(), readSettings(db, role).values["daily.jarSaveMode"]),
       );
     },
   );
@@ -97,7 +141,7 @@ export function taskRoutes(
       } finally {
         reply.raw.off("close", cancel);
       }
-      return success(req, dailyStatus(db, role.id, date));
+      return success(req, dailyStatus(db, role.id, date, readSettings(db, role).values["daily.jarSaveMode"]));
     },
   );
   app.get(

@@ -214,6 +214,10 @@ test("restoration failures override an invalid partition and stop daily work", a
   );
   assert.equal(f.reserved(), false);
   assert.ok(!f.calls.includes("friend_batch"));
+  await f.run();
+  assert.ok(f.calls.includes("friend_batch"));
+  assert.equal(f.calls.filter(cmd => cmd === "presetteam_saveteam").length, 1);
+  assert.ok(!f.calls.includes("fight_startareaarena"));
 });
 
 test("a battle receipt error never becomes an isolated preflight failure", async (t) => {

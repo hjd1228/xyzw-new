@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Send } from "../modules/game/actions.js";
 import { shanghaiDay } from "../modules/game/reports.js";
 import type { Settings } from "./shops.js";
+import type { TaskObservation } from "../modules/task-control/taskObservations.js";
 
 const memberId = z
   .union([
@@ -31,6 +32,7 @@ export async function signup(
   key: SignupKey,
   settings: Settings,
   reserve: () => boolean,
+  observe?: (result: TaskObservation) => void,
 ) {
   const peach = key === "club.peachSignup";
   const day = shanghaiDay();
@@ -69,17 +71,20 @@ export async function signup(
     )
       return;
     phase = info.phase;
-    if (!group.signUp || Object.hasOwn(group.signUp, phase)) return;
+    if (!group.signUp) return;
+    if (Object.hasOwn(group.signUp, phase)) {
+      observe?.({ status: "completed", detail: "游戏服确认本期已报名" });
+      return;
+    }
   } else {
     const signed = group.statistics?.["payload:war:sign:up"];
-    if (
-      !group.statistics ||
-      (signed !== undefined &&
-        z.int().nonnegative().parse(signed) >= Number(phase))
-    )
-      return;
+    if (!group.statistics) return;
+    if (signed !== undefined && z.int().nonnegative().parse(signed) === Number(phase))
+      observe?.({ status: "completed", detail: "游戏服确认本期已报名" });
+    if (signed !== undefined && z.int().nonnegative().parse(signed) >= Number(phase)) return;
   }
   if (!windowOpen() || !reserve()) return;
+  observe?.({ status: "pending_verification", detail: "已进入报名操作，等待游戏回读" });
   await send(peach ? "legion_payloadsignup" : "legion_signup");
   const after = await read();
   const confirmed = peach
@@ -87,4 +92,5 @@ export async function signup(
     : Object.hasOwn(after.signUp ?? {}, phase);
   if (!confirmed || after.id !== group.id)
     throw new Error("Club signup unconfirmed");
+  observe?.({ status: "completed", detail: "已回读确认本期报名" });
 }

@@ -27,4 +27,5 @@ export * from "./automation.js";
 export * from "./arena/arenaWorkspace.js";
 export * from "./arena/strategy.js";
 export * from "./schedules/systemSchedules.js";
+export * from "./schedules/taskOverview.js";
 export * from "./resources/jar.js";

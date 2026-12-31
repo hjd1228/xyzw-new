@@ -6,6 +6,7 @@ import {
   type Rules,
 } from "./automation/definitions.js";
 import { z } from "zod";
+import type { TaskObservation } from "../modules/task-control/taskObservations.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { questionKey } from "../config/gameData.js";
 import type { Send } from "../modules/game/actions.js";
@@ -173,6 +174,7 @@ export async function weeklyQuiz(
   reserve: () => boolean,
   log: (text: string, level?: "warn") => void,
   gameTable?: Definitions,
+  observe?: (result: TaskObservation) => void,
 ) {
   if (!answers.size && !gameTable) {
     log("每周答题缺少题库，已跳过", "warn");
@@ -189,7 +191,10 @@ export async function weeklyQuiz(
   const thisWeek = (time: number) =>
     time <= Math.floor(Date.now() / 1000) &&
     Date.parse(shanghaiDay(time * 1000)) >= monday;
-  if (previous.maxCorrectNum >= 10 && thisWeek(previous.beginTime)) return;
+  if (previous.maxCorrectNum >= 10 && thisWeek(previous.beginTime)) {
+    observe?.({ status: "completed", progress: { current: previous.maxCorrectNum, target: 10 } });
+    return;
+  }
   const enabled = () => day === shanghaiDay() && active();
   let official: ReturnType<typeof quizTable> | undefined;
   if (gameTable) {
@@ -210,6 +215,7 @@ export async function weeklyQuiz(
     }
   }
   if (!enabled() || !reserve()) return;
+  observe?.({ status: "pending_verification", detail: "本周答题结果等待核对" });
   const { role, questionList } = start.parse(await send("study_startgame"));
   const ordered = role.study.question;
   let questions = questionList;
@@ -265,6 +271,8 @@ export async function weeklyQuiz(
   )
     throw new Error("Study progress unconfirmed");
   log("每周答题回读确认，本周最高 " + current.maxCorrectNum + "/10");
+  observe?.({ status: current.maxCorrectNum >= 10 ? "completed" : "in_progress",
+    progress: { current: current.maxCorrectNum, target: 10 } });
   const prior = thisWeek(previous.beginTime) ? previous.maxCorrectNum : 0;
   for (
     let rewardId = prior + 1;

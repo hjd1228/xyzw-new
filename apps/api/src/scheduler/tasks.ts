@@ -55,12 +55,13 @@ import { defaultPaceWait, type PaceWait } from "../modules/game/battles.js";
 import { daily } from "./daily.js";
 import { recoverInterruptedChestSteps } from "./daily/dailyChestExecution.js";
 import { operationBatch } from "../modules/task-control/operationLogs.js";
+import { observeTasks } from "../modules/task-control/taskObservations.js";
 import type { gameData } from "../config/gameData.js";
 import { readPushLineups, PushStopped } from "../modules/game/pushLineups.js";
 import { readCampStrategy } from "../modules/game/campStrategy.js";
 import { runCamp } from "./camp.js";
 import { runApex } from "./apex.js";
-import { syncCamp } from "../modules/game/reports.js";
+import { shanghaiDay, syncCamp } from "../modules/game/reports.js";
 import { createH5Runtime } from "../modules/game/h5Runtime.js";
 import type { VerifiedH5Identity } from "../modules/game/h5Bin.js";
 import { renewableReads, type DirectRenewal } from "../modules/wechat/renewal.js";
@@ -197,7 +198,7 @@ export function createScheduler(
   function commandSession(
     initial: Role,
     check: () => void,
-    skipDailySnapshot = false,
+    skipDailySnapshot = false, allowRenewal = true,
   ) {
     let current = initial,
       first = true,
@@ -205,7 +206,7 @@ export function createScheduler(
     const send: Send = async (command, payload) => {
       check();
       if (blocked) throw commandFailure("游戏角色凭证已过期");
-      const mayRefresh = first && renewableReads.has(command);
+      const mayRefresh = allowRenewal && first && renewableReads.has(command);
       first = false;
       const issue = () => adapter.sendCommand(current.id, { command, payload });
       let result = await issue();
@@ -348,9 +349,9 @@ export function createScheduler(
         return;
       }
       if (scope) {
-          const keys = [...scope.keys];
-          if (scope.extras) keys.push("日常附加任务");
-        if (keys.length) log(job, "本轮定时项 " + keys.join("、"));
+        const keys = [...scope.keys];
+        if (scope.extras) keys.push("日常附加任务");
+        if (keys.length) log(job, (scope.dailyCatchup ? "日常补跑（以官方进度为准） " : "本轮定时项 ") + keys.join("、"));
       }
       const connected = connectGame(current);
       connection(userId, id);
@@ -364,7 +365,7 @@ export function createScheduler(
         if (
           !active() ||
           closing ||
-          isMaintenance() ||
+          isMaintenance() || (scope?.dailyCatchup && scope.dailyCatchup !== shanghaiDay()) ||
           paused(readSettings(db, current))
         )
           throw conflict();
@@ -415,7 +416,7 @@ export function createScheduler(
                 definitions,
                 readOptions,
                 (ms) => (wait ?? defaultPaceWait)(ms, job.abort.signal),
-                { runId: job.run.id, manual: scope?.manualJar },
+                { runId: job.run.id, manual: scope?.manualJar, catchupDay: scope?.dailyCatchup },
               );
               partialFailure ??= dailyFailure;
             }
@@ -461,14 +462,12 @@ export function createScheduler(
                 readOptions,
                 (gameId, day) =>
                   readAutomation(db, current).approval.gameRoleId === gameId &&
-                  reserveOnce(db, id, "club.campPetFallback", day),
+                  reserveOnce(db, id, "club.campPetFallback", day), observeTasks(db, current),
               ),
             );
             break;
           case "apex-challenge": {
-            await runApex(db, id, send, settings, (message) =>
-              log(job, message),
-            );
+            await runApex(db, id, send, settings, message => log(job, message));
             const { rounds } = await apexProgress(send);
             log(
               job,
@@ -770,7 +769,7 @@ export function createScheduler(
       connectedRole: () => Role,
     ) => Promise<T>,
     signal: AbortSignal,
-    options: { onReserved?: () => void; skipDailySnapshot?: boolean; onCancel?: OnCancel } = {},
+    options: { onReserved?: () => void; skipDailySnapshot?: boolean; disableRenewal?: boolean; onCancel?: OnCancel } = {},
   ) {
     const { id, userId } = current;
     const op = { owner: userId, cancelled: false, onCancel: options.onCancel };
@@ -799,7 +798,7 @@ export function createScheduler(
       options.onReserved?.();
       await connectGame(current);
       connection(userId, id);
-      const session = commandSession(current, check, options.skipDailySnapshot);
+      const session = commandSession(current, check, options.skipDailySnapshot, !options.disableRenewal);
       const { send } = session;
       return await work(
         send,

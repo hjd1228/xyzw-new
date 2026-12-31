@@ -26,6 +26,7 @@ import { shanghaiDay } from "../modules/game/reports.js";
 import { dayNumber, weekStart } from "./automation/inspect.js";
 import type { ReadOptions } from "./shops.js";
 import { campWindow, runStrategy } from "./campStrategy.js";
+import type { ObserveTask } from "../modules/task-control/taskObservations.js";
 
 const uint = z.int().nonnegative();
 const progress = z.object({
@@ -165,6 +166,7 @@ export async function runCamp(
   definitions: Definitions = automationDefinitions(),
   options: ReadOptions = () => ({}),
   reservePet?: (gameRoleId: string, day: string) => boolean,
+  observe?: ObserveTask,
 ) {
   const start = Date.now(),
     initial = readStrategy();
@@ -186,6 +188,7 @@ export async function runCamp(
       send,
       log,
       reservePet,
+      observe: result => observe?.("club.campAutoChallenge", result),
       active: () => {
         const value = settings();
         return (
@@ -249,6 +252,7 @@ export async function runCamp(
       )
         break;
       seen.add(next.id);
+      observe?.("club.campClaimTasks", { status: "pending_verification", detail: "营地任务奖励等待游戏回读" });
       await send("club_taskclaim", { confId: next.id });
       info = await send("club_getinfo");
       const after = read(info);
@@ -259,6 +263,7 @@ export async function runCamp(
       )
         throw Error("Camp task not confirmed");
     }
+    if (seen.size) observe?.("club.campClaimTasks", { status: "completed", detail: "已回读确认本轮营地任务领奖 " + seen.size + " 项" });
   }
   return info;
 }

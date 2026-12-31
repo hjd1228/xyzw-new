@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
   ChevronDown,
@@ -11,6 +12,7 @@ import type { TaskRunSummary } from "@xyzw/contracts";
 import { Alert } from "@/components/ui/Alert";
 import { Button } from "@/components/ui/Button";
 import { ApiClientError } from "@/lib/api-client";
+import { queryKeys } from "@/lib/query-keys";
 import {
   fetchRoleDailyStatusRaw,
   fetchTaskRunLogsPageRaw,
@@ -38,6 +40,8 @@ import {
   type TaskRunsViewState,
 } from "@/features/task-control/taskRunsPagination";
 import { OperationLogsSection } from "@/features/task-control/components/OperationLogsSection";
+import { TaskOverviewCard } from "@/features/task-control/components/TaskOverviewCard";
+import { useRoleTaskOverview } from "@/features/task-control/taskOverview";
 import { ResourceLogsSection } from "@/features/game/components/ResourceLogsSection";
 import { getTodayShanghaiDate } from "@/features/game/reportCanvasExport";
 import { realtimeWsClient } from "@/lib/ws-client";
@@ -70,6 +74,11 @@ export function RoleLogsContent({
       createInitialDailyStatusState(role.id)
     );
   const dailyStatusControllerRef = useRef<DailyStatusController | null>(null);
+  const taskDate = dailyStatusState.roleId === role.id
+    ? dailyStatusState.selectedDate || todayShanghai
+    : todayShanghai;
+  const taskOverview = useRoleTaskOverview(role.id, taskDate, todayShanghai);
+  const queryClient = useQueryClient();
   const [lastUpdatedTime, setLastUpdatedTime] = useState(() =>
     new Date().toLocaleTimeString("zh-CN", {
       timeZone: "Asia/Shanghai",
@@ -194,17 +203,13 @@ export function RoleLogsContent({
       ) {
         void refetchRoleRuns();
         const status = event.payload.status;
-        if (
-          (status === "succeeded" ||
-            status === "failed" ||
-            status === "cancelled") &&
-          !dailyStatusControllerRef.current?.getState().refreshing
-        ) {
+        if (status === "queued" || status === "running") return;
+        void queryClient.invalidateQueries({ queryKey: queryKeys.roleTaskOverview(role.id) });
+        if (!dailyStatusControllerRef.current?.getState().refreshing)
           void dailyStatusControllerRef.current?.loadSnapshot();
-        }
       }
     });
-  }, [refetchRoleRuns, role.id]);
+  }, [queryClient, refetchRoleRuns, role.id]);
 
   const runs = runsState.roleId === role.id ? runsState.items : [];
   const statusFilter = runsState.roleId === role.id ? runsState.status : "all";
@@ -293,6 +298,7 @@ export function RoleLogsContent({
     void configsQuery.refetch();
     void refetchRoleRuns();
     void dailyStatusControllerRef.current?.loadSnapshot();
+    if (taskDate <= todayShanghai) void taskOverview.refetch();
     void runsControllerRef.current?.refresh();
     if (selectedRun) {
       void runLogsControllerRef.current?.refresh();
@@ -395,6 +401,19 @@ export function RoleLogsContent({
         dailyController={dailyControllerBridge}
         detailOpen={dailyDetailOpen}
         onToggleDetail={() => setDailyDetailOpen((v) => !v)}
+      />
+
+      <TaskOverviewCard
+        roleId={role.id}
+        data={taskOverview.isError ? undefined : taskOverview.data}
+        date={taskDate}
+        today={todayShanghai}
+        loading={taskOverview.isFetching}
+        error={taskOverview.error?.message}
+        onDateChange={(date) => {
+          if (date <= todayShanghai) void dailyControllerBridge.setDate(date === todayShanghai ? "" : date);
+        }}
+        onRefresh={taskDate <= todayShanghai ? () => { void taskOverview.refetch(); } : undefined}
       />
 
       {notice && <Alert tone={notice.tone}>{notice.message}</Alert>}

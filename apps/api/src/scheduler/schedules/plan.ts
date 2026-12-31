@@ -20,6 +20,8 @@ export type ScheduleScope = {
   manualJar?: true;
   scheduledJar?: true;
   scheduledGacha?: true;
+  /** Shanghai day pinned at admission; never start yesterday's catch-up after midnight. */
+  dailyCatchup?: string;
 };
 
 export const GACHA_KEYS = ["event.gachaWorkshop", "event.gachaClaimTotal"] as const;
@@ -121,5 +123,8 @@ export function scheduledSettings(
   }
   // Explicit one-off user action, never supplied by the task-run body.
   if (scope.manualJar) result["living.refillJarClock"] = true;
+  // The normal run keeps the configured quota; recovery only closes the
+  // official daily target without using extra recruitment resources.
+  if (scope.dailyCatchup && Number(result["daily.recruitTimes"]) > 2) result["daily.recruitTimes"] = "2";
   return result;
 }

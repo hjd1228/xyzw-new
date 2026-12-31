@@ -3,14 +3,14 @@ import { z } from "zod";
 import { claimCodex, collectJar, JarDenied } from "./automation/freeClaims.js";
 import { signIn, state } from "./dailyState.js";
 import { attempted, reserveOnce } from "./automation/reservation.js";
-import { AutomationKeySchema, type RoleSettingValues } from "@xyzw/contracts";
-import { formation, FormationSkipped } from "../modules/game/formation.js";
+import { AutomationKeySchema, MONTHLY_TARGETS, type RoleSettingValues } from "@xyzw/contracts";
+import { formation, FormationSkipped, FormationUnconfirmed } from "../modules/game/formation.js";
 import { fillMonthly, monthlyPeriod } from "../modules/game/monthly.js";
 import { defaultPaceWait, InvalidArenaArea, type PaceWait } from "../modules/game/battles.js";
 import { ChestDenied } from "./dailyChests.js";
 import { openPriorityDailyChests, PriorityChestIncomplete } from "./daily/dailyPriorityChests.js";
 import { chestExecution } from "./daily/dailyChestExecution.js";
-import { claimHangupRewards } from "./daily/hangupRewards.js";
+import { claimHangupRewards, HangupCheckPending } from "./daily/hangupRewards.js";
 import { rewardCheckpoint } from "./daily/rewardCheckpoint.js";
 import { runDailyArenaWithTicket } from "./daily/dailyArenaFallback.js";
 import type { Db } from "../db/client.js";
@@ -35,10 +35,12 @@ import { runSkin } from "./skin.js";
 import { runStay, stayKeys } from "./stay.js";
 import { GameFailure, unavailableReward } from "./gameFailure.js";
 import { readAssets } from "../modules/game/resources.js";
-import { progressToday, recordDailyOutcome } from "../modules/task-control/dailyStatus.js";
+import { dailyProgressConditions, progressToday, recordDailyOutcome } from "../modules/task-control/dailyStatus.js";
 import { claimAchievements } from "./achievements.js";
 import { claimDailyTaskRewards, hasDailyProgressSwitch, isDailyProgressKey } from "./dailyRewards.js";
 import { weeklyQuiz } from "./study.js";
+import { observeMonthly, observeTasks } from "../modules/task-control/taskObservations.js";
+import { observeRewardError, observeRewardReceipt } from "./schedules/taskEvidence.js";
 
 const counter = z.int().nonnegative();
 const purchaseConfig = z.object({
@@ -69,8 +71,11 @@ export async function daily(
   definitions: Definitions = automationDefinitions(),
   options: ReadOptions = () => ({}),
   wait?: PaceWait,
-  jarContext?: { runId: string; manual?: boolean },
+  jarContext?: { runId: string; manual?: boolean; catchupDay?: string },
 ) {
+  const observe = observeTasks(db, id);
+  const catchupDay = jarContext?.catchupDay;
+  if (catchupDay && catchupDay !== shanghaiDay()) return "日常补跑已跨日，未执行";
   const initial = await send("role_getroleinfo");
   const data = z.object({ role: state.optional() }).parse(initial ?? {}).role;
   const day = gameDate(),
@@ -79,6 +84,9 @@ export async function daily(
     daily && shanghaiDay(daily.dailyTime * 1000) === shanghaiDay()
       ? daily
       : undefined;
+  if (catchupDay && (catchupDay !== shanghaiDay() || !current ||
+      current.dailyTime * 1000 > Date.now() || !progressToday(initial)))
+    return "日常补跑：缺少原计划日的有效官方进度，未下发写操作";
   const stats = data?.statistics,
     times = data?.statisticsTime;
   const available = (stamp: number | undefined) =>
@@ -156,6 +164,7 @@ export async function daily(
           "success" in result && result.success === false)
         throw new GameFailure("游戏服务拒绝请求（操作未成功）", true);
       const skipped = result === SKIPPED || isSkipped(result);
+      if (result !== ALREADY && !skipped && key !== "daily.welfareCard") observeRewardReceipt(observe, key, result);
       if (result !== ALREADY && !skipped && isDailyProgressKey(key))
         dailyProgressed = true;
       if (current && result !== ALREADY)
@@ -171,11 +180,13 @@ export async function daily(
         );
     } catch (error) {
       if (unavailableReward(key, error)) {
+        observeRewardError(observe, key, error.message);
         log(key + " 已跳过 · " + error.message, "warn");
         return;
       }
-      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied || error instanceof FormationSkipped || error instanceof GongfaCheckPending ||
+      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied || error instanceof FormationSkipped || error instanceof GongfaCheckPending || error instanceof HangupCheckPending ||
         (key === "daily.arena" && error instanceof InvalidArenaArea);
+      observeRewardError(observe, key);
       if (current)
         recordDailyOutcome(
           db,
@@ -200,7 +211,7 @@ export async function daily(
   for (const key of ["club.saltWarSignup", "club.peachSignup"] as const) {
     await run(
       key,
-      () => signup(send, key, settings, () => reserve(key)),
+      () => signup(send, key, settings, () => reserve(key), result => observe(key, result)),
       !!current,
       false,
     );
@@ -262,10 +273,18 @@ export async function daily(
   await run(
     "daily.arena",
     async (s) => {
+      const lineup = "daily.arena.formation." + s["daily.arenaFormation"];
       if (attempted(db, id, "daily.arena", day)) return ALREADY;
-      const res = await runDailyArenaWithTicket(send, settings, day, initial, arenaTicket,
-        () => reserve("daily.arena"), log);
-      return res === "attempted" ? ALREADY : res;
+      if (attempted(db, id, lineup, day)) return { skipReason: "当日阵容切换结果待核对，不重发切换或挑战" };
+      try {
+        const res = await runDailyArenaWithTicket(send, settings, day, initial, arenaTicket,
+          () => reserve("daily.arena"), log);
+        return res === "attempted" ? ALREADY : res;
+      } catch (error) {
+        if (error instanceof FormationUnconfirmed && !(error instanceof FormationSkipped))
+          reserveOnce(db, id, lineup, day);
+        throw error;
+      }
     },
     !!current && monthlyPeriod().arenaOpen && remaining(13, 1) > 0,
     false,
@@ -283,6 +302,7 @@ export async function daily(
         wait,
         initial,
       );
+      if (res === "done") observe("living.normalFish", { status: "completed", detail: "本次免费钓鱼已回读确认" });
       return res === "skipped" ? SKIPPED : res === "attempted" ? ALREADY : undefined;
     },
     !!current && !v["living.normalFishMonthly"],
@@ -301,6 +321,7 @@ export async function daily(
         },
         wait,
       );
+      if (result.stoppedReason !== "period_changed") observeMonthly(observe, "living.normalFishMonthly", result.progress.fish, MONTHLY_TARGETS.fish);
       log(
         "月度钓鱼已确认 " +
           result.completed.fish +
@@ -358,14 +379,23 @@ export async function daily(
   const hangup = { db, id, send, settings, wait, log };
   await run(
     "daily.claimHangup",
-    () => claimHangupRewards({ ...hangup, fill: false, initial }),
+    () => claimHangupRewards({ ...hangup, fill: false, initial, observe: result => observe("daily.claimHangup", result) }),
     !fillHangup && (!v["daily.claimHangup5"] || !!current),
     false,
   );
   await run("daily.claimHangup5", () => claimHangupRewards({ ...hangup, fill: true,
     expectedStamp: current?.dailyTime }), fillHangup, false);
-  await run("daily.goldTouch", () => runProgress(send, settings, "daily.goldTouch",
-    current!.dailyTime, () => reserve("daily.goldTouch"), wait), remaining(6, 3) > 0, false);
+  await run("daily.goldTouch", async () => {
+    if (attempted(db, id, "daily.goldTouch", day)) return ALREADY;
+    const result = await runProgress(send, settings, "daily.goldTouch", current!.dailyTime, (count) => {
+      // Only the step for the fresh count can be sent, once. A higher marker
+      // blocks a regressing snapshot; a lower one never gets replayed.
+      for (let n = count; n < 3; n++)
+        if (attempted(db, id, "daily.goldTouch.step." + n, day)) return false;
+      return reserveOnce(db, id, "daily.goldTouch.step." + count, day);
+    }, wait);
+    return result === "attempted" ? ALREADY : undefined;
+  }, remaining(6, 3) > 0, false);
   let legacyUnavailable: boolean | undefined;
   for (const key of ["daily.claimGongfa", "daily.gongfaRaiseCap"] as const) {
     await run(
@@ -378,11 +408,12 @@ export async function daily(
         legacyUnavailable ??= await legacyLocked(initial, send, definitions);
         if (legacyUnavailable) {
           log("功法需主公 6000 级且主线达到 8001 关，已跳过 " + key);
+          observe(key, { status: "not_applicable", detail: "功法未解锁" });
           return SKIPPED;
         }
         try {
           const ledger = key === "daily.claimGongfa" ? rewardCheckpoint(db, id, "gongfa", day) : undefined;
-          const result = await runLegacy(send, settings, key, () => reserve(key), ledger);
+          const result = await runLegacy(send, settings, key, () => reserve(key), ledger, observation => observe(key, observation));
           if (result?.skipReason) log(result.skipReason);
           else if (ledger) log("已回读确认本轮功法残卷领取");
           return result;
@@ -441,8 +472,10 @@ export async function daily(
           if (receipt !== null && typeof receipt === "object" &&
               "success" in receipt && receipt.success === false)
             throw new GameFailure("游戏服务拒绝请求（操作未成功）", true);
+          observeRewardReceipt(observe, "daily.welfareCard", receipt);
         } catch (error) {
           if (!unavailableReward("daily.welfareCard", error)) throw error;
+          observeRewardError(observe, "daily.welfareCard", error.message);
           log("福利卡 " + cardId + " 已跳过 · " + error.message, "warn");
         }
       }
@@ -565,7 +598,7 @@ export async function daily(
     "dungeon.weirdTowerEnable",
     async () => {
       const refusal = await runTowerSteps({
-        send, settings, reserve, log, day, current: !!current, wait,
+        send, settings, reserve, log, day, current: !!current, wait, observe,
       });
       if (refusal) partialFailure ??= "本轮部分失败 · " + refusal;
     },
@@ -658,6 +691,7 @@ export async function daily(
         log,
         definitions,
         initial,
+        result => observe("event.gachaWorkshop", result),
       )) === "skipped"
         ? SKIPPED
         : undefined,
@@ -691,6 +725,7 @@ export async function daily(
         () => reserve("living.weeklyQuiz"),
         log,
         fromGame ? definitions : undefined,
+        observation => observe("living.weeklyQuiz", observation),
       );
     },
     !!current,
@@ -710,7 +745,7 @@ export async function daily(
     false,
   );
   const rewardsActive = () => hasDailyProgressSwitch(settings());
-  if (toVerify.size && gameDate() !== day) throw new Error("Task day changed");
+  if ((toVerify.size || catchupDay) && gameDate() !== day) throw new Error("Task day changed");
   if (current && gameDate() === day && (toVerify.size || rewardsActive())) {
     // Use the same read-back for completion and for reward eligibility.
     const progressRaw = dailyProgressed ? await send("role_getroleinfo") : initial;
@@ -729,6 +764,16 @@ export async function daily(
       hasDailyProgressWrite: dailyProgressed, active: rewardsActive,
       send, definitions, log, wait,
     });
+    if (catchupDay) {
+      for (const [condition, key, target] of dailyProgressConditions) {
+        if (!settings()[key]) continue;
+        const count = progress?.[condition] ?? 0;
+        if (progress && (count === -1 || count >= target)) continue;
+        const detail = progress ? "官方进度 " + count + "/" + target : "官方进度未知";
+        log("日常补跑未完成 · " + key + " · " + detail, "warn");
+        partialFailure ??= "日常补跑未完成 · " + key + " · " + detail;
+      }
+    }
   }
   const skipped = Object.entries(settings()).filter(
     ([key, value]) =>

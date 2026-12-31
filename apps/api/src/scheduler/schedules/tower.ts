@@ -11,6 +11,7 @@ import {
 import { mergeBox } from "../mergeBox.js";
 import { towerClub } from "../progress.js";
 import type { Settings } from "../shops.js";
+import type { ObserveTask } from "../../modules/task-control/taskObservations.js";
 
 export async function runTowerSteps({
   send,
@@ -20,6 +21,7 @@ export async function runTowerSteps({
   day,
   current,
   wait,
+  observe,
 }: {
   send: Send;
   settings: Settings;
@@ -30,6 +32,7 @@ export async function runTowerSteps({
   day: string;
   current: boolean;
   wait?: PaceWait;
+  observe?: ObserveTask;
 }) {
   const selected = new Map<TowerStep, { confirmed: number; detail?: string }>();
   const initial = settings();
@@ -94,8 +97,13 @@ export async function runTowerSteps({
         ? "已回读确认 " + receipt.confirmed + " 次；"
         : "";
       if (key === failed) {
+        observe?.(key, { status: "pending_verification", detail: "本次塔内操作结果未确认" });
         log(prefix + confirmed + "本次操作结果未确认，已停止后续写入", "warn");
       } else {
+        if (receipt.confirmed) observe?.(key, { status: receipt.detail ? "in_progress" : "completed",
+          detail: "已回读确认 " + receipt.confirmed + " 次" + (receipt.detail ? " · " + receipt.detail : "") });
+        else if (key === "dungeon.weirdTowerClimb" && lineupSkipped)
+          observe?.(key, { status: "failed", detail: lineupSkipped });
         const detail =
           receipt.detail ??
           (receipt.confirmed
