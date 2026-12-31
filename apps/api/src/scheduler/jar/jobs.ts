@@ -21,7 +21,7 @@ export function queueJarReset(db: Db, current: Role, runId: string) {
 
 export async function runScheduledJar(options: Parameters<typeof resetJar>[0]) {
   const result = await resetJar({ ...options, recover: true });
-  if ("jar" in result) return undefined;
+  if ("jar" in result || result.vip) return undefined;
   return "发条本轮未确认重置 · " + result.skipReason;
 }
 

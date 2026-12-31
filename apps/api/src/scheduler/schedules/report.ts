@@ -46,6 +46,10 @@ const sections = new Set([
 ]);
 const verificationFailures = new Map([
   ["Dream progress unconfirmed", "梦境关卡进度未确认"],
+  ["Hero star not confirmed", "武将升星结果未确认，未重发升星"],
+  ["Skin start not confirmed", "换皮闯关开局未确认，未重发"],
+  ["Skin level not confirmed", "换皮闯关战后关卡未确认，未重发战斗"],
+  ["Skin event changed", "换皮闯关活动周期已变化"],
   ["Unconfirmed automation", "自动化结果未确认"],
   ["Automation rejected", "动作回执明确拒绝"],
   ["Automation identity changed", "自动化角色身份变化"],

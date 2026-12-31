@@ -2,6 +2,7 @@ import type { GameModuleKey } from "@xyzw/shared";
 import { gameDate, type Send } from "../../modules/game/actions.js";
 import { defaultPaceWait, type PaceWait } from "../../modules/game/battles.js";
 import { pacedProfileReader } from "../../modules/game/resources/profileRead.js";
+import { GameFailure } from "../gameFailure.js";
 import { taskReads } from "./report.js";
 
 // One per job, shared by its modules. Never reuse a pre-write profile as a
@@ -13,6 +14,7 @@ export function taskCommands(
 ) {
   let stage = "建立游戏连接";
   let readsOnly = true;
+  let issuedCommands = 0;
   const readProfile = pacedProfileReader(log, signal, wait);
   const failures = new WeakMap<Error, string>();
 
@@ -29,6 +31,7 @@ export function taskCommands(
       const operation = module + " / " + command;
       stage = operation;
       if (!taskReads.has(command)) readsOnly = false;
+      issuedCommands++;
       try {
         const data =
           command === "role_getroleinfo"
@@ -37,6 +40,11 @@ export function taskCommands(
         log("已收到回包 " + command);
         return data;
       } catch (error) {
+        if (command === "role_getroleinfo" && error instanceof GameFailure && error.rejected) {
+          const code = ["200350", "400340"].find(value => error.message === "游戏服务拒绝请求（错误码 " + value + "）");
+          if (code) log("角色资料查询被拒（" + code + "）· 请求序号 " + issuedCommands + " · " +
+            (readsOnly ? "尚未下发写操作" : "此前可能已有写操作，本轮不重放"), "warn");
+        }
         // A failed write may be followed by a successful verification read
         // or formation restore before the original exception is rethrown.
         if (error instanceof Error) failures.set(error, operation);

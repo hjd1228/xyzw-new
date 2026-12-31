@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { formation } from "../modules/game/formation.js";
+import type { PaceWait } from "../modules/game/battles.js";
 import { gameDate, type Send } from "../modules/game/actions.js";
 import { dataVersion, type Definitions } from "./automation/definitions.js";
 import { GameFailure } from "./gameFailure.js";
@@ -45,6 +46,7 @@ export async function runSkin(
   reserve: () => boolean,
   definitions?: Definitions,
   log?: (message: string, level?: "warn") => void,
+  verifyWait?: PaceWait,
 ) {
   const day = gameDate(),
     now = new Date(Date.now() + 28800000);
@@ -143,7 +145,14 @@ export async function runSkin(
       );
       if (fight.battleData.result.accept.ext.curHP !== 0) return;
       current = await read();
-      if (!cleared(id)) throw new Error("Skin level not confirmed");
+      if (!cleared(id) && verifyWait && day === gameDate()) {
+        await verifyWait(1000);
+        if (day === gameDate()) current = await read();
+      }
+      if (!cleared(id)) {
+        log?.("换皮闯关核对：第 " + level + " 层，仍在战斗=" + Boolean(current.towerData[towerType]?.fighting), "warn");
+        throw new Error("Skin level not confirmed");
+      }
     }
   });
 }

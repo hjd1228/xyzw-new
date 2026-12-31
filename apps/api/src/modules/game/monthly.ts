@@ -49,7 +49,7 @@ export async function monthlyStatus(send: Send) {
   return { period: monthlyPeriod(), progress };
 }
 
-type ScheduledFishing = { enabled: () => boolean; reserve: () => boolean };
+type ScheduledFishing = { enabled: () => boolean; reserve: () => boolean; log?: (message: string) => void };
 export async function fillMonthly(
   send: Send,
   input: Fill,
@@ -140,7 +140,11 @@ export async function fillMonthly(
         const next = fishingBalance(await send("role_getroleinfo"));
         if (period.date !== shanghaiDay()) return "period_changed";
         const reason = checkFishingBalance(fishing!, next, gain);
-        if (reason) return reason;
+        if (reason) {
+          scheduled?.log?.("月度钓鱼核对：请求 " + n + " 次，进度增加 " + gain + "，鱼竿 " + fishing!.rods + "→" + next.rods +
+            "，免费次数 " + (fishing!.free ?? "未知") + "→" + (next.free ?? "未知"));
+          return reason;
+        }
         fishing = next;
       } else {
         const next = await readArenaRole();

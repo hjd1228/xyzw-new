@@ -159,6 +159,22 @@ test("a four-hour automatic jar reset has a separate confirmed run even if the c
   assert.equal(f.calls.filter(cmd => cmd === "bottlehelper_start").length, 1);
 });
 
+test("the scheduled jar records an over-eight-hour VIP timer as a read-only skip", async (t) => {
+  const pattern = "0 */4 * * *";
+  const f = await setup(t, "08:00", { "living.refillJarClock": true }, [
+    ["living.refillJarClock", pattern],
+  ]);
+  const deadline = Math.floor(Date.now() / 1000) + 28801;
+  f.player.bottleHelpers.helperStopTime = deadline;
+  await f.trigger(pattern);
+  assert.equal(f.history()[0]?.summary, "已完成检查，未下发操作");
+  const [row] = f.db.select().from(jarResetOperations).all();
+  assert.equal(row?.phase, "resolved");
+  assert.equal(row?.afterStopTime, deadline);
+  assert.match(row?.message ?? "", /VIP自动发条/);
+  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+});
+
 test("a signed sign-in map does not stop unrelated daily work before the first chest", async (t) => {
   const f = await setup(
     t,

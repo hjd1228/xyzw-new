@@ -7,6 +7,23 @@ import { taskFailure } from "./report.js";
 const fast = "游戏服务拒绝请求（操作太快，请稍后再试）";
 const reject = () => new GameFailure(fast, true);
 
+test("unknown profile refusals report write context without retrying or reclassifying", async () => {
+  for (const [code, afterWrite] of [["200350", false], ["400340", true]] as const) {
+    let profiles = 0;
+    const logs: string[] = [];
+    const trace = taskCommands(message => logs.push(message), new AbortController().signal, async () => {});
+    const send = trace.forModule("daily-tasks", async command => {
+      if (command !== "role_getroleinfo") return {};
+      profiles++;
+      throw new GameFailure("游戏服务拒绝请求（错误码 " + code + "）", true);
+    });
+    if (afterWrite) await send("system_claimhangupreward");
+    await assert.rejects(send("role_getroleinfo"));
+    assert.equal(profiles, 1);
+    assert.ok(logs.at(-1)?.includes(afterWrite ? "本轮不重放" : "尚未下发写操作"));
+  }
+});
+
 test("camp defense lookups are reads even when a battle was skipped", async () => {
   const trace = taskCommands(() => {}, new AbortController().signal);
   const send = trace.forModule("camp-challenge", async () => ({}));

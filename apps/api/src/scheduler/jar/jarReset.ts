@@ -16,6 +16,7 @@ const timer = z.object({ role: z.object({ bottleHelpers: z.object({
   helperStopTime: z.int().nonnegative().max(253402300799),
 }) }) });
 const receipt = z.object({ success: z.literal(true).optional() });
+const NORMAL_JAR_SECONDS = 8 * 3600;
 type JarRead = Awaited<ReturnType<typeof readJarTimer>>;
 export async function readJarTimer(db: Db, role: Role, send: Send, check: () => void = () => {}) {
   check();
@@ -57,6 +58,13 @@ export async function resetJar(opts: {
     }
   }
   const before = await readTimer();
+  if (before.stopTime - Math.floor(Date.now() / 1000) > NORMAL_JAR_SECONDS) {
+    const message = "发条剩余超过8小时，视为VIP自动发条，本轮仅查看";
+    if (own) db.update(jarResetOperations).set({ phase: "resolved", gameRoleId: before.identity,
+      beforeStopTime: before.stopTime, afterStopTime: before.stopTime, message, updatedAt: iso() }).where(match).run();
+    log(message);
+    return { skipReason: message, vip: true as const };
+  }
   let minimumStopTime = before.stopTime;
   let recoveredOperationId: string | undefined;
   const same = and(eq(jarResetOperations.roleId, role.id), eq(jarResetOperations.server, role.server),
@@ -154,7 +162,7 @@ export async function resetJar(opts: {
         await wait(5000);
         after = await read();
         const running = after > Math.floor(Date.now() / 1000);
-        if (running && after >= minimumStopTime && !startRejected) break;
+        if (running && after > minimumStopTime && !startRejected) break;
         if (running || !startRejected || !isGameThrottle(error)) throw error;
         log("已回读确认仍停止，仅补启动一次", "warn");
         continue;
@@ -162,7 +170,7 @@ export async function resetJar(opts: {
       after = await read();
       break;
     }
-    if (after <= Math.floor(Date.now() / 1000) || after < minimumStopTime) throw new Error("Jar timer unconfirmed");
+    if (after <= Math.floor(Date.now() / 1000) || after <= minimumStopTime) throw new Error("Jar timer unconfirmed");
     set("completed", "发条主动重置已回读确认，剩余 " + Math.max(0, after - Math.floor(Date.now() / 1000)) + " 秒", after);
     return { jar: { helperStopTime: after, remaining: Math.max(0, after - Math.floor(Date.now() / 1000)) } };
   } catch (error) {
