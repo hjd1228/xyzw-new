@@ -204,3 +204,16 @@ test("a refused bet claim retains its own command after successful readbacks", a
   );
   assert.equal(trace.readsOnly, false);
 });
+
+test("failure reporting saves the phase of the failed query, not later cleanup writes", async () => {
+  const trace = taskCommands(() => {}, new AbortController().signal, async () => {});
+  const failed = new GameFailure("指令超时");
+  const send = trace.forModule("daily-tasks", async command => {
+    if (command === "role_getroleinfo") throw failed;
+    return {};
+  });
+  await assert.rejects(send("role_getroleinfo"));
+  await send("presetteam_saveteam", { teamId: 1 });
+  assert.equal(trace.readFailurePhase(failed), "before-write");
+  assert.equal(trace.readFailurePhase(new Error("local validation")), undefined);
+});

@@ -2,6 +2,7 @@ import { createStartJarReset, failQueuedJarReset, JAR_SCHEDULE_KEY, queueJarRese
 import { commandFailure, GameFailure } from "./gameFailure.js";
 import { taskFailure } from "./schedules/report.js";
 import { taskCommands } from "./schedules/commands.js";
+import { verifiedAliasBusy, verifiedSessionIdentity } from "./schedules/sessionLock.js";
 import { runExtras } from "./automation/extras.js";
 import { reserveOnce } from "./automation/reservation.js";
 import { torchSession } from "./automation/torch.js";
@@ -31,7 +32,6 @@ import {
   validateCron,
 } from "./systemSchedules.js";
 import { roles, type Role } from "../db/schema/roles.js";
-import { scannedRoles } from "../db/schema/game.js";
 import { users } from "../db/schema/auth.js";
 import { iso } from "../plugins/auth.js";
 import { ApiError, missing, conflict } from "../plugins/errorHandler.js";
@@ -67,6 +67,7 @@ type Run = typeof runs.$inferSelect;
 type Job = {
   run: Run;
   done?: Promise<void>;
+  cleanup?: Promise<void>;
   position: number;
   abort: AbortController;
   pushing?: boolean;
@@ -87,6 +88,7 @@ export function createScheduler(
   wait?: PaceWait,
 ) {
   const jobs = new Map<string, Job>();
+  const finishing = new Map<string, Promise<void>>();
   async function connectGame(current: Role, battlefield?: BattlefieldTarget) {
     const { id, userId } = current;
     const token = unseal(key, "role:" + userId + ":" + id, current.encrypted);
@@ -99,27 +101,13 @@ export function createScheduler(
   type OnCancel = (reconnectAfter?: string) => void;
   const interactive = new Map<string, { owner: string; cancelled: boolean; onCancel?: OnCancel }>();
   let closing = false;
-  const occupied = (id: string) => jobs.has(id) || interactive.has(id);
+  const occupied = (id: string) => jobs.has(id) || interactive.has(id) || finishing.has(id);
   const scanning = new Set<string>();
   const scanKey = (owner: string, identity: VerifiedH5Identity) =>
     JSON.stringify([owner, identity.serverId, identity.gameRoleId]);
   function identityOccupied(owner: string, identity: VerifiedH5Identity) {
-    if (scanning.has(scanKey(owner, identity))) return true;
-    if (!jobs.size && !interactive.size) return false;
-    return db
-      .select({ id: roles.id })
-      .from(roles)
-      .innerJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
-      .where(
-        and(
-          eq(roles.userId, owner),
-          isNull(roles.deletedAt),
-          eq(scannedRoles.gameRoleId, identity.gameRoleId),
-          eq(scannedRoles.serverId, identity.serverId),
-        ),
-      )
-      .all()
-      .some(({ id }) => occupied(id));
+    return scanning.has(scanKey(owner, identity)) ||
+      Boolean((jobs.size || interactive.size || finishing.size) && verifiedAliasBusy(db, owner, identity, occupied));
   }
   function reserveDirectScan(owner: string, identities: VerifiedH5Identity[]) {
     if (
@@ -148,18 +136,9 @@ export function createScheduler(
   });
   function gameBusy(id: string) {
     if (occupied(id) || h5.busy(id)) return true;
-    if (!scanning.size && !h5.api.hasH5Players()) return false;
-    const row = db
-      .select({ owner: roles.userId, identity: scannedRoles })
-      .from(roles)
-      .innerJoin(scannedRoles, eq(scannedRoles.roleId, roles.id))
-      .where(eq(roles.id, id))
-      .get();
-    return (
-      !!row &&
-      (scanning.has(scanKey(row.owner, row.identity)) ||
-        h5.busyIdentity(row.owner, row.identity))
-    );
+    if (!jobs.size && !interactive.size && !finishing.size && !scanning.size && !h5.api.hasH5Players()) return false;
+    const row = verifiedSessionIdentity(db, id);
+    return !!row && (identityOccupied(row.owner, row.identity) || h5.busyIdentity(row.owner, row.identity));
   }
   // A push can be asleep for several minutes, with no outgoing commands to check.
   let windowTimer: NodeJS.Timeout | undefined;
@@ -335,7 +314,7 @@ export function createScheduler(
   }
   async function execute(job: Job, modules: GameModuleKey[], scope?: ScheduleScope) {
     const { roleId: id, userId } = job.run;
-    const active = () => jobs.get(id) === job;
+    const active = () => jobs.get(id) === job && !job.abort.signal.aborted;
     if (!active()) return;
     transition(job, "running", "任务执行中");
     const commands = taskCommands(
@@ -526,14 +505,15 @@ export function createScheduler(
       failure =
         error instanceof PushStopped
           ? error.message
-          : taskFailure(error, commands.failedAt(error));
+          : taskFailure(error, commands.failedAt(error), commands.readFailurePhase(error));
     } finally {
       failure ??= partialFailure;
       if (active()) {
         try {
           await adapter.disconnect(id);
         } catch {
-          failure = "连接清理失败";
+          if (failure) log(job, "另有连接清理失败", "warn");
+          else failure = "连接清理失败";
           failureCategory = "connection";
         }
         if (active()) {
@@ -598,6 +578,10 @@ export function createScheduler(
       .then(() => execute(job, modules, scope))
       .catch(() => {
         app.log.error("任务状态写入失败");
+      })
+      .finally(async () => {
+        await job.cleanup;
+        if (jobs.get(id) === job) jobs.delete(id);
       });
     return run;
   }
@@ -625,14 +609,15 @@ export function createScheduler(
       return true;
     }
     const job = jobs.get(id);
-    if (!job) return false;
+    if (!job || job.abort.signal.aborted) return false;
     job.abort.abort();
+    job.cleanup = adapter.disconnect(id).catch(() => app.log.error("任务连接清理失败"));
+    finishing.set(id, job.done!.finally(() => finishing.delete(id)));
     transition(
       job,
       "cancelled",
       reconnectAfter ? "检测到重复登录，已暂停上号" : "任务已停止",
     );
-    void adapter.disconnect(id).catch(() => app.log.error("任务连接清理失败"));
     connection(job.run.userId, id, reconnectAfter);
     return true;
   }
@@ -650,8 +635,10 @@ export function createScheduler(
     isClosing: () => closing,
     isMaintenance,
     gameBusy,
-    start: (target, modules, scope) =>
-      start(target, "schedule", modules, scope),
+    start(target, modules, scope) {
+      start(target, "schedule", modules, scope);
+      return jobs.get(target.id)!.done!;
+    },
   });
   const { schedule, unschedule } = sysSchedules;
   function save(current: Role, config: UpdateTaskScheduleRequest) {
@@ -762,7 +749,7 @@ export function createScheduler(
     unsubscribe?.();
     clearTimeout(windowTimer);
     sysSchedules.clear();
-    const pending = [...jobs.values()].map((job) => job.done);
+    const pending = [...jobs.values()].map((job) => job.done).concat([...finishing.values()]);
     stopAll();
     await Promise.allSettled(pending);
   });
@@ -914,6 +901,10 @@ export function createScheduler(
     start,
     startJarReset,
     stop,
+    stopRequested(id: string) {
+      const removed = sysSchedules.cancelPending(id);
+      return stop(id) || removed;
+    },
     stopAll,
     roleChanged,
     syncConfig,

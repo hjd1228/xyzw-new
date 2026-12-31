@@ -55,7 +55,16 @@ const verificationFailures = new Map([
   ["Automation identity changed", "自动化角色身份变化"],
   ["Automation day changed", "自动化日期或周期变化"],
 ]);
-export function taskFailure(error: unknown, stage: string) {
+export type ReadFailurePhase = "before-write" | "after-write";
+
+export function taskFailure(error: unknown, stage: string, readPhase?: ReadFailurePhase) {
+  const detail = failureDetail(error, stage);
+  if (readPhase === "before-write") return "前置查询失败，未下发写操作 · " + detail;
+  if (readPhase === "after-write") return "写操作结果待核对，请查看本批回执，未自动重跑 · " + detail;
+  return detail;
+}
+
+function failureDetail(error: unknown, stage: string) {
   if (error instanceof GameFailure)
     return stage.includes(" / ")
       ? stage + " · " + error.message

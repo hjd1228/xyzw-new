@@ -10,7 +10,7 @@ import {
 import { createStubProtocolAdapter } from "@xyzw/shared";
 import { openDatabase } from "../db/client.js";
 import { logs, runs, systemTaskSchedules } from "../db/schema/workbench.js";
-import { dailyActions, operations } from "../db/schema/game.js";
+import { dailyActions, operations, scannedRoles } from "../db/schema/game.js";
 import { jarResetOperations } from "../db/schema/jar.js";
 import { account, fixture, key } from "../test/client.js";
 import { sampleRole } from "../test/automation.js";
@@ -51,6 +51,7 @@ async function setup(
   };
   const failure = new Map<string, string>();
   const failReadAfter = new Map<string, string>();
+  let holdDisconnect: Promise<void> | undefined;
   let connections = 0;
   const a = await fixture(t, undefined, {
     db,
@@ -59,6 +60,9 @@ async function setup(
       getStatus: () => "disconnected",
       async connect() {
         connections++;
+      },
+      async disconnect() {
+        await holdDisconnect;
       },
       async sendCommand(_id, { command, payload }) {
         calls.push(command);
@@ -121,6 +125,7 @@ async function setup(
     player,
     failure,
     failReadAfter,
+    holdDisconnect(value: Promise<void>) { holdDisconnect = value; },
     trigger,
     connections: () => connections,
     history: () => db.select().from(runs).all(),
@@ -499,6 +504,9 @@ test("the Shanghai minute boundary coalesces the real cron callbacks across two 
   assert.deepEqual(f.calls, []);
   t.mock.timers.tick(1);
   await next();
+  await next();
+  assert.equal(f.connections(), 1);
+  t.mock.timers.tick(2000);
   await next();
   assert.equal(f.connections(), 2);
   assert.deepEqual(
@@ -911,4 +919,68 @@ test("a rate-limited role query backs off once without replaying a write", async
   assert.equal(f.history()[0]?.status, "succeeded", f.messages().join(" | "));
   assert.equal(f.calls.filter((cmd) => cmd === "item_openbox").length, 1);
   assert.equal(f.player.items[2001], 10);
+});
+
+test("an unknown first profile rejection writes nothing and is not treated as a retryable throttle", async (t) => {
+  const f = await setup(t, "08:00", { "daily.dailyDeal": true }, [["daily.dailyDeal", morning]]);
+  f.failure.set("role_getroleinfo", "游戏服务拒绝请求（错误码 200350）");
+  await f.trigger(morning);
+  await f.trigger(morning);
+  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+  assert.equal(f.connections(), 1);
+  assert.equal(f.history()[0]?.status, "failed");
+  assert.match(f.history()[0]!.summary, /前置查询失败，未下发写操作.*200350/);
+  assert.equal(f.db.select().from(operations).all().length, 0);
+});
+
+test("a failed post-write profile read keeps the acknowledged receipt and does not replay", async (t) => {
+  const f = await setup(t, "08:00", { "daily.friendGold": true, "daily.dailyDeal": true }, [
+    ["daily.friendGold", morning], ["daily.dailyDeal", morning],
+  ]);
+  f.failReadAfter.set("discount_claimreward", "游戏服务拒绝请求（错误码 400340）");
+  await f.trigger(morning);
+  await f.trigger(morning);
+  assert.equal(f.calls.filter(command => command === "role_getroleinfo").length, 2);
+  assert.equal(f.calls.filter(command => command === "discount_claimreward").length, 1);
+  assert.equal(f.history()[0]?.status, "failed");
+  assert.match(f.history()[0]!.summary, /写操作结果待核对.*未自动重跑.*400340/);
+  const receipt = f.db.select().from(operations).all().find(row => row.receipt.command === "discount_claimreward");
+  assert.equal(receipt?.runId, f.history()[0]?.id);
+  assert.equal(receipt?.receipt.command, "discount_claimreward");
+  assert.equal(receipt?.receipt.status, "responded");
+});
+
+test("a verified alias defers until the original role disconnects, but a matching nickname does not", async (t) => {
+  const f = await setup(t, "07:59", {}, [["daily.dailyDeal", morning]], true);
+  const add = async (name: string, server: string) => {
+    const { id } = RoleSummarySchema.parse(await f.a.call("/roles", 200, {
+      name, server, rawToken: key(), autoTaskEnabled: true,
+    }));
+    await f.a.saveSettings("/roles/" + id + "/settings", { values: { "daily.dailyDeal": true } });
+    return id;
+  };
+  const alias = await add("Verified alias", "1");
+  const sameName = await add("Test", "2");
+  f.db.insert(scannedRoles).values([f.id, alias].map(roleId => ({ roleId, serverId: 1, gameRoleId: String(f.player.roleId) }))).run();
+  let release!: () => void;
+  f.holdDisconnect(new Promise<void>(resolve => { release = resolve; }));
+  try {
+    await f.a.call("/tasks/" + f.id + "/run", 200, { modules: ["lineup-assistant"] });
+    await next();
+    await f.a.call("/tasks/" + alias + "/run", 409, { modules: ["lineup-assistant"] });
+    t.mock.timers.tick(60000);
+    await next(); await next();
+    const scheduled = () => f.history().filter(run => run.trigger === "schedule").map(run => run.roleId);
+    assert.deepEqual(scheduled(), [sameName]);
+    // An explicit stop removes only this role's pending occurrences.
+    await f.a.call("/tasks/" + f.id + "/stop", 200);
+    await f.a.call("/tasks/" + alias + "/run", 409, { modules: ["lineup-assistant"] });
+    release();
+    await next();
+    t.mock.timers.tick(60000);
+    await next(); await next();
+    assert.deepEqual(scheduled(), [sameName, alias], f.messages().join(" | "));
+  } finally {
+    release();
+  }
 });

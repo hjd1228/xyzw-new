@@ -162,6 +162,7 @@ test("the editor catalog and settings contract agree on every key, default and o
 });
 
 test("settings merge, atomic ownership, scheduled pause and metadata-only restore", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-28T08:00:00+08:00") });
   const client = fixture(t),
     a = await client(),
     b = await client();
@@ -247,6 +248,7 @@ test("settings merge, atomic ownership, scheduled pause and metadata-only restor
   });
   await a.saveSettings(path, { pausedUntil: null });
   for (const timer of cron.getTasks().values()) await timer.execute();
+  t.mock.timers.tick(2000);
   await next();
   assert.equal(
     c.TaskRunListSchema.parse(
