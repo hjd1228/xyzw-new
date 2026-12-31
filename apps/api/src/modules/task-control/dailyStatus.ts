@@ -21,7 +21,7 @@ const snapshot = z.object({
   }),
 });
 // Completion condition numbers are independent of reward IDs. Never infer success from a reservation.
-const conditions = [
+export const dailyProgressConditions = [
   [1, "daily.loginOnce", 1],
   [2, "daily.shareOnce", 1],
   [3, "daily.friendGold", 3],
@@ -110,7 +110,7 @@ export function refreshDailySnapshot(
   if (!current) throw conflict();
   const rewards: Record<string, number> = {};
   if (definitions)
-    for (const [condition, , target] of conditions) {
+    for (const [condition, , target] of dailyProgressConditions) {
       const row = definitions.rows.get(condition);
       if (row?.completeValue === target) rewards[condition] = row.id;
     }
@@ -131,7 +131,7 @@ export function recordDailyOutcome(
   status: (typeof dailyOutcomes.$inferInsert)["status"],
   detail: string,
 ) {
-  if (!conditions.some(([, k]) => k === key) || day !== shanghaiDay()) return;
+  if (!dailyProgressConditions.some(([, k]) => k === key) || day !== shanghaiDay()) return;
   if (
     !db
       .select({ id: dailySnapshots.roleId })
@@ -151,7 +151,7 @@ export function recordDailyOutcome(
     })
     .run();
 }
-export function dailyStatus(db: Db, id: string, date: string) {
+export function dailyStatus(db: Db, id: string, date: string, jarSaveMode = false) {
   const outcomes = new Map(
     db
       .select()
@@ -166,13 +166,14 @@ export function dailyStatus(db: Db, id: string, date: string) {
     .where(and(eq(dailySnapshots.roleId, id), eq(dailySnapshots.day, date)))
     .get();
   const items = row
-    ? conditions.map(([condition, key, target]) => {
+    ? dailyProgressConditions.map(([condition, key, target]) => {
         const value = row.progress[condition];
         const rewardId = row.verification?.rewards[condition] ?? null;
         const claimed = value === -1;
         const done = claimed || (value !== undefined && value >= target);
         const outcome = outcomes.get(key);
         const hasOutcome = !done && outcome && outcome.status !== "pending";
+        const storeJar = !done && key === "daily.collectAnyJar" && jarSaveMode && date === shanghaiDay();
         const progress = claimed ? null : (value ?? null);
         const claimState = claimed
           ? "claimed"
@@ -195,9 +196,9 @@ export function dailyStatus(db: Db, id: string, date: string) {
           progress,
           target,
           claimState,
-          status: done ? "done" : hasOutcome ? outcome.status : "pending",
+          status: done ? "done" : storeJar ? "skipped" : hasOutcome ? outcome.status : "pending",
           updatedAt: hasOutcome ? outcome.updatedAt : row.updatedAt,
-          detail: hasOutcome ? `${detail} · ${outcome.detail}` : detail,
+          detail: storeJar ? detail + " · 存罐模式开启，不自动收罐" : hasOutcome ? `${detail} · ${outcome.detail}` : detail,
         };
       })
     : [];

@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   DailyExtrasSchema,
   DailyExtrasPreviewSchema,
+  MONTHLY_TARGETS,
   type DailyExtras,
   type DailyExtrasPreview,
 } from "@xyzw/contracts";
@@ -27,6 +28,7 @@ import {
   type Inspect,
 } from "./inspect.js";
 import { attempted, reserveOnce } from "./reservation.js";
+import { observeTasks, type ObserveTask } from "../../modules/task-control/taskObservations.js";
 
 type Key = keyof DailyExtras;
 type Check = DailyExtrasPreview["items"][number];
@@ -155,6 +157,7 @@ async function plan(
   key: Key,
   options: DailyExtras,
   ctx: Inspect,
+  observe?: ObserveTask,
 ): Promise<Plan> {
   if (key === "daily.hangupExtend") {
     const before = hangup.parse(ctx.role.hangUp);
@@ -176,7 +179,10 @@ async function plan(
   if (key === "daily.monthlyArena") {
     const period = monthlyPeriod(ctx.now);
     if (!period.arenaOpen) return { key, planned: 0, reason: "竞技场休赛中" };
+    const report = (current: number) => observe?.(key, { status: current >= MONTHLY_TARGETS.arena ? "completed" : "in_progress",
+      progress: { current, target: MONTHLY_TARGETS.arena } });
     const before = await readProgress(async () => ctx.read("activity_get"));
+    report(before.arena);
     const tickets = quantity(ctx.role, 1007);
     const free = freeArenaRemaining({ role: ctx.role }, ctx.now);
     const goal = Math.ceil((240 * period.day) / period.days);
@@ -193,7 +199,7 @@ async function plan(
         : "门票不足或已达当日折算目标",
       verify: async (next) => {
         const after = await readProgress(async () => next.read("activity_get"));
-        return (
+        const confirmed = (
           after.arena === before.arena + 1 &&
           after.fish === before.fish &&
           checkArenaBalance(
@@ -205,6 +211,8 @@ async function plan(
             1,
           ) === null
         );
+        if (confirmed) report(after.arena);
+        return confirmed;
       },
     };
   }
@@ -235,6 +243,7 @@ async function inspect(
   key: Key,
   options: DailyExtras,
   ctx: Inspect,
+  observe?: ObserveTask,
 ): Promise<{ item: Check; action?: Plan }> {
   if (attempted(db, roleId, key, ctx.date))
     return {
@@ -246,7 +255,7 @@ async function inspect(
       },
     };
   try {
-    const action = await plan(key, options, ctx);
+    const action = await plan(key, options, ctx, observe);
     const { reason, planned } = action;
     return {
       item: { key, planned, reason, status: planned ? "ready" : "unavailable" },
@@ -295,6 +304,7 @@ export async function runExtras(
   definitions: Definitions,
   log: (text: string, level?: "warn") => void,
 ) {
+  const observe = observeTasks(db, role);
   const state = readAutomation(db, role),
     { approval } = state,
     { options } = approval;
@@ -315,7 +325,7 @@ export async function runExtras(
     if (!options[key]) continue;
     guard();
     let ctx = await view();
-    const { item, action } = await inspect(db, role.id, key, options, ctx);
+    const { item, action } = await inspect(db, role.id, key, options, ctx, observe);
     if (!action || !action.planned) {
       log(
         key + " " + item.reason,
@@ -326,7 +336,7 @@ export async function runExtras(
     const prepareArena = arenaSession(send, guard);
     const max = key === "daily.arenaPass" ? 1 : action.planned;
     for (let i = 0; i < max; i++) {
-      const step = i === 0 ? action : await plan(key, options, ctx);
+      const step = i === 0 ? action : await plan(key, options, ctx, observe);
       if (!step.planned || !step.verify) break;
       const fight =
         key === "daily.monthlyArena" ? await prepareArena() : undefined;
@@ -338,6 +348,7 @@ export async function runExtras(
       )
         throw conflict();
       if (!i && !reserveOnce(db, role.id, key, ctx.date)) break;
+      if (key !== "daily.monthlyArena") observe(key, { status: "pending_verification", detail: "结果等待回读" });
       try {
         if (key === "daily.arenaPass")
           await send("activity_recyclewarorderrewardclaim", { actId: 1 });
@@ -366,6 +377,7 @@ export async function runExtras(
             " 已回读确认" +
             (key === "daily.arenaPass" ? " " + step.planned + " 档" : " 1 次"),
         );
+        if (key !== "daily.monthlyArena") observe(key, { status: i + 1 === max ? "completed" : "in_progress", detail: "已回读确认本次执行" });
         ctx = next;
       } catch (error) {
         log(key + " 结果未确认，请核对，今日不自动重试", "warn");

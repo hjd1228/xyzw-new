@@ -5,6 +5,7 @@ import type { Db } from "../db/client.js";
 import { dailyActions } from "../db/schema/game.js";
 import { gameDate, type Send } from "../modules/game/actions.js";
 import type { Settings } from "./shops.js";
+import { observeTasks } from "../modules/task-control/taskObservations.js";
 
 const uint = z.int().nonnegative(),
   teamId = z
@@ -88,6 +89,7 @@ export async function runApex(
   settings: Settings,
   log?: (message: string) => void,
 ) {
+  const observe = observeTasks(db, roleId);
   const slot = knockout(),
     day = gameDate(),
     initial = settings();
@@ -160,10 +162,12 @@ export async function runApex(
           : a.cheerCnt > b.cheerCnt
             ? a
             : b;
+      observe("event.apexAutoBet", { status: "pending_verification", detail: "竞猜操作等待回读" });
       await send("apex_guess", { teamId: pick.teamId });
       info = await read();
       if (!info.guessMap?.[scheduleId]?.includes(pick.teamId))
         throw new Error("Apex guess not confirmed");
+      observe("event.apexAutoBet", { status: "completed", detail: "已回读确认本次竞猜" });
     }
   }
   if (
@@ -195,6 +199,7 @@ export async function runApex(
       .filter((t) => t.isOut === false)
       .sort((a, b) => b.cheerCnt - a.cheerCnt)[0];
     if (!best || !reserve("event.apexAutoCheer")) return;
+    observe("event.apexAutoCheer", { status: "pending_verification", detail: "助威操作等待回读" });
     await send("apex_vote", { round, teamId: best.teamId, voteCnt: 1 });
     const after = await read();
     if (
@@ -202,6 +207,7 @@ export async function runApex(
       after.voteMap?.[round]?.[best.teamId]?.cnt !== 1
     )
       throw new Error("Apex vote not confirmed");
+    observe("event.apexAutoCheer", { status: "completed", detail: "已回读确认本次助威" });
     return;
   }
 }

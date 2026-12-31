@@ -118,7 +118,7 @@ export async function executeResourceBatch(
   persist: () => void,
   signal?: AbortSignal,
   wait: PaceWait = defaultPaceWait,
-  context?: Pick<ArenaSelection, "selfId" | "history">,
+  context?: Pick<ArenaSelection, "selfId" | "history"> & { onMonthlyProgress?: (progress: { fish: number; arena: number }) => void },
 ): Promise<ResourceBatchReason | null> {
   const { action } = batch;
   const monthly = action.actionId === "monthly.fill";
@@ -321,6 +321,7 @@ export async function executeResourceBatch(
       line.completed += n;
       line.unconfirmed = 0;
       persist();
+      if (progress) context?.onMonthlyProgress?.(progress);
       if (failed) throw new Halt("upstream_error");
       // Keep the original budget and the number of unsent fights on record.
       if (arena && progress && progress.arena >= MONTHLY_TARGETS.arena) return;
@@ -348,6 +349,7 @@ export async function executeResourceBatch(
       batch.initial = batch.progress = initial;
       batch.lines = lines(action, initial);
       persist();
+      context?.onMonthlyProgress?.(initial);
     }
     for (const line of batch.lines) {
       if (!line.remaining) continue;

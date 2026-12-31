@@ -145,7 +145,7 @@ test("old hangup reservation resumes only with positive receipts and matching fr
   f.receipt(hangup, Date.now() - 40_000);
   f.receipt(hangup, Date.now() - 30_000);
   f.actor.dailyTask.complete[5] = 1;
-  await assert.rejects(f.run(), /pending verification/);
+  assert.match(await f.run() ?? "", /已有挂机领取记录待核对/);
   f.actor.dailyTask.complete[5] = 2;
   await f.run();
   assert.equal(f.sent(hangup), 3);
@@ -157,7 +157,7 @@ test("an old reservation with an unconfirmed receipt is not unlocked by an unrel
   f.mark("daily.claimHangup5");
   f.receipt(hangup, Date.now() - 40_000, "unconfirmed");
   f.actor.dailyTask.complete[5] = 2;
-  await assert.rejects(f.run(), /pending verification/);
+  assert.match(await f.run() ?? "", /已有挂机领取记录待核对/);
   assert.equal(f.sent(hangup), 0);
 });
 
@@ -189,8 +189,11 @@ test("uncertain hangup remains blocked on unchanged progress and respects opt-ou
   f.tick(5000);
   f.handlers.system_claimhangupreward = () => { throw new GameFailure("指令超时"); };
   await assert.rejects(f.run(), /指令超时/);
-  await assert.rejects(f.run(), /pending verification/);
+  f.settings({ "other.claimMail": true });
+  f.handlers.mail_claimallattachment = () => ({});
+  assert.match(await f.run() ?? "", /已有挂机领取记录待核对/);
   assert.equal(f.sent(hangup), 1);
+  assert.ok(f.actions.some(x => x.command === "mail_claimallattachment"));
   f.db.delete(rewardClaims).where(eq(rewardClaims.roleId, f.role.id)).run();
   f.actor.hangUp.lastTime = epoch();
   await f.run(async ms => { f.tick(ms); f.settings({ "daily.claimHangup5": false }); });

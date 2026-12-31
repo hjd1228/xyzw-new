@@ -17,6 +17,7 @@ import {
 import { shanghaiDay } from "../modules/game/reports.js";
 import { iso } from "../plugins/auth.js";
 import type { Send } from "../modules/game/actions.js";
+import type { TaskObservation } from "../modules/task-control/taskObservations.js";
 
 type Target = CampStrategyPreview["targets"][number];
 type Row = NonNullable<ReturnType<typeof parseCampRoster>["targets"]>[number];
@@ -273,6 +274,7 @@ export async function runStrategy(options: {
     legionId: string;
   }) => Promise<Formation | undefined>;
   reservePet?: (gameRoleId: string, day: string) => boolean;
+  observe?: (result: TaskObservation) => void;
   log: (message: string) => void;
 }) {
   const { roleId, strategy, start, send, active, formation, log } = options;
@@ -327,6 +329,7 @@ export async function runStrategy(options: {
       log("营地目标、余量或配置变化，或今日已尝试，跳过宠物空投");
       return fresh;
     }
+    options.observe?.({ status: "pending_verification", detail: "营地挑战等待游戏回读" });
     await send("club_attackmonster", { useItem: false, teamSetParams: team });
     const refreshed = await send("club_getinfo");
     const after = petParticipant(refreshed, date);
@@ -344,6 +347,7 @@ export async function runStrategy(options: {
       throw Error("Unconfirmed camp fallback");
     }
     log("营地无符合条件的对手，已确认一次宠物空投挑战");
+    options.observe?.({ status: "completed", detail: "已确认本次宠物空投挑战" });
     return refreshed;
   }
   if (!planned || result.status !== "ready") {
@@ -365,7 +369,10 @@ export async function runStrategy(options: {
     log("营地策略停止：候选、余量、时间或配置已变化");
     return info;
   };
-  let expected = planned.roster.used;
+  let expected = planned.roster.used, verifiedAttempts = 0;
+  const done = () => {
+    if (verifiedAttempts) options.observe?.({ status: "completed", detail: "已回读确认本轮营地挑战 " + verifiedAttempts + " 次" });
+  };
   if (!active() || !current(date)) return stop();
   const first = planned.roster.first;
   function sameParticipant(snapshot: unknown, used: number) {
@@ -437,6 +444,7 @@ export async function runStrategy(options: {
       !current(date)
     )
       return stop();
+    options.observe?.({ status: "pending_verification", detail: "营地挑战等待游戏回读" });
     await send("club_attack", {
       nodeId: row.nodeId,
       targetId: row.roleId,
@@ -465,8 +473,11 @@ export async function runStrategy(options: {
       throw new Error("Unconfirmed camp progress");
     }
     const result = updated.failCnt === row.failCnt ? "胜利" : "失败";
+    verifiedAttempts++;
+    options.observe?.({ status: "in_progress", detail: "已回读确认营地挑战 " + verifiedAttempts + " 次" });
     log(`营地节点 ${row.nodeId} 目标 ${row.roleId} 已确认${result}`);
     expected = after.used;
   }
+  done();
   return info;
 }

@@ -6,6 +6,7 @@ import { iso } from "../../plugins/auth.js";
 import { conflict, missing } from "../../plugins/errorHandler.js";
 import type { Scheduler } from "../../scheduler/tasks.js";
 import { operationBatch } from "../task-control/operationLogs.js";
+import { observeMonthly, observeTasks } from "../task-control/taskObservations.js";
 import { readArenaRecords } from "./arena/store.js";
 import { hasArenaOptions } from "./arena/targeting.js";
 import { defaultPaceWait, type PaceWait } from "./battles.js";
@@ -136,6 +137,7 @@ export function resourceBatchService(
       }
     };
     const action = input.action;
+    const observe = action.actionId === "monthly.fill" ? observeTasks(db, role) : undefined;
     const history = hasArenaOptions(action)
       ? readArenaRecords(db, role.id).items
       : [];
@@ -167,7 +169,10 @@ export function resourceBatchService(
               () => save(batch),
               controller.signal,
               pause,
-              { selfId: role.gameRoleId, history },
+              { selfId: role.gameRoleId, history, onMonthlyProgress: observe && (progress => {
+                observeMonthly(observe, "living.normalFishMonthly", progress.fish, c.MONTHLY_TARGETS.fish);
+                observeMonthly(observe, "daily.monthlyArena", progress.arena, c.MONTHLY_TARGETS.arena);
+              }) },
             ),
           transport.signal,
           {

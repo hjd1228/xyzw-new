@@ -253,6 +253,13 @@
       "when": 1798685274228,
       "tag": "0035_reward_claim_checkpoints",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1798698658397,
+      "tag": "0036_task_observations",
+      "breakpoints": true
     }
   ]
 }

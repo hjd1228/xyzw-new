@@ -5,19 +5,23 @@ import { defaultPaceWait, type PaceWait } from "../../modules/game/battles.js";
 import { shanghaiDay } from "../../modules/game/reports.js";
 import type { Settings } from "../shops.js";
 import { rewardCheckpoint } from "./rewardCheckpoint.js";
+import type { TaskObservation } from "../../modules/task-control/taskObservations.js";
 
 const GOAL = 5;
 const MIN_GAP_MS = 5000;
 const durations = { "3h5m": 11100, "4h5m": 14700, "6h5m": 21900, "8h5m": 29100, "12h": 43200 };
+export function hangupRewardSeconds(duration: keyof typeof durations) { return durations[duration]; }
 const uint = z.int().nonnegative().max(253402300799);
 const profile = z.object({ role: z.object({
   dailyTask: z.object({ dailyTime: uint.positive(), complete: z.record(z.string(), z.int().min(-1)) }).optional(),
   hangUp: z.object({ lastTime: uint }).optional(),
 }) });
+export class HangupCheckPending extends Error {}
 
 export async function claimHangupRewards(opts: {
   db: Db; id: string; send: Send; settings: Settings; wait?: PaceWait;
   fill: boolean; initial?: unknown; expectedStamp?: number;
+  observe?: (result: TaskObservation) => void;
   log: (message: string, level?: "warn") => void;
 }) {
   const { db, id, send, settings, fill, initial, wait = defaultPaceWait, log } = opts;
@@ -39,7 +43,10 @@ export async function claimHangupRewards(opts: {
   const enabled = () => settings()[fill ? "daily.claimHangup5" : "daily.claimHangup"];
   let state = initial === undefined ? await read() : inspect(initial);
   const expectedStamp = opts.expectedStamp ?? state.stamp;
-  const skip = (skipReason: string) => ({ skipReason });
+  const skip = (skipReason: string, notApplicable = false) => {
+    if (!fill && notApplicable) opts.observe?.({ status: "not_applicable", detail: skipReason });
+    return { skipReason };
+  };
   const pending = () => new Error("Hangup claim pending verification");
 
   for (let sent = 0; sent < (fill ? GOAL : 1); sent++) {
@@ -68,19 +75,21 @@ export async function claimHangupRewards(opts: {
         if (state.count >= GOAL) return sent ? undefined : skip("挂机奖励次数已达 5/5");
       }
     } else {
-      const seconds = durations[settings()["daily.hangupDuration"]];
+      const seconds = hangupRewardSeconds(settings()["daily.hangupDuration"]);
       if (elapsed < seconds * 1000)
-        return skip("挂机时长未达到设定的领取门槛");
+        return skip("挂机时长未达到设定的领取门槛", true);
       // The initial daily profile can be old by the time this task is reached.
       if (initial !== undefined) {
         state = await read();
         if (!state.timer) return skip("未取得有效的挂机计时");
-        if (Date.now() - state.timer < durations[settings()["daily.hangupDuration"]] * 1000)
-          return skip("挂机时长未达到设定的领取门槛");
+        if (Date.now() - state.timer < hangupRewardSeconds(settings()["daily.hangupDuration"]) * 1000)
+          return skip("挂机时长未达到设定的领取门槛", true);
       }
     }
     if (!enabled()) return skip("挂机领取设置已关闭");
-    if (!ledger.reconcile(state) || !ledger.begin(state)) throw pending();
+    if (!fill) opts.observe?.({ status: "pending_verification", detail: "已达到领取时长，等待游戏回读" });
+    if (!ledger.reconcile(state) || !ledger.begin(state))
+      throw new HangupCheckPending("已有挂机领取记录待核对，本步未下发领取指令");
     let after: Awaited<ReturnType<typeof read>>;
     try {
       const receipt = await send("system_claimhangupreward");
@@ -95,6 +104,7 @@ export async function claimHangupRewards(opts: {
     }
     if (!fill) {
       log("已回读确认挂机奖励领取，挂机计时已更新");
+      opts.observe?.({ status: "completed", detail: "已回读确认挂机计时更新" });
       return;
     }
     log("已回读确认挂机奖励进度 " + after.count + "/5");

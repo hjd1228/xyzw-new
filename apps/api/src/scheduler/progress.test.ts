@@ -619,6 +619,23 @@ test("goldTouch paces consecutive calls and backs off on 200400 after verifying 
   ]);
 });
 
+test("goldTouch does not resend a purchase when the verification query is rate limited", async () => {
+  const v = RoleSettingValuesSchema.parse({ "daily.goldTouch": true });
+  const dailyTime = stamp();
+  const throttled = new GameFailure("游戏服务拒绝请求（操作太快，请稍后再试）", true);
+  let writes = 0, reads = 0;
+  const send = checked(async (cmd) => {
+    if (cmd === "system_buygold") { writes++; return {}; }
+    if (cmd !== "role_getroleinfo") assert.fail(cmd);
+    if (++reads === 2) throw throttled;
+    return { role: { dailyTask: { dailyTime, complete: {} } } };
+  });
+  await assert.rejects(runProgress(send, () => v, "daily.goldTouch", dailyTime,
+    () => true, async () => {}), error => error === throttled);
+  assert.equal(reads, 2);
+  assert.equal(writes, 1);
+});
+
 test("skin respects weekly 60-ticket cap, daily open window, and isolates 7900021 rejection", async (t) => {
   t.mock.timers.enable({
     apis: ["Date"],

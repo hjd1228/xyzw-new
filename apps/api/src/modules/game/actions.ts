@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { observeMonthly, observeTasks } from "../task-control/taskObservations.js";
 import {
   storeDuel,
   storeMatches,
@@ -319,8 +320,13 @@ export async function action(
       return challengeTower(send, input.actionId === "boss.challenge");
     case "dream.challenge":
       return dream(send, input.heroId);
-    case "monthly":
-      return monthlyStatus(send);
+    case "monthly": {
+      const observe = observeTasks(db, roleId);
+      const result = await monthlyStatus(send);
+      observeMonthly(observe, "living.normalFishMonthly", result.progress.fish, c.MONTHLY_TARGETS.fish);
+      observeMonthly(observe, "daily.monthlyArena", result.progress.arena, c.MONTHLY_TARGETS.arena);
+      return result;
+    }
     case "level":
     case "tower": {
       const body = object.parse(

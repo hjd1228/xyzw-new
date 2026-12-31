@@ -15,6 +15,7 @@ export type Occurrence = {
   afterJar?: true;
   gacha?: boolean;
   afterGacha?: true;
+  catchupDue?: ReadonlyMap<string, number>;
 };
 type Pending = Occurrence & { readyAt: number; expiresAt: number };
 
@@ -39,7 +40,7 @@ export function createScheduleAdmission(opts: {
     (item.jar || ordinary < MAX_SESSIONS - 1);
 
   function enqueue(item: Occurrence, readyAt = item.minute * MINUTE_MS) {
-    const key = item.roleId + ":" + item.minute;
+    const key = item.roleId + ":" + item.minute + (item.catchupDue ? ":daily" : "");
     pending.set(key, { ...item, readyAt, expiresAt: expiresAt(item) });
   }
 
@@ -48,7 +49,7 @@ export function createScheduleAdmission(opts: {
     timer = undefined;
     if (opts.isClosing()) return;
     const queue = [...pending].sort(([, a], [, b]) => Number(b.jar) - Number(a.jar) ||
-      Number(Boolean(b.gacha)) - Number(Boolean(a.gacha)) || a.minute - b.minute);
+      Number(Boolean(b.gacha)) - Number(Boolean(a.gacha)) || Number(Boolean(a.catchupDue)) - Number(Boolean(b.catchupDue)) || a.minute - b.minute);
     for (const [key, item] of queue) {
       const now = Date.now();
       if (item.expiresAt <= now) {

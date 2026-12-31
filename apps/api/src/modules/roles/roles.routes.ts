@@ -39,6 +39,7 @@ import {
   dailyOutcomes,
 } from "../../db/schema/game.js";
 import { lastResources } from "../game/resources.js";
+import { taskObservations } from "../../db/schema/taskOverview.js";
 import { safeAvatarUrl } from "./avatar.js";
 import { displayGameRoleId } from "./profile.js";
 import { settingsMeta } from "./settings.js";
@@ -389,6 +390,7 @@ export function roleRoutes(
             db.delete(bindings).where(eq(bindings.roleId, id)).run();
             db.delete(scannedRoles).where(eq(scannedRoles.roleId, id)).run();
             invalidateAutomation(db, current);
+            db.delete(taskObservations).where(eq(taskObservations.roleId, id)).run();
             db.delete(dailyOutcomes).where(eq(dailyOutcomes.roleId, id)).run();
             db.delete(dailySnapshots)
               .where(eq(dailySnapshots.roleId, id))

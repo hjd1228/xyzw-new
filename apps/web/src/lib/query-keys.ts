@@ -22,6 +22,10 @@ export const queryKeys = {
   taskRunLogs: (runId: string) => ["tasks", "runs", runId, "logs"] as const,
   roleDailyStatus: (roleId: string, date?: string) =>
     ["tasks", "roles", roleId, "daily-status", date ?? "today"] as const,
+  roleTaskOverview: (roleId: string, date?: string) =>
+    date === undefined
+      ? (["tasks", "roles", roleId, "overview"] as const)
+      : (["tasks", "roles", roleId, "overview", date] as const),
   myFeedback: ["feedback", "mine"] as const,
   accountProfile: ["account", "profile"] as const,
   securityEvents: ["account", "security-events"] as const,

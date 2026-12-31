@@ -14,6 +14,8 @@ import { dailyActions, operations, scannedRoles } from "../db/schema/game.js";
 import { jarResetOperations } from "../db/schema/jar.js";
 import { account, fixture, key } from "../test/client.js";
 import { sampleRole } from "../test/automation.js";
+import { DAILY_CATCHUP_CRON } from "./schedules/dailyCatchup.js";
+import { gameDate } from "../modules/game/actions.js";
 
 const morning = "0 8 * * *";
 const everyTwoHours = "0 */2 * * *";
@@ -103,6 +105,7 @@ async function setup(
         if (command === "role_getroleinfo")
           data = { role: structuredClone(player) };
         if (command === "friend_batch") player.dailyTask.complete[3] = 3;
+        if (command === "system_buygold") player.dailyTask.complete[6] = (player.dailyTask.complete[6] ?? 0) + 1;
         if (command === "system_claimhangupreward") {
           player.hangUp.lastTime = Math.floor(Date.now() / 1000);
           const count = (player.dailyTask.complete[5] ?? 0) + 1;
@@ -293,6 +296,100 @@ test("a scheduled share receipt without official progress does not succeed or re
   await next();
   assert.equal(f.history().at(-1)?.status, "failed");
   assert.equal(f.calls.filter(command => command === "system_mysharecallback").length, 1);
+});
+
+test("the actual next catch-up tick recovers a failed start, uses only due daily switches, then stops", async (t) => {
+  const f = await setup(t, "07:59", {
+    "daily.friendGold": true, "daily.goldTouch": true, "daily.shareOnce": true,
+    "daily.collectAnyJar": true, "daily.jarSaveMode": true, "daily.openBoxes3": true,
+    "other.claimMail": true,
+  }, [
+    ["daily.friendGold", morning], ["daily.goldTouch", morning], ["daily.collectAnyJar", morning],
+    ["daily.shareOnce", morning, false], ["daily.openBoxes3", "0 9 * * *"], ["other.claimMail", morning],
+  ], true);
+  f.failure.set("role_getroleinfo", "游戏服务拒绝请求（错误码 200350）");
+  t.mock.timers.tick(60000);
+  await next();
+  await next();
+  assert.equal(f.history()[0]?.status, "failed");
+  assert.equal(f.db.select().from(operations).all().length, 0);
+  f.failure.clear();
+  t.mock.timers.tick(20 * 60000);
+  await next();
+  t.mock.timers.tick(2000);
+  await next();
+  await next();
+  assert.equal(f.history()[1]?.status, "succeeded", f.messages().join(" | "));
+  assert.match(f.messages().find(m => m.startsWith("日常补跑")) ?? "", /friendGold.*goldTouch/);
+  assert.equal(f.calls.filter(c => c === "friend_batch").length, 1);
+  assert.equal(f.player.dailyTask.complete[6], 3);
+  assert.deepEqual(f.calls.slice(2).filter(c => c !== "role_getroleinfo" && c !== "system_getdatabundlever"), [
+    "friend_batch", "system_buygold", "system_buygold", "system_buygold",
+  ]);
+  t.mock.timers.tick(30 * 60000);
+  await next();
+  assert.equal(f.connections(), 2);
+});
+
+test("unmanaged daily actions use the role cron, with stale local state rechecked before any write", async t => {
+  const f = await setup(t, "08:20", { "daily.friendGold": true }, []);
+  await f.a.call("/tasks/configs/" + f.id, 200, {
+    enabled: true, cronExpression: morning, enabledModules: ["battle-reports"],
+  }, "PUT");
+  await f.trigger(DAILY_CATCHUP_CRON);
+  assert.equal(f.connections(), 0);
+  await f.a.call("/tasks/configs/" + f.id, 200, {
+    enabled: true, cronExpression: morning, enabledModules: ["daily-tasks"],
+  }, "PUT");
+  f.player.dailyTask.complete[3] = -1;
+  await f.trigger(DAILY_CATCHUP_CRON);
+  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+  assert.equal(f.history()[0]?.status, "succeeded");
+});
+
+test("a same-minute regular schedule has priority and its new progress cancels a queued catch-up", async t => {
+  const f = await setup(t, "08:19", { "daily.friendGold": true }, [["daily.friendGold", "20 8 * * *"]], true);
+  t.mock.timers.tick(60000);
+  await next();
+  await next();
+  assert.equal(f.history()[0]?.status, "succeeded");
+  assert.ok(!f.messages().some(m => m.startsWith("日常补跑")));
+  t.mock.timers.tick(2000);
+  await next();
+  assert.equal(f.connections(), 1);
+});
+
+for (const applied of [true, false]) {
+  test("catch-up does not replay an unknown point-gold step; official count settles it: " + applied, async t => {
+    const f = await setup(t, "08:20", { "daily.goldTouch": true, "daily.shareOnce": true, "daily.friendGold": true }, [
+      ["daily.goldTouch", morning], ["daily.shareOnce", morning], ["daily.friendGold", morning],
+    ]);
+    for (const key of ["daily.goldTouch.step.0", "daily.shareOnce"])
+      f.db.insert(dailyActions).values({ roleId: f.id, key, day: gameDate() }).run();
+    if (applied) f.player.dailyTask.complete[6] = 1;
+    await f.trigger(DAILY_CATCHUP_CRON);
+    assert.equal(f.calls.filter(c => c === "system_buygold").length, applied ? 2 : 0);
+    assert.ok(f.calls.includes("friend_batch"));
+    assert.ok(!f.calls.includes("system_mysharecallback"));
+    assert.equal(f.history()[0]?.status, applied ? "succeeded" : "failed");
+  });
+}
+
+test("catch-up won't continue a previous Shanghai day before today's due time", async t => {
+  const f = await setup(t, "23:50", { "daily.friendGold": true }, [["daily.friendGold", morning]]);
+  t.mock.timers.tick(30 * 60000);
+  await f.trigger(DAILY_CATCHUP_CRON);
+  assert.equal(f.connections(), 0);
+});
+
+test("catch-up observes weekly cron gates and the role pause", async t => {
+  const f = await setup(t, "08:20", { "daily.friendGold": true }, [["daily.friendGold", monday]]);
+  await f.a.saveSettings(f.path, { pausedUntil: new Date(Date.now() + 30000).toISOString() });
+  await f.trigger(DAILY_CATCHUP_CRON);
+  assert.equal(f.connections(), 0);
+  t.mock.timers.tick(24 * 3600000);
+  await f.trigger(DAILY_CATCHUP_CRON);
+  assert.equal(f.connections(), 0);
 });
 
 test("an 08:05 hangup timer never runs the market, other daily settings or a disabled timer", async (t) => {

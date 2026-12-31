@@ -19,6 +19,7 @@ import { state } from "./dailyState.js";
 import { GameFailure } from "./gameFailure.js";
 import type { Settings } from "./shops.js";
 import type { rewardCheckpoint } from "./daily/rewardCheckpoint.js";
+import type { TaskObservation } from "../modules/task-control/taskObservations.js";
 
 export const GOLD_TOUCH_PACE_MS = 1200;
 export const GOLD_TOUCH_RETRY_DELAYS_MS = [2500, 4000, 5500] as const;
@@ -158,7 +159,7 @@ export async function runProgress(
   settings: Settings,
   key: "daily.goldTouch",
   stamp: number,
-  reserve: () => boolean,
+  reserve: (count: number) => boolean,
   wait: PaceWait = defaultPaceWait,
 ) {
   const goal = 3;
@@ -174,16 +175,22 @@ export async function runProgress(
   let result = await read();
   let started = false;
   while (result < goal) {
-    if (started) await wait(GOLD_TOUCH_PACE_MS);
-    if (!settings()[key] || gameDate() !== day || (!started && !reserve()))
-      return;
+    if (started) {
+      await wait(GOLD_TOUCH_PACE_MS);
+      if (!settings()[key] || gameDate() !== day) return;
+      const fresh = await read();
+      if (fresh < result) throw new Error("Daily progress regressed");
+      result = fresh;
+    }
+    if (result >= goal || !settings()[key] || gameDate() !== day) return;
+    if (!reserve(result)) return started ? undefined : "attempted";
     started = true;
     let next: Awaited<ReturnType<typeof read>> | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        await send("system_buygold", { buyNum: 1 });
-        next = await read();
-        break;
+        const response = await send("system_buygold", { buyNum: 1 });
+        if (z.object({ success: z.literal(false) }).safeParse(response).success)
+          throw new Error("Daily progress not confirmed");
       } catch (error) {
         const tooFast =
           error instanceof GameFailure &&
@@ -199,7 +206,15 @@ export async function runProgress(
         if (backoff === undefined) throw error;
         await wait(backoff);
         if (!settings()[key] || gameDate() !== day) return;
+        const fresh = await read();
+        if (fresh !== result) { next = fresh; break; }
+        if (!settings()[key] || gameDate() !== day) return;
+        continue;
       }
+      // A failed read is not a failed purchase. Never retry the write based
+      // on an error raised by the follow-up profile query.
+      next = await read();
+      break;
     }
     if (next !== result + 1)
       throw new Error("Daily progress not confirmed");
@@ -218,7 +233,7 @@ const freeGachaProfile = z.object({ role: z.object({
   statisticsTime: z.object({ "gacha:free": uint.optional() }).optional(),
 }) });
 
-function parseGachaConstant(raw: unknown) {
+export function parseGachaConstant(raw: unknown) {
   const direct = gachaRule.safeParse(raw);
   if (direct.success) return direct.data;
   if (Array.isArray(raw) && raw.length === 1)
@@ -240,6 +255,7 @@ export async function runFreeGacha(
   log: (message: string, level?: "warn") => void,
   definitions: Definitions,
   initial?: unknown,
+  observe?: (result: TaskObservation) => void,
 ): Promise<"done" | "skipped"> {
   const day = gameDate();
   const inspect = (raw: unknown) => freeGachaProfile.safeParse(raw).data?.role;
@@ -254,6 +270,7 @@ export async function runFreeGacha(
     }
     if (already(role) === "drawn") {
       log("今日免费扭蛋已抽过，未重复抽取");
+      observe?.({ status: "completed", detail: "游戏服确认今日已使用免费次数" });
       return false;
     }
     return true;
@@ -278,6 +295,7 @@ export async function runFreeGacha(
   }
   const today = weekday || 7;
   if (!active.gachaFreeDay.includes(today)) {
+    observe?.({ status: "not_applicable", detail: "游戏版本规则：今日不是免费扭蛋开放日" });
     const openDays = active.gachaFreeDay
       .map((d) => "周" + WEEKDAY_NAMES[d])
       .join("、");
@@ -297,9 +315,11 @@ export async function runFreeGacha(
   }
   if (!eligible(before)) return "skipped";
   if (!reserve()) {
+    observe?.({ status: "pending_verification", detail: "今日已尝试，免费次数结果待核对" });
     log("今日免费扭蛋已尝试，未重复抽取", "warn");
     return "skipped";
   }
+  observe?.({ status: "pending_verification", detail: "今日免费抽取结果等待回读" });
   try {
     const receipt = await send("gacha_drawreward", { num: 1, isGroup: false });
     if (z.object({ success: z.literal(false) }).safeParse(receipt).success)
@@ -312,6 +332,7 @@ export async function runFreeGacha(
     throw error;
   }
   log("免费扭蛋已回读确认 1 次");
+  observe?.({ status: "completed", detail: "游戏服确认免费扭蛋 1 次" });
   return "done";
 }
 
@@ -683,6 +704,7 @@ export async function runLegacy(
   key: "daily.claimGongfa" | "daily.gongfaRaiseCap",
   reserve: () => boolean,
   checkpoint?: ReturnType<typeof rewardCheckpoint>,
+  observe?: (result: TaskObservation) => void,
 ) {
   const day = gameDate();
   const read = async () =>
@@ -693,8 +715,12 @@ export async function runLegacy(
     const start = role.hangUpBeginTime;
     const startMs = start && start < 1e12 ? start * 1000 : start;
     if (day !== gameDate()) throw new Error("Reward claim day changed");
-    if (!startMs || startMs + 60_000 > Date.now()) return { skipReason: "没有达到领取条件的新一轮功法残卷" };
+    if (!startMs || startMs + 60_000 > Date.now()) {
+      observe?.({ status: "not_applicable", detail: "没有达到领取条件的新一轮功法残卷" });
+      return { skipReason: "没有达到领取条件的新一轮功法残卷" };
+    }
     const before = { timer: startMs };
+    observe?.({ status: "pending_verification", detail: "功法残卷领取结果待回读" });
     if (checkpoint && !checkpoint.reconcile(before))
       throw new GongfaCheckPending("上次功法领取记录待核对，本轮未下发领取指令");
     if (!(checkpoint ? checkpoint.begin(before) : reserve())) return { skipReason: "本轮功法残卷已处理，不重复领取" };
@@ -707,6 +733,7 @@ export async function runLegacy(
     if (afterMs === undefined || afterMs > Date.now() || (afterMs !== 0 && afterMs <= startMs))
       throw new Error("Legacy claim not confirmed");
     checkpoint?.confirm(before, afterMs);
+    observe?.({ status: "completed", detail: "已回读确认功法残卷领取及计时变化" });
     return;
   }
   let started = false;

@@ -23,8 +23,10 @@ import { iso } from "../plugins/auth.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import { users } from "../db/schema/auth.js";
 import { readAutomation } from "../modules/roles/automationApproval.js";
+import { shanghaiDay } from "../modules/game/reports.js";
 import { GACHA_KEYS, scheduledPlan, type ScheduleScope } from "./schedules/plan.js";
 import { createScheduleAdmission, MINUTE_MS, type Occurrence } from "./schedules/admission.js";
+import { DAILY_CATCHUP_CRON, dailyCatchupKeys, dailyDueToday } from "./schedules/dailyCatchup.js";
 
 export const invalidSchedule = () =>
   new ApiError(400, "VALIDATION_ERROR", "请检查五段 Cron 表达式与任务模块");
@@ -87,17 +89,19 @@ export function createSystemSchedulesController(opts: {
   const rolePatterns = new Map<string, string>();
   const managed = new Set<string>();
   const lastRun = new Map<string, number>();
-  let lastTick = -1;
+  const lastCatchupRun = new Map<string, number>();
+  let catchupTimer: ScheduledTask | undefined;
+  let lastTick = -1, lastCatchupTick = -1;
   const admission = createScheduleAdmission({
     isClosing,
     attempt,
-    expired({ roleId, jar, afterJar, gacha, afterGacha }) {
+    expired({ roleId, jar, afterJar, gacha, afterGacha, catchupDue }) {
       app.log.warn({ roleId }, jar
         ? "发条延后超过15分钟或已跨日，未确认重置"
         : gacha ? "扭蛋延后超过15分钟或已跨日，未执行"
         : afterGacha ? "扭蛋后的其他任务超过15分钟或已跨日，已跳过"
         : afterJar ? "发条后的其他任务超过15分钟或已跨日，已跳过"
-        : "延后任务超过5分钟或已跨日，已跳过");
+        : catchupDue ? "日常补跑本轮等待超时，下一检查时段重新核对" : "延后任务超过5分钟或已跨日，已跳过");
     },
   });
 
@@ -145,6 +149,15 @@ export function createSystemSchedulesController(opts: {
       if (paused(settings)) {
         if (jarEnabled) return { jar, readyAt: nextMinute };
         return;
+      }
+      if (item.catchupDue) {
+        const keys = dailyCatchupKeys(db, roleId, settings.values, item.catchupDue);
+        if (!keys.length) return;
+        if (gameBusy(roleId)) return { jar: false, readyAt: nextMinute };
+        const done = start(role, ["daily-tasks"], { keys: new Set(keys), daily: true, extras: false,
+          dailyCatchup: shanghaiDay(minute * MINUTE_MS) });
+        lastCatchupRun.set(roleId, minute);
+        return done;
       }
       let plan: ReturnType<typeof ordinaryPlan> | undefined;
       try {
@@ -304,15 +317,19 @@ export function createSystemSchedulesController(opts: {
   function forgetRole(id: string) {
     unschedule(id);
     lastRun.delete(id);
+    lastCatchupRun.delete(id);
   }
 
   function clear() {
     admission.clear();
+    void catchupTimer?.destroy();
+    catchupTimer = undefined;
     for (const { task } of timers.values()) void task.destroy();
     timers.clear();
     managed.clear();
     rolePatterns.clear();
     lastRun.clear();
+    lastCatchupRun.clear();
   }
 
   function apply() {
@@ -332,6 +349,31 @@ export function createSystemSchedulesController(opts: {
       }
     }
     for (const [pattern, timer] of timers) removeUnused(pattern, timer);
+    if (!catchupTimer) catchupTimer = cron.schedule(DAILY_CATCHUP_CRON, ({ date, execution }) => {
+      if (isClosing() || isMaintenance()) return;
+      const minute = Math.floor(date.getTime() / MINUTE_MS);
+      if (execution?.reason === "scheduled" && minute <= lastCatchupTick) return;
+      if (execution?.reason === "scheduled") lastCatchupTick = minute;
+      const due = dailyDueToday(date.getTime(), timers.values(), managed);
+      // Give ordinary callbacks for this minute time to enter the same queue.
+      const readyAt = minute * MINUTE_MS + (execution?.reason === "scheduled" ? 2000 : 0);
+      // If the queue expires under load, roles that did not get a turn go
+      // first on the next check rather than yielding forever to the same jobs.
+      const candidates = eligibleRoles().all().sort((a, b) =>
+        (lastCatchupRun.get(a.role.id) ?? -1) - (lastCatchupRun.get(b.role.id) ?? -1));
+      for (const { role, modules } of candidates) {
+        try {
+          const catchupDue = due(role.id, modules.includes("daily-tasks"));
+          if (!catchupDue.size) continue;
+          const settings = readSettings(db, role);
+          if (paused(settings) || !dailyCatchupKeys(db, role.id, settings.values, catchupDue).length) continue;
+          admission.enqueue({ roleId: role.id, minute, rolePlan: false, due: new Set(), jar: false, catchupDue }, readyAt);
+        } catch (err) {
+          app.log.error({ roleId: role.id, ...describeDispatchError(err) }, "日常补跑计划检查失败");
+        }
+      }
+      admission.drain();
+    }, { timezone: "Asia/Shanghai", noOverlap: true, unref: true });
   }
 
   function save(
