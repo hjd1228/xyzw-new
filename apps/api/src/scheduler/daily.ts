@@ -27,7 +27,7 @@ import { signup } from "./signup.js";
 import { runTowerSteps } from "./schedules/tower.js";
 import { fallbackBuy, shopClub, shopKeys, type ReadOptions } from "./shops.js";
 import {
-  runDailyArena, runFishPointExchange, runFreeFishing, runFreeGacha, runLegacy, legacyLocked,
+  runDailyArena, runFishPointExchange, runFreeFishing, runFreeGacha, runLegacy, legacyLocked, GongfaCheckPending,
   runMatch, runProgress,
 } from "./progress.js";
 import { genieKeys, runGenie } from "./genie.js";
@@ -174,7 +174,7 @@ export async function daily(
         log(key + " 已跳过 · " + error.message, "warn");
         return;
       }
-      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied || error instanceof FormationSkipped ||
+      const isolated = error instanceof ChestDenied || error instanceof PriorityChestIncomplete || error instanceof JarDenied || error instanceof FormationSkipped || error instanceof GongfaCheckPending ||
         (key === "daily.arena" && error instanceof InvalidArenaArea);
       if (current)
         recordDailyOutcome(

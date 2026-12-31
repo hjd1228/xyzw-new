@@ -1,6 +1,7 @@
-import { and, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../../db/client.js";
 import { operations } from "../../db/schema/game.js";
+import { logs, runs } from "../../db/schema/workbench.js";
 import { rewardClaims } from "../../db/schema/rewardClaim.js";
 import { gameDate } from "../../modules/game/actions.js";
 import { attempted } from "../automation/reservation.js";
@@ -9,6 +10,9 @@ type Kind = typeof rewardClaims.$inferSelect.kind;
 export type RewardState = { timer: number; count?: number; stamp?: number };
 const oldKeys = { gongfa: "daily.claimGongfa", hangup: "daily.claimHangup5" } as const;
 const commands = { gongfa: "legacy_claimhangup", hangup: "system_claimhangupreward" } as const;
+// A game's next timer begins before the local process saves the reply.
+// This narrowly bounded allowance is valid only for an old, verified claim.
+const LEGACY_GONGFA_RECEIPT_LAG_MS = 5000;
 
 export function rewardCheckpoint(db: Db, roleId: string, kind: Kind, day: string, fill = false) {
   const where = and(eq(rewardClaims.roleId, roleId), eq(rewardClaims.kind, kind));
@@ -19,7 +23,7 @@ export function rewardCheckpoint(db: Db, roleId: string, kind: Kind, day: string
     if (!attempted(db, roleId, oldKeys[kind], day)) return true;
     const midnight = Date.parse(day.replaceAll("/", "-") + "T00:00:00+08:00");
     const from = new Date(midnight).toISOString(), until = new Date(midnight + 86400000).toISOString();
-    const receipts = db.select({ at: operations.createdAt, receipt: operations.receipt })
+    const receipts = db.select({ at: operations.createdAt, receipt: operations.receipt, runId: operations.runId })
       .from(operations).where(and(eq(operations.roleId, roleId), eq(operations.action, "daily-tasks"),
         gte(operations.createdAt, from), lt(operations.createdAt, until), isNotNull(operations.runId),
         sql`json_extract(${operations.receipt}, '$.command') = ${commands[kind]}`,
@@ -28,9 +32,27 @@ export function rewardCheckpoint(db: Db, roleId: string, kind: Kind, day: string
       reward => Number(reward.quantity) > 0 && (kind === "hangup" || reward.itemId === 37007),
     ))) return false;
     const last = Math.floor(Date.parse(receipts.at(-1)!.at) / 1000) * 1000;
+    if (kind === "gongfa") {
+      if (state.timer >= last) return true;
+      if (receipts.length !== 1 || state.timer < last - LEGACY_GONGFA_RECEIPT_LAG_MS) return false;
+      const runId = receipts[0]!.runId!;
+      const prior = db.select({ startedAt: runs.startedAt }).from(runs).where(and(
+        eq(runs.id, runId), eq(runs.roleId, roleId), eq(runs.status, "succeeded"),
+      )).get();
+      if (!prior || state.timer < Math.floor(Date.parse(prior.startedAt) / 1000) * 1000) return false;
+      const trace = db.select({ message: logs.message }).from(logs).where(and(eq(logs.runId, runId),
+        inArray(logs.message, ["已收到回包 legacy_getinfo", "已收到回包 legacy_claimhangup"]),
+      )).orderBy(logs.position).all();
+      // On the old release, success plus a read on both sides of the only
+      // claim proves it passed the timer-change check. Never infer that from
+      // the reward receipt alone when the candidate timer predates the receipt.
+      const claim = trace.findIndex(log => log.message === "已收到回包 legacy_claimhangup");
+      return claim > 0 && trace[claim + 1]?.message === "已收到回包 legacy_getinfo" &&
+        !trace.slice(claim + 1).some(log => log.message === "已收到回包 legacy_claimhangup");
+    }
     // Old markers have no baseline. Require both a reward receipt and a fresh
     // timer at or after the receipt before allowing a different claim.
-    return state.timer >= last && (kind === "gongfa" || (state.count ?? 0) >= receipts.length);
+    return state.timer >= last && (state.count ?? 0) >= receipts.length;
   }
 
   function reconcile(state: RewardState) {

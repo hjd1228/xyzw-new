@@ -5,6 +5,8 @@ import { automationFixture } from "../../test/automation.js";
 import { readAutomation } from "../../modules/roles/automationApproval.js";
 import { dailyActions, operations } from "../../db/schema/game.js";
 import { rewardClaims } from "../../db/schema/rewardClaim.js";
+import { logs, runs } from "../../db/schema/workbench.js";
+import { randomUUID } from "node:crypto";
 import { gameDate } from "../../modules/game/actions.js";
 import { daily } from "../daily.js";
 import { GameFailure } from "../gameFailure.js";
@@ -65,7 +67,7 @@ test("uncertain gongfa write is not replayed even across midnight with the same 
   await assert.rejects(f.run(), /指令超时/);
   f.tick(10 * 60000);
   f.actor.dailyTask.dailyTime = epoch();
-  await assert.rejects(f.run(), /Legacy claim not confirmed/);
+  assert.match(await f.run() ?? "", /上次功法领取记录待核对/);
   assert.equal(f.sent(gongfa), 1);
   f.legacy.hangUpBeginTime = epoch() - 120;
   f.handlers.legacy_claimhangup = () => { f.legacy.hangUpBeginTime = epoch(); };
@@ -77,14 +79,42 @@ test("a prior same-day gongfa marker is honored unless the recorded reward and l
   const f = setup(t);
   f.settings({ "daily.claimGongfa": true });
   f.mark("daily.claimGongfa");
-  await assert.rejects(f.run(), /Legacy claim not confirmed/);
+  assert.match(await f.run() ?? "", /上次功法领取记录待核对/);
   f.receipt(gongfa, Date.now() - 2 * 3600000);
-  await assert.rejects(f.run(), /Legacy claim not confirmed/);
+  assert.match(await f.run() ?? "", /上次功法领取记录待核对/);
   f.legacy.hangUpBeginTime = epoch() - 2 * 3600;
   await f.run();
   assert.equal(f.sent(gongfa), 1);
   assert.equal(f.db.select().from(dailyActions).all().length, 1);
 });
+
+for (const proof of ["verified", "failed", "missing-readback", "older-timer"] as const) {
+  test("legacy gongfa receipt lag requires verified historical evidence: " + proof, async t => {
+    const f = setup(t, "2026-12-31T11:45:15+08:00");
+    f.settings({ "daily.claimGongfa": true, "other.claimMail": true });
+    f.handlers.mail_claimallattachment = () => ({});
+    f.mark("daily.claimGongfa");
+    const start = Date.parse("2026-12-31T00:01:00+08:00");
+    const receiptAt = start + 2437;
+    f.receipt(gongfa, receiptAt);
+    f.db.insert(runs).values({ id: "test-batch", userId: f.role.userId, roleId: f.role.id,
+      roleName: f.role.name, trigger: "schedule", status: proof === "failed" ? "failed" : "succeeded",
+      summary: "旧版任务", startedAt: new Date(start).toISOString(), finishedAt: new Date(start + 5000).toISOString(),
+    }).run();
+    const messages = ["已收到回包 legacy_getinfo", "已收到回包 legacy_claimhangup"];
+    if (proof !== "missing-readback") messages.push("已收到回包 legacy_getinfo");
+    f.db.insert(logs).values(messages.map((message, position) => ({ id: randomUUID(), runId: "test-batch",
+      position, message, level: "info" as const, createdAt: new Date(receiptAt).toISOString(),
+    }))).run();
+    f.legacy.hangUpBeginTime = start / 1000 - (proof === "older-timer" ? 1 : 0);
+    const result = await f.run();
+    assert.equal(f.sent(gongfa), proof === "verified" ? 1 : 0);
+    if (proof === "verified") assert.equal(result, undefined);
+    else assert.match(result ?? "", /部分失败.*本轮未下发领取指令/);
+    assert.ok(f.actions.some(x => x.command === "mail_claimallattachment"));
+    assert.equal(f.db.select().from(dailyActions).all().find(r => r.key === "daily.claimGongfa")?.day, gameDate());
+  });
+}
 
 test("hangup 400340 after two writes resumes from official 2/5 and sends only three remaining claims", async t => {
   const f = setup(t);
@@ -145,7 +175,7 @@ test("a second runner cannot take over a reserved reward while a write is in fli
   const first = f.run();
   try {
     await sending;
-    await assert.rejects(f.run(), /Legacy claim not confirmed/);
+    assert.match(await f.run() ?? "", /上次功法领取记录待核对/);
     assert.equal(f.sent(gongfa), 1);
   } finally {
     release();
