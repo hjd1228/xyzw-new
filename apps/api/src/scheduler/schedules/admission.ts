@@ -13,20 +13,22 @@ export type Occurrence = {
   due: ReadonlySet<string>;
   jar: boolean;
   afterJar?: true;
+  gacha?: boolean;
+  afterGacha?: true;
 };
 type Pending = Occurrence & { readyAt: number; expiresAt: number };
 
 function expiresAt(item: Occurrence) {
   const dueAt = item.minute * MINUTE_MS;
   const midnight = (Math.floor((dueAt + SHANGHAI_OFFSET_MS) / DAY_MS) + 1) * DAY_MS - SHANGHAI_OFFSET_MS;
-  return Math.min(midnight, dueAt + (item.jar || item.afterJar ? 15 : 5) * MINUTE_MS);
+  return Math.min(midnight, dueAt + (item.jar || item.afterJar || item.gacha || item.afterGacha ? 15 : 5) * MINUTE_MS);
 }
 
 export function createScheduleAdmission(opts: {
   isClosing: () => boolean;
   // Return a completion lease, a pre-start requeue, or nothing if the
   // occurrence no longer has executable work. Never retry a started run.
-  attempt: (item: Occurrence) => Promise<void> | { readyAt: number; jar: boolean } | undefined;
+  attempt: (item: Occurrence) => Promise<void> | { readyAt: number; jar: boolean; gacha?: boolean } | undefined;
   expired: (item: Occurrence) => void;
 }) {
   const pending = new Map<string, Pending>();
@@ -45,7 +47,8 @@ export function createScheduleAdmission(opts: {
     clearTimeout(timer);
     timer = undefined;
     if (opts.isClosing()) return;
-    const queue = [...pending].sort(([, a], [, b]) => Number(b.jar) - Number(a.jar) || a.minute - b.minute);
+    const queue = [...pending].sort(([, a], [, b]) => Number(b.jar) - Number(a.jar) ||
+      Number(Boolean(b.gacha)) - Number(Boolean(a.gacha)) || a.minute - b.minute);
     for (const [key, item] of queue) {
       const now = Date.now();
       if (item.expiresAt <= now) {
@@ -54,7 +57,7 @@ export function createScheduleAdmission(opts: {
       } else if (item.readyAt <= now && nextStart <= now && hasSlot(item)) {
         pending.delete(key);
         const result = opts.attempt(item);
-        if (result && "readyAt" in result) enqueue({ ...item, jar: result.jar }, result.readyAt);
+        if (result && "readyAt" in result) enqueue({ ...item, jar: result.jar, gacha: result.gacha ?? item.gacha }, result.readyAt);
         else if (result) {
           const jar = item.jar;
           active++;

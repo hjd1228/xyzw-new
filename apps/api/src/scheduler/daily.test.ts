@@ -875,17 +875,19 @@ test("3h5m hangup waits for 11,100 seconds and the enabled parent switch", async
     "daily.hangupDuration": "3h5m",
     "daily.claimHangup": true,
   });
-  const lastTime = Date.now() / 1000 - 11099;
+  let lastTime = Date.now() / 1000 - 11099;
+  const dailyTime = Date.now() / 1000;
   const calls: string[] = [];
   const send: Send = async (command) => {
     if (command === "role_getroleinfo")
       return {
         role: {
           hangUp: { lastTime },
-          dailyTask: { dailyTime: lastTime, complete: {} },
+          dailyTask: { dailyTime, complete: {} },
         },
       };
     calls.push(command);
+    if (command === "system_claimhangupreward") lastTime = Math.floor(Date.now() / 1000);
     return {};
   };
   const run = () =>

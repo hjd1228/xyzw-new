@@ -20,6 +20,7 @@ export function pacedProfileReader(
     send: Send,
     guard: () => void,
     payload?: Record<string, unknown>,
+    recoverFirst?: (error: unknown) => Promise<boolean>,
   ) => {
     for (let attempt = 0; ; attempt++) {
       const pause = attempt ? PROFILE_BACKOFF_MS[attempt - 1]! :
@@ -31,6 +32,14 @@ export function pacedProfileReader(
       try {
         return await send("role_getroleinfo", payload);
       } catch (error) {
+        if (attempt === 0 && recoverFirst && await recoverFirst(error)) {
+          signal?.throwIfAborted();
+          guard();
+          lastProfile = Date.now();
+          // The special recovery gets exactly one fresh read. In particular
+          // a second error cannot add the regular throttle backoff retries.
+          return send("role_getroleinfo", payload);
+        }
         const delay = PROFILE_BACKOFF_MS[attempt];
         if (delay === undefined || !isGameThrottle(error)) throw error;
         log("角色查询被限流，等待 " + delay / 1000 + " 秒后仅重试本次查询（" + (attempt + 1) + "/2）", "warn");

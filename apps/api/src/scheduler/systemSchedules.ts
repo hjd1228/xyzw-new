@@ -23,7 +23,7 @@ import { iso } from "../plugins/auth.js";
 import { ApiError } from "../plugins/errorHandler.js";
 import { users } from "../db/schema/auth.js";
 import { readAutomation } from "../modules/roles/automationApproval.js";
-import { scheduledPlan, type ScheduleScope } from "./schedules/plan.js";
+import { GACHA_KEYS, scheduledPlan, type ScheduleScope } from "./schedules/plan.js";
 import { createScheduleAdmission, MINUTE_MS, type Occurrence } from "./schedules/admission.js";
 
 export const invalidSchedule = () =>
@@ -91,9 +91,11 @@ export function createSystemSchedulesController(opts: {
   const admission = createScheduleAdmission({
     isClosing,
     attempt,
-    expired({ roleId, jar, afterJar }) {
+    expired({ roleId, jar, afterJar, gacha, afterGacha }) {
       app.log.warn({ roleId }, jar
         ? "发条延后超过15分钟或已跨日，未确认重置"
+        : gacha ? "扭蛋延后超过15分钟或已跨日，未执行"
+        : afterGacha ? "扭蛋后的其他任务超过15分钟或已跨日，已跳过"
         : afterJar ? "发条后的其他任务超过15分钟或已跨日，已跳过"
         : "延后任务超过5分钟或已跨日，已跳过");
     },
@@ -110,13 +112,18 @@ export function createSystemSchedulesController(opts: {
   function ordinaryPlan(
     role: Role, modules: GameModuleKey[], values: ReturnType<typeof readSettings>["values"],
     rolePlan: boolean, due: ReadonlySet<string>,
+    omitGacha = false,
   ) {
     if (!managed.size) return { modules, scope: undefined };
     // A newly enabled jar switch must not join an ordinary occurrence.
     const ordinaryDue = new Set(due);
     ordinaryDue.delete(JAR_SCHEDULE_KEY);
     return scheduledPlan(values, rolePlan ? modules : [], managed, ordinaryDue,
-      () => readAutomation(db, role).approval.options);
+      () => readAutomation(db, role).approval.options, omitGacha);
+  }
+
+  function gachaKeys(values: ReturnType<typeof readSettings>["values"], due: ReadonlySet<string>) {
+    return GACHA_KEYS.filter(key => values["event.gachaWorkshop"] && values[key] && due.has(key));
   }
 
   function attempt(item: Occurrence) {
@@ -127,33 +134,47 @@ export function createSystemSchedulesController(opts: {
       const { role, modules } = row;
       const settings = readSettings(db, role);
       const jarEnabled = Boolean(due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY]);
+      const gacha = item.gacha ? gachaKeys(settings.values, due) : [];
       const nextMinute = (Math.floor(Date.now() / MINUTE_MS) + 1) * MINUTE_MS;
       if (jar && !jarEnabled) {
         // Re-enter as ordinary work, with ordinary capacity/expiry/priority.
         return { jar: false, readyAt: Date.now() };
       }
+      if (item.gacha && !gacha.length && !jar) return { jar, gacha: false, readyAt: Date.now() };
       if (isMaintenance()) return { jar, readyAt: nextMinute };
       if (paused(settings)) {
         if (jarEnabled) return { jar, readyAt: nextMinute };
         return;
       }
-      const plan = jar ? undefined : ordinaryPlan(role, modules, settings.values, rolePlan, due);
-      if (plan && !plan.modules.length) return;
+      let plan: ReturnType<typeof ordinaryPlan> | undefined;
+      try {
+        plan = ordinaryPlan(role, modules, settings.values, rolePlan, due, item.gacha || item.afterGacha);
+      } catch (err) {
+        if (!jar && !gacha.length) throw err;
+        app.log.error({ roleId, ...describeDispatchError(err) }, "其他任务计划读取失败，仍保留独立任务");
+      }
+      if (!jar && !gacha.length && !plan?.modules.length) return;
       if (gameBusy(roleId)) {
         app.log.info({ roleId, jar }, "角色占用，本次计划延后等待空闲");
         return { jar, readyAt: nextMinute };
       }
-      if (!plan) {
+      if (jar) {
         const done = start(role, ["daily-tasks"], {
           keys: new Set([JAR_SCHEDULE_KEY]), daily: false, extras: false, scheduledJar: true,
         });
         const otherDue = new Set(due);
         otherDue.delete(JAR_SCHEDULE_KEY);
-        if (rolePlan || otherDue.size)
+        if (plan?.modules.length || gacha.length)
           admission.enqueue({ ...item, due: otherDue, jar: false, afterJar: true }, nextMinute);
         return done;
       }
-      return start(role, plan.modules, plan.scope);
+      if (gacha.length) {
+        const done = start(role, ["daily-tasks"], { keys: new Set(gacha), daily: false, extras: false, scheduledGacha: true });
+        if (plan?.modules.length)
+          admission.enqueue({ ...item, gacha: false, afterGacha: true }, nextMinute);
+        return done;
+      }
+      if (plan) return start(role, plan.modules, plan.scope);
     } catch (err) {
       const { errorName, reason } = describeDispatchError(err);
       app.log.error({ roleId, errorName, reason }, "延后任务调度失败");
@@ -211,9 +232,13 @@ export function createSystemSchedulesController(opts: {
       try {
         const settings = readSettings(db, role);
         const jar = Boolean(due.has(JAR_SCHEDULE_KEY) && settings.values[JAR_SCHEDULE_KEY]);
+        const gachaDue = gachaKeys(settings.values, due);
+        const gacha = gachaDue.length > 0;
         if (!jar && (isMaintenance() || paused(settings) ||
-            !ordinaryPlan(role, modules, settings.values, rolePlan, due).modules.length)) continue;
-        admission.enqueue({ roleId: id, minute, rolePlan, due, jar });
+            (!gacha && !ordinaryPlan(role, modules, settings.values, rolePlan, due).modules.length))) continue;
+        const selectedDue = gacha ? new Set(due) : due;
+        if (gacha) for (const key of GACHA_KEYS) if (!gachaDue.includes(key)) selectedDue.delete(key);
+        admission.enqueue({ roleId: id, minute, rolePlan, due: selectedDue, jar, gacha });
         lastRun.set(id, minute);
       } catch (err) {
         if (!(err instanceof ApiError)) {

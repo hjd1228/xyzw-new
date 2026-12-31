@@ -3,9 +3,68 @@ import assert from "node:assert/strict";
 import { GameFailure } from "../gameFailure.js";
 import { taskCommands } from "./commands.js";
 import { taskFailure } from "./report.js";
+import type { InitialProfileSession } from "./initialProfile.js";
 
 const fast = "游戏服务拒绝请求（操作太快，请稍后再试）";
 const reject = () => new GameFailure(fast, true);
+const startupRejected = new GameFailure("游戏服务拒绝请求（错误码 200350）", true);
+
+test("startup recovery stays bounded and does not chain into a throttle retry", async () => {
+  const waits: number[] = [];
+  let reads = 0;
+  const session: InitialProfileSession = {
+    connected: () => true, check: () => {}, reconnect: async () => assert.fail("do not reconnect on 200350"),
+  };
+  const trace = taskCommands(() => {}, new AbortController().signal, async ms => { waits.push(ms); }, session);
+  const send = trace.forModule("daily-tasks", async () => { throw ++reads === 1 ? startupRejected : reject(); });
+  await assert.rejects(send("role_getroleinfo"), { message: fast });
+  assert.equal(reads, 2);
+  assert.equal(waits.length, 1);
+  assert.ok(waits[0]! >= 10000 && waits[0]! <= 20000);
+});
+
+test("startup recovery revalidates original connection, cancellation, local guard and Shanghai day", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T23:59:55+08:00") });
+  for (const mode of ["socket", "cancel", "role", "day"]) {
+    const controller = new AbortController();
+    let connected = true, valid = true, reads = 0;
+    const session: InitialProfileSession = {
+      connected: () => connected,
+      check: () => { if (!valid) throw new Error("disabled"); },
+      reconnect: async () => assert.fail("do not reconnect on 200350"),
+    };
+    const trace = taskCommands(() => {}, controller.signal, async ms => {
+      if (mode === "socket") connected = false;
+      else if (mode === "cancel") controller.abort();
+      else if (mode === "role") valid = false;
+      else t.mock.timers.tick(ms);
+    }, session);
+    const send = trace.forModule("daily-tasks", async () => { reads++; throw startupRejected; });
+    await assert.rejects(send("role_getroleinfo"));
+    assert.equal(reads, 1, mode);
+  }
+});
+
+test("an ambiguous write or an earlier query permanently disqualifies startup recovery", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T08:00:00+08:00") });
+  const session: InitialProfileSession = {
+    connected: () => true, check: () => {}, reconnect: async () => assert.fail("no reconnect"),
+  };
+  for (const before of ["role_getroleinfo", "system_claimhangupreward"] as const) {
+    const calls: string[] = [];
+    const trace = taskCommands(() => {}, new AbortController().signal, async () => assert.fail("no recovery wait"), session);
+    const send = trace.forModule("daily-tasks", async command => {
+      calls.push(command);
+      if (calls.length > 1 || command === "system_claimhangupreward") throw startupRejected;
+      return {};
+    });
+    if (before === "system_claimhangupreward") await assert.rejects(send(before));
+    else await send(before);
+    t.mock.timers.tick(4000);
+    await assert.rejects(send("role_getroleinfo"));
+    assert.deepEqual(calls, [before, "role_getroleinfo"]);
+  }
+});
 
 test("unknown profile refusals report write context without retrying or reclassifying", async () => {
   for (const [code, afterWrite] of [["200350", false], ["400340", true]] as const) {

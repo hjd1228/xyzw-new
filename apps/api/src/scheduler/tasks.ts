@@ -2,6 +2,8 @@ import { createStartJarReset, failQueuedJarReset, JAR_SCHEDULE_KEY, queueJarRese
 import { commandFailure, GameFailure } from "./gameFailure.js";
 import { taskFailure } from "./schedules/report.js";
 import { taskCommands } from "./schedules/commands.js";
+import { runScheduledGacha } from "./schedules/gacha.js";
+import { initialProfileSession } from "./schedules/initialProfile.js";
 import { verifiedAliasBusy, verifiedSessionIdentity } from "./schedules/sessionLock.js";
 import { runExtras } from "./automation/extras.js";
 import { reserveOnce } from "./automation/reservation.js";
@@ -191,7 +193,7 @@ export function createScheduler(
     });
   }
   // One command session per reservation, including all modules of a task.
-  // After the first command no reconnect can replay work or stale readbacks.
+  // A reconnect is only allowed at startup, never to replay work or stale readbacks.
   function commandSession(
     initial: Role,
     check: () => void,
@@ -317,16 +319,22 @@ export function createScheduler(
     const active = () => jobs.get(id) === job && !job.abort.signal.aborted;
     if (!active()) return;
     transition(job, "running", "任务执行中");
+    let initialRole: Role;
     const commands = taskCommands(
       (message, level) =>
         log(job, message, level, job.pushing ? "detail" : undefined),
       job.abort.signal,
       wait,
+      job.run.trigger === "schedule" ? initialProfileSession({ db, original: () => initialRole,
+        role: () => role(userId, id), available: () => active() && !closing && !isMaintenance(),
+        connected: () => adapter.getStatus(id) === "connected", disconnect: () => adapter.disconnect(id),
+        connect: async (target) => { await connectGame(target); connection(userId, id); },
+      }) : undefined,
     );
     let failure: string | undefined, partialFailure: string | undefined;
     let failureCategory: PushLogCategory = "connection";
     try {
-      const current = role(userId, id);
+      const current = initialRole = role(userId, id);
       if (
         paused(readSettings(db, current)) ||
         (job.run.trigger === "schedule" && !current.autoTaskEnabled)
@@ -340,8 +348,8 @@ export function createScheduler(
         return;
       }
       if (scope) {
-        const keys = [...scope.keys];
-        if (scope.extras) keys.push("日常附加任务");
+          const keys = [...scope.keys];
+          if (scope.extras) keys.push("日常附加任务");
         if (keys.length) log(job, "本轮定时项 " + keys.join("、"));
       }
       const connected = connectGame(current);
@@ -363,7 +371,7 @@ export function createScheduler(
       });
       if (job.run.trigger === "schedule" && scope?.scheduledJar) {
         const logJar = (message: string, level?: "warn") => log(job, message, level);
-        failure = await runScheduledJar({ db, role: current, wait: (ms) => (wait ?? defaultPaceWait)(ms, job.abort.signal), log: logJar, runId: job.run.id, operationId: job.run.id,
+        failure = await runScheduledJar({ db, role: current, wait: (ms) => (wait ?? defaultPaceWait)(ms, job.abort.signal), log: logJar, runId: job.run.id, operationId: job.run.id, ownInitialRecovery: true,
           enabled: () => readSettings(db, current).values[JAR_SCHEDULE_KEY],
           send: batch.wrap(commands.forModule("daily-tasks", session.send), "daily-tasks") });
         return;
@@ -375,6 +383,7 @@ export function createScheduler(
         }
         const send = batch.wrap(commands.forModule(module, session.send), module);
         const settings = () => scheduledSettings(readSettings(db, current).values, scope);
+        if (module === "daily-tasks" && scope?.scheduledGacha) return void (failure = await runScheduledGacha({ db, role: current, send, settings, definitions, keys: scope.keys, log: (message, level) => log(job, message, level) }));
         const v = settings();
         const readOptions = () => readAutomation(db, current).approval.options;
         if (
@@ -405,7 +414,7 @@ export function createScheduler(
                 assets.answers,
                 definitions,
                 readOptions,
-                wait,
+                (ms) => (wait ?? defaultPaceWait)(ms, job.abort.signal),
                 { runId: job.run.id, manual: scope?.manualJar },
               );
               partialFailure ??= dailyFailure;

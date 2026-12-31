@@ -175,39 +175,31 @@ function checked(mock: Send): Send {
 }
 test("daily progress requires current, increasing counts and stops on opt-out", async () => {
   const v = RoleSettingValuesSchema.parse({
-    "daily.claimHangup5": true,
     "daily.goldTouch": true,
   });
   const dailyTime = stamp(),
-    complete: Record<number, number> = { 5: 4, 6: 1 };
-  let lastTime = dailyTime - 10,
-    claims = 0,
-    gold = 0;
+    complete: Record<number, number> = { 6: 1 };
+  let gold = 0;
   const send = checked(async (cmd) => {
     if (cmd === "role_getroleinfo")
       return {
-        role: { dailyTask: { dailyTime, complete }, hangUp: { lastTime } },
+        role: { dailyTask: { dailyTime, complete } },
       };
-    if (cmd === "system_claimhangupreward") {
-      claims++;
-      lastTime = dailyTime;
-      complete[5] = -1;
-    } else if (cmd === "system_buygold") {
+    if (cmd === "system_buygold") {
       gold++;
       complete[6] = 2;
       v["daily.goldTouch"] = false;
     } else assert.fail(cmd);
     return {};
   });
-  for (const key of ["daily.claimHangup5", "daily.goldTouch"] as const)
-    await runProgress(
+  await runProgress(
       send,
       () => v,
-      key,
+      "daily.goldTouch",
       dailyTime,
       () => true,
     );
-  assert.deepEqual([claims, gold], [1, 1]);
+  assert.equal(gold, 1);
   v["daily.goldTouch"] = true;
   await assert.rejects(
     runProgress(
@@ -225,7 +217,7 @@ test("daily progress requires current, increasing counts and stops on opt-out", 
   const resetSend = checked(async (cmd) => {
     if (cmd === "role_getroleinfo")
       return {
-        role: { dailyTask: { dailyTime, complete }, hangUp: { lastTime } },
+        role: { dailyTask: { dailyTime, complete } },
       };
     if (cmd === "system_buygold") {
       gold++;

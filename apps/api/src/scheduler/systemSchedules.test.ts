@@ -50,23 +50,37 @@ async function setup(
     signInReward: {} as Record<string, unknown>,
   };
   const failure = new Map<string, string>();
+  const firstProfileErrors: string[] = [];
+  let duringWait: ((ms: number) => Promise<void>) | undefined;
   const failReadAfter = new Map<string, string>();
   let holdDisconnect: Promise<void> | undefined;
-  let connections = 0;
+  let connections = 0, connected = false;
   const a = await fixture(t, undefined, {
     db,
+    dailyConfigTransport: async () => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify({
+      COMMIT_ID: "v-gacha-test", GachaConstant: { gachaFreeDay: [1], gachaFreeNum: 1 },
+      GachaAccumRewardConf: { 1: { id: 1, num: 1 } },
+    })) }),
+    wait: (ms) => duringWait?.(ms) ?? Promise.resolve(),
     adapter: {
       ...createStubProtocolAdapter(),
-      getStatus: () => "disconnected",
+      getStatus: () => connected ? "connected" : "disconnected",
       async connect() {
         connections++;
+        connected = true;
       },
       async disconnect() {
         await holdDisconnect;
+        connected = false;
       },
       async sendCommand(_id, { command, payload }) {
         calls.push(command);
         if (command === "role_getroleinfo") {
+          const errorMessage = firstProfileErrors.shift();
+          if (errorMessage) {
+            if (["连接已断开", "指令超时", "连接不可用或队列已满"].includes(errorMessage)) connected = false;
+            return { command, ok: false, errorMessage };
+          }
           for (const [write, errorMessage] of failReadAfter) {
             if (!calls.includes(write)) continue;
             failReadAfter.delete(write);
@@ -76,9 +90,27 @@ async function setup(
         if (failure.has(command))
           return { command, ok: false, errorMessage: failure.get(command) };
         let data: unknown = {};
+        if (command === "system_getdatabundlever" && values["event.gachaWorkshop"])
+          data = { dataBundleVer: "v-gacha-test" };
+        if (command === "gacha_drawreward") {
+          player.statisticsTime["gacha:free"] = Math.floor(Date.now() / 1000);
+          data = { reward: [{ type: 1, value: 20 }] };
+        }
+        if (command === "gacha_getinfo") data = { roleGacha: { roleId: player.roleId,
+          stageGachaCnt: calls.includes("gacha_drawreward") ? 1 : 0,
+          claimedStageIdMap: calls.includes("gacha_claimstagereward") ? { 1: true } : {},
+        } };
         if (command === "role_getroleinfo")
           data = { role: structuredClone(player) };
         if (command === "friend_batch") player.dailyTask.complete[3] = 3;
+        if (command === "system_claimhangupreward") {
+          player.hangUp.lastTime = Math.floor(Date.now() / 1000);
+          const count = (player.dailyTask.complete[5] ?? 0) + 1;
+          player.dailyTask.complete[5] = Math.min(5, count);
+          // Existing worker pacing is disabled in the fixture; walk the
+          // mocked clock for tests that exercise multiple claims in one run.
+          if (advanceClock) t.mock.timers.tick(5000);
+        }
         if (command === "bottlehelper_stop") player.bottleHelpers.helperStopTime = 0;
         if (command === "bottlehelper_start") player.bottleHelpers.helperStopTime = Math.floor(Date.now() / 1000) + 28800;
         if (command === "legacy_getinfo")
@@ -124,6 +156,8 @@ async function setup(
     calls,
     player,
     failure,
+    firstProfileErrors,
+    onWait: (callback: (ms: number) => Promise<void>) => { duringWait = callback; },
     failReadAfter,
     holdDisconnect(value: Promise<void>) { holdDisconnect = value; },
     trigger,
@@ -162,6 +196,51 @@ test("a four-hour automatic jar reset has a separate confirmed run even if the c
   await next(); await next();
   assert.equal(f.history().at(-1)?.status, "failed");
   assert.equal(f.calls.filter(cmd => cmd === "bottlehelper_start").length, 1);
+});
+
+test("scheduled gacha draws before checking stages in a separate run, unaffected by colliding failures", async (t) => {
+  const f = await setup(t, "08:00", { "event.gachaWorkshop": true, "event.gachaClaimTotal": true, "daily.dailyDeal": true }, [
+    ["event.gachaWorkshop", morning], ["event.gachaClaimTotal", morning], ["daily.dailyDeal", morning],
+  ], true);
+  f.failure.set("discount_claimreward", "指令超时");
+  await f.trigger(morning);
+  assert.equal(f.history()[0]?.status, "succeeded", f.messages().join(" | "));
+  assert.equal(f.calls.filter(x => x === "gacha_drawreward").length, 1);
+  assert.equal(f.calls.filter(x => x === "gacha_claimstagereward").length, 1);
+  assert.ok(f.calls.indexOf("gacha_drawreward") < f.calls.indexOf("gacha_getinfo"));
+  assert.ok(!f.calls.includes("discount_claimreward"));
+  t.mock.timers.tick(60000);
+  await next(); await next();
+  assert.equal(f.history().length, 2);
+  assert.equal(f.history()[1]?.status, "failed");
+  assert.equal(f.calls.filter(x => x === "gacha_drawreward").length, 1);
+  assert.equal(f.calls.filter(x => x === "gacha_claimstagereward").length, 1);
+  const receipts = f.db.select().from(operations).all().filter(r => r.receipt.command.startsWith("gacha_"));
+  assert.deepEqual(receipts.map(r => r.runId), [f.history()[0]?.id, f.history()[0]?.id]);
+});
+
+for (const [expression, enabled] of [["0 9 * * *", true], [morning, false]] as const) {
+  test("a cumulative check never draws outside its scheduled scope: " + expression + " " + enabled, async (t) => {
+    const f = await setup(t, "08:00", { "event.gachaWorkshop": true, "event.gachaClaimTotal": true }, [
+      ["event.gachaWorkshop", expression, enabled], ["event.gachaClaimTotal", morning],
+    ]);
+    await f.trigger(morning);
+    assert.equal(f.history().length, 1);
+    assert.ok(f.calls.includes("gacha_getinfo"));
+    assert.ok(!f.calls.includes("gacha_drawreward"));
+  });
+}
+
+test("a free draw with failed readback is not replayed and cannot start cumulative writes in that batch", async (t) => {
+  const f = await setup(t, "08:00", { "event.gachaWorkshop": true, "event.gachaClaimTotal": true }, [
+    ["event.gachaWorkshop", morning], ["event.gachaClaimTotal", morning],
+  ]);
+  f.failReadAfter.set("gacha_drawreward", "游戏服务拒绝请求（错误码 400340）");
+  await f.trigger(morning);
+  await f.trigger(morning);
+  assert.equal(f.calls.filter(x => x === "gacha_drawreward").length, 1);
+  assert.ok(!f.calls.includes("gacha_claimstagereward"));
+  assert.match(f.history()[0]!.summary, /写操作结果待核对.*400340/);
 });
 
 test("the scheduled jar records an over-eight-hour VIP timer as a read-only skip", async (t) => {
@@ -237,11 +316,25 @@ test("an 08:05 hangup timer never runs the market, other daily settings or a dis
   await f.trigger(hangup);
   assert.deepEqual(f.calls, [
     "role_getroleinfo",
+    "role_getroleinfo",
     "system_claimhangupreward",
     "role_getroleinfo",
+    "role_getroleinfo",
+    "system_getdatabundlever",
   ]);
   assert.deepEqual(f.attempts(), []);
   assert.equal(f.history()[0]?.status, "succeeded");
+});
+
+test("the independently due hangup fill switch honors the parent opt-in without the parent cron being due", async (t) => {
+  const f = await setup(t, "08:05", { "daily.claimHangup": true, "daily.claimHangup5": true }, [
+    ["daily.claimHangup", "10 */8 * * *"], ["daily.claimHangup5", hangup],
+  ], true);
+  f.player.dailyTask.complete[5] = 2;
+  await f.trigger(hangup);
+  assert.equal(f.history()[0]?.status, "succeeded", f.messages().join(" | "));
+  assert.equal(f.calls.filter(x => x === "system_claimhangupreward").length, 3);
+  assert.equal(f.player.dailyTask.complete[5], 5);
 });
 
 test("different expressions due at 08:00 share one reservation even if Apex ticks first", async (t) => {
@@ -921,16 +1014,59 @@ test("a rate-limited role query backs off once without replaying a write", async
   assert.equal(f.player.items[2001], 10);
 });
 
-test("an unknown first profile rejection writes nothing and is not treated as a retryable throttle", async (t) => {
+test("a repeated 200350 fails after one same-connection reread and writes nothing", async (t) => {
   const f = await setup(t, "08:00", { "daily.dailyDeal": true }, [["daily.dailyDeal", morning]]);
   f.failure.set("role_getroleinfo", "游戏服务拒绝请求（错误码 200350）");
   await f.trigger(morning);
   await f.trigger(morning);
-  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+  assert.deepEqual(f.calls, ["role_getroleinfo", "role_getroleinfo"]);
   assert.equal(f.connections(), 1);
   assert.equal(f.history()[0]?.status, "failed");
   assert.match(f.history()[0]!.summary, /前置查询失败，未下发写操作.*200350/);
   assert.equal(f.db.select().from(operations).all().length, 0);
+});
+
+for (const [error, sessions] of [["游戏服务拒绝请求（错误码 200350）", 1], ["指令超时", 2], ["连接已断开", 2], ["连接不可用或队列已满", 2]] as const) {
+  test("a recovered startup read continues the same scheduled run: " + error, async (t) => {
+    const f = await setup(t, "08:00", { "daily.dailyDeal": true }, [["daily.dailyDeal", morning]]);
+    f.firstProfileErrors.push(error);
+    await f.trigger(morning);
+    assert.deepEqual(f.calls, ["role_getroleinfo", "role_getroleinfo", "discount_claimreward"]);
+    assert.equal(f.connections(), sessions);
+    assert.equal(f.history().length, 1);
+    assert.equal(f.history()[0]?.status, "succeeded");
+    assert.ok(f.messages().some(m => m.includes("首查补查成功")));
+  });
+}
+
+test("stopping a scheduled task during read recovery sends no reread and does not reconnect", async (t) => {
+  const f = await setup(t, "08:00", { "daily.dailyDeal": true }, [["daily.dailyDeal", morning]]);
+  f.firstProfileErrors.push("连接已断开");
+  let waiting!: () => void, release!: () => void;
+  const entering = new Promise<void>(resolve => { waiting = resolve; });
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  f.onWait(async () => { waiting(); await pause; });
+  try {
+    await f.trigger(morning);
+    await entering;
+    await f.a.call("/tasks/" + f.id + "/stop");
+  } finally {
+    release();
+  }
+  await next();
+  assert.deepEqual(f.calls, ["role_getroleinfo"]);
+  assert.equal(f.connections(), 1);
+  assert.equal(f.history()[0]?.status, "cancelled");
+});
+
+test("the scheduled jar does not layer another initial timeout retry over startup recovery", async (t) => {
+  const jar = "0 */4 * * *";
+  const f = await setup(t, "08:00", { "living.refillJarClock": true }, [["living.refillJarClock", jar]]);
+  f.firstProfileErrors.push("指令超时", "指令超时");
+  await f.trigger(jar);
+  assert.deepEqual(f.calls, ["role_getroleinfo", "role_getroleinfo"]);
+  assert.equal(f.connections(), 2);
+  assert.match(f.history()[0]!.summary, /前置查询失败.*指令超时/);
 });
 
 test("a failed post-write profile read keeps the acknowledged receipt and does not replay", async (t) => {
